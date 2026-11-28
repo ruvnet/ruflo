@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
+## 0.31.5 — 2026-11-28
+- fix: Correct Claude model matching and list prices in the cost ledger, including version-specific Fable, Opus, Sonnet, and Haiku rates (#5169). `scripts/test-model-prices-5169.mjs` guards them.
+
 ## 0.31.4 — 2026-11-26
 - fix: Fable sessions are priced at the `fable` rates in `data/prices.json` instead of being recorded as tier `unknown` at $0 (#5121). `scripts/test-fable-pricing-5121.mjs` guards it.
 
