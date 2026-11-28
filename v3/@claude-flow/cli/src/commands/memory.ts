@@ -14,6 +14,11 @@ import { distillCommand } from './memory-distill.js';
 import { backupCommand } from './memory-backup.js';
 import { countSiblingStoreRows } from '../memory/sibling-store.js';
 import { resolveDbPath } from '../memory/memory-initializer.js';
+import {
+  DEFAULT_MEMORY_BACKEND,
+  memoryBackendNotAppliedMessage,
+  resolveConfiguredMemoryBackend,
+} from '../memory/memory-root.js';
 import { MAX_LIST_EMBEDDINGS } from '../memory/embedding-q8.js';
 import { existsSync } from 'node:fs';
 import { siblingAgentDbPath } from '../memory/memory-bridge.js';
@@ -1219,10 +1224,14 @@ const statsCommand: Command = {
         return { success: false, exitCode: 1 };
       }
       const unreadStore = await countSiblingStoreRows(dbPath);
+      // #5157: show a configured memory.backend beside the effective one —
+      // the runtime has no backend selector, so it is never applied.
+      const configured = resolveConfiguredMemoryBackend(ctx.cwd);
       const stats = {
         ...(unreadStore ? { unreadStore } : {}),
         ...(statsResult.truncated ? { truncated: true } : {}),
         backend: statsResult.backend,
+        ...(configured ? { configuredBackend: { ...configured, applied: false } } : {}),
         entries: {
           total: statsResult.totalEntries,
           vectors: 0, // Would need vector backend support
@@ -1244,6 +1253,9 @@ const statsCommand: Command = {
 
       if (unreadStore) {
         output.printWarning(`${unreadStore.rows} entries are in ${unreadStore.path} and were not read here. Read them with --path ${unreadStore.path}.`);
+      }
+      if (configured && configured.value !== DEFAULT_MEMORY_BACKEND) {
+        output.printWarning(`${memoryBackendNotAppliedMessage(configured.value)} (set by ${configured.source})`);
       }
       output.writeln();
       output.writeln(output.bold('Memory Statistics'));
