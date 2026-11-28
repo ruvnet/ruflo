@@ -259,6 +259,8 @@ export const taskTools: MCPTool[] = [
         if (!vSwarm.valid) return { success: false, error: vSwarm.error };
       }
       const swarmId = await resolveTaskSwarmId(input.swarmId);
+      // An explicit swarmId must name a swarm, as it must for swarm_status.
+      if (input.swarmId && !swarmId) return { success: false, error: `Swarm ${input.swarmId} not found` };
 
       const taskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 

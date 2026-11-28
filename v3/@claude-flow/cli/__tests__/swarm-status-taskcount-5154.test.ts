@@ -107,5 +107,9 @@ describe('#5154 swarm_status taskCount follows the task store', () => {
 
     const bad = await call('task_create', { type: 'feature', description: 'x', swarmId: '../etc' });
     expect(bad.success).toBe(false);
+
+    const unknown = await call('task_create', { type: 'feature', description: 'x', swarmId: 'swarm-nope' });
+    expect(unknown).toEqual({ success: false, error: 'Swarm swarm-nope not found' });
+    expect((await call('task_summary')).total).toBe(1);
   });
 });
