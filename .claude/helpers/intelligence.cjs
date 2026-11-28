@@ -120,10 +120,39 @@ function readJSON(filePath) {
       return null;
     }
   } catch { /* file may not exist yet */ }
+  let text;
   try {
-    if (fs.existsSync(filePath)) return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-  } catch { /* corrupt file — start fresh */ }
+    if (!fs.existsSync(filePath)) return null;
+    text = fs.readFileSync(filePath, 'utf-8');
+    return JSON.parse(text);
+  } catch {
+    // #5176: a corrupt store starts fresh, but the next write would replace it, so keep
+    // its bytes as <name>.corrupt first.
+    if (text !== undefined && text.trim()) backupCorrupt(filePath, text);
+  }
   return null;
+}
+
+function backupCorrupt(filePath, text) {
+  try {
+    // Once per corruption: every read sees the same bytes until a write replaces them.
+    try { if (fs.statSync(filePath + '.corrupt').size === Buffer.byteLength(text)) return; } catch { /* no copy yet */ }
+    atomicWrite(filePath + '.corrupt', text);
+    process.stderr.write('[INTELLIGENCE] WARN: ' + path.basename(filePath) + ' is not valid JSON; kept a copy as ' + path.basename(filePath) + '.corrupt\n');
+  } catch { /* best effort */ }
+}
+
+// Temp file + rename: a reader never sees a half-written file, and two writers
+// never interleave their bytes in one file.
+function atomicWrite(filePath, text, mode) {
+  const tmp = filePath + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
+  try {
+    fs.writeFileSync(tmp, text, mode ? { encoding: 'utf-8', mode, flag: 'wx' } : { encoding: 'utf-8', flag: 'wx' });
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+    throw e;
+  }
 }
 
 // Atomic (temp + rename): auto-memory-hook.mjs reads and writes the same store
@@ -302,7 +331,8 @@ function sessionSet(key, value) {
     if (!session.context) session.context = {};
     session.context[key] = value;
     session.updatedAt = new Date().toISOString();
-    fs.writeFileSync(SESSION_FILE, JSON.stringify(session, null, 2), 'utf-8');
+    // #5176: temp + rename, so session.cjs never reads a half-written current.json.
+    atomicWrite(SESSION_FILE, JSON.stringify(session, null, 2));
   } catch { /* best effort */ }
 }
 
@@ -891,7 +921,7 @@ function recordEdit(file, success) {
   try {
     if (fs.statSync(PENDING_PATH).size > 512 * 1024) {
       const lines = fs.readFileSync(PENDING_PATH, 'utf-8').split('\n').filter(Boolean);
-      if (lines.length > 2000) fs.writeFileSync(PENDING_PATH, lines.slice(-2000).join('\n') + '\n', 'utf-8');
+      if (lines.length > 2000) atomicWrite(PENDING_PATH, lines.slice(-2000).join('\n') + '\n');
     }
   } catch (e) { /* non-fatal */ }
 }
@@ -960,8 +990,17 @@ function consolidate() {
 
   // 1. Process pending insights
   let newEntries = 0;
-  if (fs.existsSync(PENDING_PATH)) {
-    const lines = fs.readFileSync(PENDING_PATH, 'utf-8').trim().split('\n').filter(Boolean);
+  // #5176: claim the pending log by renaming it, then read the claimed copy. Reading and then
+  // truncating in place lost every line a concurrent recordEdit appended in between; a
+  // writer that appends after the rename starts a fresh file for the next consolidation.
+  const claimed = PENDING_PATH + '.' + process.pid + '.' + Date.now() + '.claimed';
+  let claimedText = null;
+  try {
+    fs.renameSync(PENDING_PATH, claimed);
+    claimedText = fs.readFileSync(claimed, 'utf-8');
+  } catch { /* nothing pending, or another consolidation claimed it */ }
+  if (claimedText !== null) {
+    const lines = claimedText.trim().split('\n').filter(Boolean);
     const editCounts = {};
     for (const line of lines) {
       try {
@@ -994,8 +1033,8 @@ function consolidate() {
       }
     }
 
-    // Clear pending
-    fs.writeFileSync(PENDING_PATH, '', 'utf-8');
+    // The claimed lines are processed: drop the claimed copy.
+    try { fs.unlinkSync(claimed); } catch { /* already gone */ }
   }
 
   // 2. Confidence decay for unaccessed entries

@@ -15,7 +15,10 @@ function hasRootDelete(command: string, depth = 0): boolean {
   let word = '', mask = '', quote = '', started = false, redirect = false
   let ansiNul = false // a NUL inside $'...' ends that string, as in bash
   let inRm = false, optionsEnded = false, recursive = false, force = false, root = false
-  const isRoot = (operand: string) => {
+  // A home-wide operand is a root too (#5176): ~, ~user, $home and ${home} name a directory the shell
+  // fills in, so a recursive delete of ~, ~/ or "$HOME"/* reads as one of /, / or /*. A path below it (~/build) is not.
+  const isRoot = (raw: string) => {
+    const operand = raw.replace(/^(?:~[^/]*|\$home(?![a-z0-9_])|\$\{home\})/, '/')
     if (!operand.startsWith('/')) return false
     const parts: string[] = []
     for (const part of operand.split('/')) {
