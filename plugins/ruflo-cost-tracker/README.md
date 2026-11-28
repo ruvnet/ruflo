@@ -117,11 +117,18 @@ See [ADR-0002](./docs/adrs/0002-agentic-flow-and-agent-booster-integration.md) f
 
 | Model | Input | Output | Cache Write (5m) | Cache Read |
 |-------|-------|--------|-------------|------------|
+| Haiku 5.5 (prompt ≤ 100K) | $0.10 | $0.50 | $0.125 | $0.01 |
+| Haiku 5.5 (prompt > 100K) | $0.50 | $2.50 | $0.625 | $0.05 |
 | Haiku 4.5 | $1.00 | $5.00 | $1.25 | $0.10 |
-| Sonnet 5.5 | $2.00 | $10.00 | $2.50 | $0.20 |
+| Sonnet 5.5 | $2.00 | $10.00 | $2.50 | $0.10 |
+| Sonnet 5 | $2.00 | $10.00 | $2.50 | $0.20 |
 | Opus 5.5 | $4.00 | $20.00 | $5.00 | $0.20 |
+| Opus 5, 4.5–4.8 | $5.00 | $25.00 | $6.25 | $0.50 |
+| Fable 5.2 | $8.00 | $40.00 | $10.00 | $0.20 |
+| Fable 5.1 | $10.00 | $50.00 | $12.50 | $0.25 |
+| Fable 5 | $10.00 | $50.00 | $12.50 | $1.00 |
 
-Rates live in `data/prices.json` (dated, sourced; `COST_PRICES` points at your own copy). 1-hour cache writes, per-model cache-read rates, OpenAI/Codex models and unpriced-model flagging are handled by the multi-provider ledger (`cost-ledger`).
+A selection; every version has its own row in `data/prices.json` (dated, sourced; `COST_PRICES` points at your own copy), with 1-hour cache writes at 2x input. `track`, `session` and the multi-provider ledger (`cost-ledger`) price each response at its own model's row, 1-hour writes included when the transcript splits them; the ledger also covers OpenAI/Codex models and flags unpriced ones.
 
 ## Budget Alert Thresholds
 
