@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Regression guard for ruvnet/ruflo#5121: a Fable session must be priced at the
- * `fable` rates in data/prices.json, not recorded as tier `unknown` at $0, by
+ * Fable rates in data/prices.json, not recorded as tier `unknown` at $0, by
  * both track.mjs (the Stop-hook record) and session.mjs (per-message drill-down).
  *
  * Hermetic: a fake HOME holds one session jsonl; track.mjs runs with
@@ -15,7 +15,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeProjectPath } from './_encode-project-path.mjs';
-import { loadBook } from './_pricebook.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -27,7 +26,9 @@ const assert = (cond, label, detail = '') => {
 
 const MODEL = 'claude-fable-5-2';
 const USAGE = { input_tokens: 1000, output_tokens: 2000, cache_creation_input_tokens: 4000, cache_read_input_tokens: 100000 };
-const rate = loadBook().models.find((m) => m.match === 'fable');
+// Literal Claude Fable 5.2 list rates (platform.claude.com pricing, 2026-11-28), not read from the
+// price book, so a wrong row fails here (#5169). No cache_creation split: every write is 5m.
+const rate = { input: 8, output: 40, cache_write_5m: 10, cache_read: 0.2 };
 const EXPECTED = (USAGE.input_tokens * rate.input + USAGE.output_tokens * rate.output
   + USAGE.cache_creation_input_tokens * rate.cache_write_5m + USAGE.cache_read_input_tokens * rate.cache_read) / 1e6;
 const close = (a, b) => Math.abs(a - b) < 1e-9;

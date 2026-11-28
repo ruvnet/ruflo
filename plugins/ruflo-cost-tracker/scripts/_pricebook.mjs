@@ -21,7 +21,11 @@ export function loadBook(path = process.env.COST_PRICES || join(HERE, '..', 'dat
   return book;
 }
 
-/** The most specific entry whose `match` substring is in the model id, or null. */
+/**
+ * The most specific entry for a model id, or null. An entry matches when its `re` (if set) tests
+ * true, else when its `match` substring is in the id; the longest `match` wins either way, so a
+ * `re` entry still carries a `match`.
+ */
 export function lookup(model, provider) {
   if (!model) return null;
   const id = String(model).toLowerCase();
@@ -47,11 +51,18 @@ export function priceUsage(model, usage, provider) {
   const entry = lookup(model, provider);
   if (entry === null) return { cost: 0, unit: 'usd', priced: false, approx: false, notes: [`no price for "${model}"`], entry: null };
   const notes = [];
+  // Prompt-length pricing (Claude Haiku 5.5): a request whose prompt (input plus cache reads and
+  // writes) is over `long_prompt.over_tokens` pays the long_prompt rates for all its tokens. Each
+  // usage record is one request in every reader, so the threshold is applied per record.
+  const prompt = (usage.input || 0) + (usage.cache_read || 0) + (usage.cache_write_5m || 0) + (usage.cache_write_1h || 0);
+  const long = entry.long_prompt && prompt > entry.long_prompt.over_tokens;
+  const rates = long ? { ...entry, ...entry.long_prompt } : entry;
+  if (long) notes.push(`prompt over ${entry.long_prompt.over_tokens} tokens: long-prompt rates`);
   // A rate the provider does not publish falls back to the input rate (an upper bound) and says so.
-  const read = entry.cache_read ?? (notes.push('cache-read rate unpublished: billed at input rate (upper bound)'), entry.input);
-  const w5 = entry.cache_write_5m ?? entry.input;
-  const w1 = entry.cache_write_1h ?? w5;
-  const cost = per(usage.input, entry.input) + per(usage.output, entry.output) + per(usage.cache_read, read)
+  const read = rates.cache_read ?? (notes.push('cache-read rate unpublished: billed at input rate (upper bound)'), rates.input);
+  const w5 = rates.cache_write_5m ?? rates.input;
+  const w1 = rates.cache_write_1h ?? w5;
+  const cost = per(usage.input, rates.input) + per(usage.output, rates.output) + per(usage.cache_read, read)
     + per(usage.cache_write_5m, w5) + per(usage.cache_write_1h, w1);
   if (entry.approx) notes.push(`approximate price (${entry.id}): family fallback or list price`);
 
