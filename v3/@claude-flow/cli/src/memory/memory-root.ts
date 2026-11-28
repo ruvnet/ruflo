@@ -32,11 +32,11 @@ export interface ConfiguredMemoryBackend {
 }
 
 /**
- * #5157: what the store actually runs, whatever `memory.backend` says. The
- * runtime has no backend selector: entries always go to the sql.js store,
- * with the AgentDB bridge layered on top when it loads.
+ * #5157: the value `init` and the config defaults write for `memory.backend`.
+ * The runtime has no backend selector, so no value is read; this one is only
+ * the default we stay quiet about.
  */
-export const EFFECTIVE_MEMORY_BACKEND = 'hybrid';
+export const DEFAULT_MEMORY_BACKEND = 'hybrid';
 
 /**
  * #5157: report the `memory.backend` a user configured so `config set` and
@@ -69,7 +69,7 @@ export function resolveConfiguredMemoryBackend(cwd: string): ConfiguredMemoryBac
 
 /** #5157: one sentence explaining that a configured backend is not applied. */
 export function memoryBackendNotAppliedMessage(value: string): string {
-  return `memory.backend = ${value} is stored but not applied: the memory store always uses ` +
-    `the sql.js store with the AgentDB bridge when it loads (${EFFECTIVE_MEMORY_BACKEND}). ` +
+  return `memory.backend = ${value} is stored but not read: the memory store has no backend ` +
+    'selector (see the Backend line of `memory stats` for what is running). ' +
     'Use memory.persistPath to change where it is stored.';
 }

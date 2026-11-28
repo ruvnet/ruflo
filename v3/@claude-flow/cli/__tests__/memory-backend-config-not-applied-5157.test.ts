@@ -85,14 +85,21 @@ describe('#5157 memory.backend is reported as not applied', () => {
       value: 'agentdb',
       source: 'claude-flow.config.json#memory.backend',
       applied: false,
-      effective: 'hybrid',
     });
   });
 
   it('memory stats warns in text mode when the configured backend differs', async () => {
     writeConfig({ backend: 'agentdb' });
     expect((await runStats('text')).success).toBe(true);
-    expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining('memory.backend = agentdb is stored but not applied'));
+    expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining('memory.backend = agentdb is stored but not read'));
+  });
+
+  it('issue reproduction: config set memory.backend, then memory stats reports it as not applied', async () => {
+    expect((await runSet('memory.backend', 'agentdb')).success).toBe(true);
+    const result = await runStats();
+    expect(result.data.configuredBackend).toEqual({
+      value: 'agentdb', source: 'claude-flow.config.json#memory.backend', applied: false,
+    });
   });
 
   it('the env var wins over the config file, as it does for the memory path', async () => {
@@ -122,7 +129,7 @@ describe('#5157 memory.backend is reported as not applied', () => {
     const result = await runSet('memory.backend', 'agentdb');
     expect(result.success).toBe(true);
     expect(result.data).toEqual({ key: 'memory.backend', value: 'agentdb', applied: false });
-    expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining('not applied'));
+    expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining('not read'));
     expect(configManager.get(dir, 'memory.backend')).toBe('agentdb');
   });
 

@@ -15,7 +15,7 @@ import { backupCommand } from './memory-backup.js';
 import { countSiblingStoreRows } from '../memory/sibling-store.js';
 import { resolveDbPath } from '../memory/memory-initializer.js';
 import {
-  EFFECTIVE_MEMORY_BACKEND,
+  DEFAULT_MEMORY_BACKEND,
   memoryBackendNotAppliedMessage,
   resolveConfiguredMemoryBackend,
 } from '../memory/memory-root.js';
@@ -1231,13 +1231,7 @@ const statsCommand: Command = {
         ...(unreadStore ? { unreadStore } : {}),
         ...(statsResult.truncated ? { truncated: true } : {}),
         backend: statsResult.backend,
-        ...(configured ? {
-          configuredBackend: {
-            ...configured,
-            applied: false,
-            effective: EFFECTIVE_MEMORY_BACKEND,
-          },
-        } : {}),
+        ...(configured ? { configuredBackend: { ...configured, applied: false } } : {}),
         entries: {
           total: statsResult.totalEntries,
           vectors: 0, // Would need vector backend support
@@ -1260,7 +1254,7 @@ const statsCommand: Command = {
       if (unreadStore) {
         output.printWarning(`${unreadStore.rows} entries are in ${unreadStore.path} and were not read here. Read them with --path ${unreadStore.path}.`);
       }
-      if (configured && configured.value !== EFFECTIVE_MEMORY_BACKEND) {
+      if (configured && configured.value !== DEFAULT_MEMORY_BACKEND) {
         output.printWarning(`${memoryBackendNotAppliedMessage(configured.value)} (set by ${configured.source})`);
       }
       output.writeln();

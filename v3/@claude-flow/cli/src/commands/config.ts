@@ -8,7 +8,7 @@ import { output } from '../output.js';
 import { select, input } from '../prompt.js';
 import { configManager, parseConfigValue } from '../services/config-file-manager.js';
 import * as path from 'path';
-import { EFFECTIVE_MEMORY_BACKEND, memoryBackendNotAppliedMessage } from '../memory/memory-root.js';
+import { DEFAULT_MEMORY_BACKEND, memoryBackendNotAppliedMessage } from '../memory/memory-root.js';
 
 // Init configuration
 const initCommand: Command = {
@@ -166,7 +166,7 @@ const setCommand: Command = {
       // #5157: the memory store has no backend selector, so a backend other
       // than what actually runs would be stored and silently ignored.
       const notApplied = (key === 'memory.backend' || key === 'memory.type')
-        && String(value).trim() !== EFFECTIVE_MEMORY_BACKEND;
+        && String(value).trim() !== DEFAULT_MEMORY_BACKEND;
       if (notApplied) output.printWarning(memoryBackendNotAppliedMessage(String(value)));
       return { success: true, ...(notApplied ? { data: { key, value, applied: false } } : {}) };
     } catch (err: unknown) {
