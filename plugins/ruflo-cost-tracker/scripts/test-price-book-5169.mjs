@@ -78,6 +78,15 @@ const IDS = {
   'claude-haiku-5-5': 'claude-haiku-5-5',
   'claude-haiku-4-5-20251001': 'claude-haiku-4-5',
   'claude-3-opus-20240229': 'claude-opus-legacy',
+  // Dotted ids (OpenRouter style, typed --compare ids) resolve to the same rows.
+  'anthropic/claude-haiku-4.5': 'claude-haiku-4-5',
+  'anthropic/claude-opus-4.8': 'claude-opus-4-8',
+  'anthropic/claude-sonnet-4': 'claude-sonnet-4',
+  'claude-opus-4.1': 'claude-opus-4-1',
+  'claude-opus-5.5': 'claude-opus-5-5',
+  'claude-sonnet-5.5': 'claude-sonnet-5-5',
+  'claude-fable-5.2': 'claude-fable-5-2',
+  'claude-haiku-5.5': 'claude-haiku-5-5',
 };
 
 for (const [model, want] of Object.entries(IDS)) {
