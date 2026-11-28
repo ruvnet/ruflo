@@ -1,6 +1,6 @@
 {
   "manifest": {
-    "version": "3.80.11",
+    "version": "3.80.12",
     "files": {
       "auto-memory-hook.mjs": "83775ccec13ed5e63bafdd27d429535608b4626805b3f063ad8f434cd5c64518",
       "hook-handler.cjs": "acd024bef0e8c504cd2386de0a3d15089fe39ca22642552e100cec927210c9bb",
@@ -12,6 +12,6 @@
       "memory.cjs": "2ef989f4640e357c1ac3eae09330242c1f6b037e6ef676a5999b8a7c11d53c33"
     }
   },
-  "signature": "mjAdUxb8JTJBY7smyJzK0XsJJl1iCwjebFCimblWuUY1iZmoAnaZluN7+jgWWI3u7qtnD3hL2/gU4vYwOPCpBg==",
+  "signature": "aduxx8ncwJV6xrYGhjfyfV9eMp7Jkk2kai3IU+AUYJqMuJx5/7/VBFaiz92/DCO82xGxKV8f7gRLE6cG0/Z/BQ==",
   "algorithm": "ed25519"
 }
