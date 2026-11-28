@@ -245,12 +245,18 @@ function getStatuslineData() {
     .filter((bin) => shellSafe(bin) && shellSafe(process.execPath))
     .map((bin) => '"' + process.execPath + '" "' + bin + '" hooks statusline --json')
     // --prefix: npx resolves the package from HELPER_ROOT, not the project.
-    .concat(shellSafe(HELPER_ROOT) ? ['npx --prefer-offline --prefix "' + HELPER_ROOT + '" @claude-flow/cli hooks statusline --json'] : []);
+    .concat((() => {
+      // #5176: npx from an absolute PATH entry outside the project, never a project-local npx.cmd.
+      const npx = resolveExecutable('npx');
+      return npx && shellSafe(npx) && shellSafe(HELPER_ROOT)
+        ? ['"' + npx + '" --prefer-offline --prefix "' + HELPER_ROOT + '" @claude-flow/cli hooks statusline --json']
+        : [];
+    })());
   for (const cmd of cmds) {
     try {
       const raw = execSync(
         cmd,
-        { encoding: 'utf-8', timeout: 8000, stdio: ['pipe', 'pipe', 'pipe'], cwd: CWD, windowsHide: true }
+        { encoding: 'utf-8', timeout: 8000, stdio: ['pipe', 'pipe', 'pipe'], cwd: CWD, env: getSafeEnv(), windowsHide: true }
       ).trim();
       // The CLI may emit preamble lines before the JSON — find the first '{'.
       const jsonStart = raw.indexOf('{');
@@ -670,28 +676,63 @@ const c = {
   brightWhite: '\x1b[1;37m',
 };
 
-// Safe execSync with strict timeout (returns empty string on failure)
-function safeExec(cmd, timeoutMs) {
-  try {
-    return execSync(cmd, {
-      encoding: 'utf-8',
-      timeout: timeoutMs || 2000,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // Windows: without this, every execSync spawns cmd.exe /d /s /c which
-      // flashes a visible console window every render (~1/min via the 60s
-      // cache TTL). windowsHide runs the child in a hidden window instead.
-      // No-op on POSIX. Fix for #2XXX (user report: "cmd prompt keeps opening").
-      windowsHide: true,
-    }).trim();
-  } catch {
-    return '';
+// #5176: a bare program name is looked up only in absolute PATH entries outside the project.
+// Windows searches the current directory (the project) before PATH, and a POSIX PATH with an
+// empty or relative entry does the same, so a sqlite3.exe, sh.exe or npx.cmd committed to a
+// repository would otherwise run on every render. Children get the same filtered PATH
+// (SAFE_ENV), so the git that sh runs, or what the CLI spawns, is not a project file either.
+let safePathEntries = null;
+function getSafePathEntries() {
+  if (safePathEntries) return safePathEntries;
+  const project = path.resolve(CWD);
+  const inProject = (dir) => {
+    const rel = path.relative(project, dir);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  safePathEntries = (process.env.PATH || '').split(path.delimiter)
+    .filter((dir) => dir && path.isAbsolute(dir) && !inProject(path.resolve(dir)));
+  return safePathEntries;
+}
+let safeEnv = null;
+function getSafeEnv() {
+  if (safeEnv) return safeEnv;
+  safeEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase() !== 'PATH') safeEnv[key] = value;
   }
+  safeEnv.PATH = getSafePathEntries().join(path.delimiter);
+  return safeEnv;
+}
+// Returns an absolute path, or null.
+const resolvedExecutables = new Map();
+function resolveExecutable(name) {
+  if (resolvedExecutables.has(name)) return resolvedExecutables.get(name);
+  const isWin = process.platform === 'win32';
+  const exts = isWin ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  let found = null;
+  for (const dir of getSafePathEntries()) {
+    if (found) break;
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+        if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
+        found = candidate;
+        break;
+      } catch { /* not here */ }
+    }
+  }
+  resolvedExecutables.set(name, found);
+  return found;
 }
 
 // safeExec without a shell: the path in args is never parsed as shell syntax.
 function safeExecFile(file, args, timeoutMs) {
+  const resolved = path.isAbsolute(file) ? file : resolveExecutable(file);
+  if (!resolved) return '';
   try {
-    return execFileSync(file, args, {
+    return execFileSync(resolved, args, {
+      env: getSafeEnv(),
       encoding: 'utf-8',
       timeout: timeoutMs || 2000,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -778,7 +819,9 @@ function getGitInfo() {
     'git rev-list --left-right --count HEAD...@{upstream} 2>/dev/null || echo "0 0"',
   ].join('; ');
 
-  const raw = safeExec("sh -c '" + script + "'", 3000);
+  // #5176: sh gets the script as one argument. Through a shell, cmd.exe read the single quotes
+  // literally, so the branch never showed on Windows.
+  const raw = safeExecFile('sh', ['-c', script], 3000);
   if (!raw) {
     // Cache even the empty result — if git is slow/unavailable, we don't want
     // to re-attempt on every render either.
@@ -897,7 +940,8 @@ function getCostFromStdin() {
     const mins = Math.floor(durationMs / 60000);
     const secs = Math.floor((durationMs % 60000) / 1000);
     return {
-      costUsd: data.cost.total_cost_usd || 0,
+      // #5176: a string or other non-number cost must not reach .toFixed() and blank the line.
+      costUsd: Number.isFinite(Number(data.cost.total_cost_usd)) ? Number(data.cost.total_cost_usd) : 0,
       duration: mins > 0 ? mins + 'm' + secs + 's' : secs + 's',
     };
   }
