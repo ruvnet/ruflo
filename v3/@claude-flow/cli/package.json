@@ -113,7 +113,7 @@
     "@claude-flow/codex": "3.0.8",
     "@claude-flow/mcp": "3.1.6",
     "@claude-flow/neural": "3.1.2",
-    "@claude-flow/plugin-agent-federation": "1.0.7",
+    "@claude-flow/plugin-agent-federation": "1.0.8",
     "@claude-flow/security": "3.0.7",
     "@claude-flow/shared": "3.0.11",
     "@iarna/toml": "^2.2.5",
