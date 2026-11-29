@@ -64,12 +64,12 @@ describe('ADR-095 G2 — ByzantineConsensus transport wiring', () => {
 
     const replica = new ByzantineConsensus('replica', { transport: tReplica });
     replica.addNode('primary', true);
-    replica.electPrimary(); // view 0, nodeIds=[replica, primary] → primary index 0 is 'replica'...
-    // electPrimary picks index = viewNumber % nodeIds.length where nodeIds = [self, ...others].
-    // For 'replica' self, nodeIds = ['replica', 'primary'], index 0 → 'replica' is primary.
-    // That's not what we want for this test; manually mark primary correctly:
-    // (the protocol's primary election is order-dependent; for the inbound-routing
-    //  assertion we only care that handlePrePrepare gets invoked, not who's primary.)
+    // Deliberately do NOT call replica.electPrimary() here: it recomputes
+    // primary positionally from nodeIds=[self, ...others] (index 0 → self at
+    // view 0), which would overwrite the explicit addNode('primary', true)
+    // designation above. Dream Cycle 2026-11-29 made handlePrePrepare()
+    // authenticate senderId against the tracked primary, so this test now
+    // needs that designation to actually stick.
 
     // Track that handlePrePrepare ran by observing the resulting prepare broadcast.
     const prepareBroadcasts: ConsensusMessage[] = [];

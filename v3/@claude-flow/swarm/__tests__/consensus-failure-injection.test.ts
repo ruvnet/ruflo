@@ -34,10 +34,14 @@ async function injectQuorum(opts: {
 }): Promise<{ achieved: boolean; f: number }> {
   const reg = new LocalTransportRegistry();
   const t = new LocalTransport('node', { registry: reg });
-  const driver = new LocalTransport('driver', { registry: reg });
+  const driver = new LocalTransport('peer0', { registry: reg });
   const bft = new ByzantineConsensus('node', { transport: t, ...(opts.maxFaultyNodes !== undefined ? { maxFaultyNodes: opts.maxFaultyNodes } : {}) });
   for (let i = 0; i < opts.peerCount; i++) bft.addNode(`peer${i}`, i === 0);
-  // Seed the proposal so handleCommit can flip it to 'accepted'.
+  // Seed the proposal so handleCommit can flip it to 'accepted'. Dream Cycle
+  // 2026-11-29 made handlePrePrepare() authenticate senderId against the
+  // tracked primary, so the seeding message must come from 'peer0' — the
+  // peer this helper already marks primary via `addNode(\`peer${i}\`, i === 0)`
+  // — not from an arbitrary unauthenticated 'driver' transport.
   const digest = 'd'.repeat(64);
   const base = { viewNumber: 0, sequenceNumber: 1, digest, timestamp: new Date().toISOString() };
   // pre-prepare creates the proposal on this node.
