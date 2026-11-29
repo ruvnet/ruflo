@@ -29,6 +29,16 @@
 
 </div>
 
+<div align="center">
+
+### ruOS Desktop
+
+<a href="https://ruos.cognitum.one/dashboard/?signup=1&utm_source=github&utm_medium=readme&utm_campaign=ruflo-readme-ruos-banner"><img src="ruflo/assets/ruos-animated.svg" alt="ruOS — A desktop that runs itself. Get ruOS free" width="100%"></a>
+
+**[Get ruOS free →](https://ruos.cognitum.one/dashboard/?signup=1&utm_source=github&utm_medium=readme&utm_campaign=ruflo-readme-ruos-cta)** · Connect it to ChatGPT or Claude via MCP: `https://ruos.cognitum.one/mcp`
+
+</div>
+
 <a id="start-here"></a>
 <a id="quick-start"></a>
 <a id="get-started-in-one-command"></a>
