@@ -1,7 +1,7 @@
 {
   "name": "@claude-flow/phone-host",
-  "version": "0.1.0",
-  "description": "Opt-in add-on: pair the RuFlo phone app with this computer over LAN or Tailscale, without the ruPro desktop app",
+  "version": "1.0.0",
+  "description": "Opt-in add-on: pair the RuFlo or Orca phone app with this computer over LAN or Tailscale (end-to-end encrypted), with an optional full-access mode for terminals and agent tabs",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -35,5 +35,13 @@
   },
   "optionalDependencies": {
     "@lydell/node-pty": "1.2.0-beta.18"
-  }
+  },
+  "keywords": [
+    "ruflo",
+    "claude-flow",
+    "orca",
+    "mobile",
+    "pairing",
+    "e2ee"
+  ]
 }

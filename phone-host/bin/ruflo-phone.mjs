@@ -1,121 +1,102 @@
 #!/usr/bin/env node
-// ruflo-phone: pair the RuFlo phone app with this computer, without the ruPro desktop app.
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// ruflo-phone: pair the RuFlo or Orca phone app with this computer, without the ruPro desktop app.
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import {
-  KNOWN_BUNDLE_DIRS, assertInteractive, parseAppChoice, createProjectCatalog, resolveProjects, defaultStateDir, formatPairing, listPrivateAddresses,
-  loadBundle, mintPairing, openStore, pickDefaultAddress, startPhoneHost,
+  assertInteractive, parseAppChoice, defaultStateDir, formatPairing, listPrivateAddresses, mintPairing, openStore,
 } from '../src/index.mjs';
-import { createFullMethods } from '../src/full-methods.mjs';
-import { createTerminalManager, loadPty } from '../src/terminals.mjs';
+import { runHost } from '../src/host-runtime.mjs';
+import {
+  clearDaemonState, daemonStatus, listDevices, pairDevice, revokeDevice, startDaemon, stopDaemon, writeDaemonState,
+} from '../src/daemon.mjs';
+import { sweepPairingPages } from '../src/qr-page.mjs';
+import { PAIRING_TTL_MS } from '../src/store.mjs';
 
-const HELP = `ruflo-phone — connect the RuFlo phone app to this computer (LAN or Tailscale only)
+const HELP = `ruflo-phone — connect the RuFlo or Orca phone app to this computer (LAN or Tailscale only)
 
-Usage:
-  ruflo-phone start [--project <dir>]... [--workspace <dir>]... [--bind <ip>] [--port <n>] [--bundle <dir>] [--name <phone>] [--app ruflo|orca|both] [--full]
-      Start the host and show a QR code and pairing code for one phone.
-      Then type: pair [--full] [--app ruflo|orca|both] [name] | devices | revoke <deviceId> | quit
-  ruflo-phone interfaces        Private addresses you can bind
-  ruflo-phone devices           Paired devices
-  ruflo-phone revoke <deviceId> Unpair a device
+Background host (recommended):
+  ruflo-phone daemon start [host options]   Start the host in the background
+  ruflo-phone daemon status [--json]        Is it running, where, with which options
+  ruflo-phone daemon stop                   Stop it (closes any terminals phones opened)
+  ruflo-phone pair [--full] [--app ruflo|orca|both] [--name <phone>] [--show terminal|window|file]
+      Pair a phone with the running host. In a terminal the QR code is printed there; otherwise
+      (--show window) it opens as a local page in your browser, and nothing is printed.
 
-Options:
+Foreground host:
+  ruflo-phone start [host options] [--name <phone>]
+      Start the host here, print a QR code, then take commands at the prompt:
+      pair [--full] [--app ruflo|orca|both] [name] | devices | revoke <deviceId> | quit
+
+Devices:
+  ruflo-phone devices [--json]      Paired devices and their access
+  ruflo-phone revoke <deviceId>     Unpair a device; it is disconnected at once
+  ruflo-phone interfaces            Private addresses you can bind
+
+Host options:
   --full            Allow FULL ACCESS phones: terminals and agent tabs (Claude, Codex, Copilot...)
-                    that run on this computer as you. The first pairing is full access; at the
-                    prompt, 'pair --full' adds another. Phones paired without it stay read-only.
+                    that run on this computer as you. Only phones paired with --full get them.
   --project <dir>   Share a whole repository: every worktree (repeatable)
   --workspace <dir> Share only this one checkout (repeatable)
                     With neither, the current directory's whole repository is shared.
-  --app <which>     Which phone app the QR code is for: ruflo (default), orca, or both.
+  --bind <ip>       Private address to listen on (default: Tailscale, else LAN)
+  --port <n>        Port (default 8792)
+  --bundle <dir>    Phone web bundle (host screens). Default: the one shipped with this package.
+  --app <which>     Which app the QR code is for: ruflo, orca or both (default both).
                     The pasteable code works in either app.
-  --state <dir>   State directory (default ${defaultStateDir()})
-  --port <n>      Port (default 8792)
-  --bundle <dir>  Phone web bundle directory (host screens). Default: an installed one, if found.
+  --state <dir>     State directory (default ${defaultStateDir()})
 `;
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     bind: { type: 'string' }, port: { type: 'string' }, bundle: { type: 'string' }, project: { type: 'string', multiple: true }, workspace: { type: 'string', multiple: true },
-    name: { type: 'string' }, scheme: { type: 'string' }, app: { type: 'string' }, state: { type: 'string' },
-    help: { type: 'boolean', short: 'h' }, full: { type: 'boolean' },
+    name: { type: 'string' }, scheme: { type: 'string' }, app: { type: 'string' }, state: { type: 'string' }, show: { type: 'string' },
+    help: { type: 'boolean', short: 'h' }, full: { type: 'boolean' }, json: { type: 'boolean' },
   },
 });
 const [cmd = 'help', ...rest] = positionals;
+const stateDir = opt.state ?? defaultStateDir();
+const hostOpts = () => ({
+  full: Boolean(opt.full), bind: opt.bind, port: opt.port ? Number(opt.port) : undefined,
+  projects: opt.project ?? [], workspaces: opt.workspace ?? [], bundle: opt.bundle,
+});
 
-function printDevices(store) {
-  const list = store.list();
+const stamp = () => new Date().toISOString();
+function eventLine(event, d = {}) {
+  if (event === 'connected') return `Phone connected: ${d.name}`;
+  if (event === 'terminal-start') return `A phone started ${d.launchAgent ? `an agent: ${d.launchAgent}` : 'a terminal'} (${d.handle})`;
+  if (event === 'terminal-exit') return `Terminal ended (${d.handle})`;
+  if (event === 'revoked-terminals-closed') return `Closed ${d.count} terminal(s) of a revoked phone`;
+  return `A connection was refused (${event}).`;
+}
+
+async function printDevices() {
+  const list = await listDevices({ stateDir });
+  if (opt.json) return console.log(JSON.stringify(list, null, 2));
   if (!list.length) return console.log('No paired devices.');
-  for (const d of list) {
-    const seen = d.lastSeenAt ? new Date(d.lastSeenAt).toISOString() : 'never';
-    console.log(`${d.deviceId}  ${d.name}  ${d.access === 'full' ? 'FULL ACCESS' : 'read-only'}  ${d.pending ? 'waiting for scan' : `last seen ${seen}`}`);
-  }
+  for (const d of list) console.log(`${d.deviceId}  ${d.name}  ${d.access === 'full' ? 'FULL ACCESS' : 'read-only'}  ${d.pending ? 'waiting for scan' : `last seen ${d.lastSeenAt ?? 'never'}`}`);
 }
 
-function printRefused(host) {
-  const r = host.refusedMethods();
-  if (r.length) console.log(`Methods the phone asked for that this host does not offer: ${r.map(([n, c]) => `${n} (${c})`).join(', ')}`);
+function describe(rt) {
+  const lines = [`Listening on ${rt.endpoint}`];
+  if (rt.full) lines.push('FULL ACCESS is on: a phone paired with full access can run terminals and agents on this computer, as you.');
+  if (!rt.bundle) lines.push('No phone web bundle found: the app will connect but show "the host has no workspace bundle". Pass --bundle <dir>.');
+  lines.push(rt.sharedSummary.length ? `Shared with the phone: ${rt.sharedSummary.join(', ')}` : 'No projects to show: run this inside a git repository, or pass --project <dir> or --workspace <dir>.');
+  return lines.join('\n');
 }
 
-async function findBundle() {
-  const dir = opt.bundle ?? KNOWN_BUNDLE_DIRS.find((d) => existsSync(join(d, 'manifest.json')));
-  if (!dir) return null;
-  try { return await loadBundle(dir); } catch (e) {
-    if (opt.bundle) throw e;
-    console.error(`Ignoring the bundle at ${dir}: ${e.message}`);
-    return null;
-  }
-}
-
+/** Foreground host with a prompt. */
 async function start() {
   assertInteractive();
-  const store = openStore({ dir: opt.state });
-  const bind = opt.bind ?? pickDefaultAddress();
-  if (!bind) throw new Error('No LAN or Tailscale address found; pass --bind <ip> (see: ruflo-phone interfaces)');
-  // --scheme is the older spelling of --app.
-  const defaultApps = parseAppChoice(opt.app ?? opt.scheme ?? 'ruflo');
-  const bundle = await findBundle();
-  const shared = opt.project || opt.workspace ? { projects: opt.project ?? [], workspaces: opt.workspace ?? [] } : { projects: [process.cwd()] };
-  const { repos, skipped, only } = await resolveProjects(shared);
-  for (const d of skipped) console.error(`Not a git repository, skipped: ${d}`);
-  const projects = createProjectCatalog({ repos, only });
-  // Full access: every terminal or agent a phone starts is announced here, on the computer.
-  const say = (event, d = {}) => {
-    if (event === 'connected') console.log(`\nPhone connected: ${d.name}`);
-    else if (event === 'terminal-start') console.log(`\nA phone started ${d.launchAgent ? `an agent: ${d.launchAgent}` : 'a terminal'} (${d.handle})`);
-    else if (event === 'terminal-exit') console.log(`\nTerminal ended (${d.handle})`);
-    else console.log(`\nA connection was refused (${event}).`);
-  };
-  const terminals = opt.full ? createTerminalManager({ pty: await loadPty(), log: say }) : null;
-  const host = await startPhoneHost({
-    store, bind, port: opt.port ? Number(opt.port) : undefined, bundle, projects,
-    fullMethods: terminals ? createFullMethods({ terminals, projects }) : null,
-    log: say,
-  });
-  if (terminals) console.log('\nFULL ACCESS is on: a phone paired with full access can run terminals and agents on this computer, as you.');
-  console.log(`Listening on ${host.endpoint}${bundle ? '' : '\nNo phone web bundle found: the app will connect but show "the host has no workspace bundle". Pass --bundle <dir>.'}`);
-
-  console.log(repos.length ? `Shared with the phone: ${repos.map((r) => `${r.displayName} (${only.get(r.id) ? `${only.get(r.id).size} workspace${only.get(r.id).size === 1 ? '' : 's'}` : 'all workspaces'})`).join(', ')}` : 'No projects to show: run this inside a git repository, or pass --project <dir> or --workspace <dir>.');
-
+  const store = openStore({ dir: stateDir });
+  const defaultApps = parseAppChoice(opt.app ?? opt.scheme ?? 'both');
+  const rt = await runHost({ store, ...hostOpts(), bundleDir: opt.bundle, log: (e, d) => console.log(`\n${eventLine(e, d)}`), warn: (m) => console.error(m) });
+  console.log(`\n${describe(rt)}`);
   const pair = async (name, apps = defaultApps, access = 'read') => {
-    if (access === 'full' && !terminals) throw new Error('start the host with --full to pair a full-access phone');
-    const p = mintPairing({ store, endpoint: host.endpoint, name, apps, access });
-    console.log(await formatPairing(p, name));
+    if (access === 'full' && !rt.full) throw new Error('start the host with --full to pair a full-access phone');
+    console.log(await formatPairing(mintPairing({ store, endpoint: rt.endpoint, name, apps, access }), name));
   };
-  await pair(opt.name ?? 'Phone', defaultApps, terminals ? 'full' : 'read');
-
-  // Method names (never params) the phone asked for and was refused, so the next feature can be
-  // chosen from what the app actually needs. Names only, mode 0600, in the state directory.
-  let lastRefused = '';
-  const saveRefused = () => {
-    const now = JSON.stringify(host.refusedMethods());
-    if (now === lastRefused) return;
-    lastRefused = now;
-    try { writeFileSync(join(store.dir, 'refused-methods.json'), now, { mode: 0o600 }); } catch { /* best effort */ }
-  };
-  setInterval(saveRefused, 5000).unref();
+  await pair(opt.name ?? 'Phone', defaultApps, rt.full ? 'full' : 'read');
 
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: 'ruflo-phone> ' });
   rl.prompt();
@@ -131,30 +112,100 @@ async function start() {
           else break;
         }
         await pair(args.join(' ') || 'Phone', apps, access);
-      }
-      else if (c === 'devices') { printDevices(store); printRefused(host); }
-      else if (c === 'revoke' && args[0]) { console.log(store.revoke(args[0]) ? 'Revoked.' : 'No such device.'); host.disconnect(args[0]); }
+      } else if (c === 'devices') {
+        await printDevices();
+        const r = rt.host.refusedMethods();
+        if (r.length) console.log(`Methods the phone asked for that this host does not offer: ${r.map(([n, k]) => `${n} (${k})`).join(', ')}`);
+      } else if (c === 'revoke' && args[0]) { console.log((await revokeDevice(args[0], { stateDir })).revoked ? 'Revoked.' : 'No such device.'); rt.host.disconnect(args[0]); }
       else if (c === 'quit' || c === 'exit') break;
       else if (c) console.log('Commands: pair [--full] [--app ruflo|orca|both] [name] | devices | revoke <deviceId> | quit');
     } catch (e) { console.error(e.message); }
     rl.prompt();
   }
   rl.close();
-  printRefused(host);
-  if (terminals) { const n = terminals.list().length; terminals.closeAll(); if (n) console.log(`Closed ${n} terminal${n === 1 ? '' : 's'} the phone had open.`); }
-  await host.close();
+  const { closedTerminals } = await rt.close();
+  if (closedTerminals) console.log(`Closed ${closedTerminals} terminal${closedTerminals === 1 ? '' : 's'} the phone had open.`);
+}
+
+/** `daemon run`: the background process itself. Output goes to daemon.log; it never mints a code. */
+async function runDaemon() {
+  const log = (m) => console.log(`${stamp()} ${m}`);
+  process.on('uncaughtException', (e) => { log(`uncaught exception: ${e?.stack ?? e}`); });
+  process.on('unhandledRejection', (e) => { log(`unhandled rejection: ${e?.stack ?? e}`); });
+  const store = openStore({ dir: stateDir });
+  const rt = await runHost({ store, ...hostOpts(), bundleDir: opt.bundle, log: (e, d) => log(eventLine(e, d)), warn: log });
+  writeDaemonState(stateDir, {
+    pid: process.pid, endpoint: rt.endpoint, full: rt.full, bundle: rt.bundle?.dir ?? null,
+    startedAt: stamp(), shared: rt.sharedSummary,
+  });
+  log(describe(rt).replace(/\n/g, `\n${stamp()} `));
+  // Pairing pages hold a credential until the pairing expires; remove them after that.
+  const sweep = setInterval(() => sweepPairingPages(stateDir, PAIRING_TTL_MS), 60_000);
+  let stopping = false;
+  const stop = async (sig) => {
+    if (stopping) return; stopping = true;
+    clearInterval(sweep);
+    const { closedTerminals } = await rt.close().catch(() => ({ closedTerminals: 0 }));
+    clearDaemonState(stateDir, process.pid);
+    sweepPairingPages(stateDir, 0);
+    log(`stopped (${sig}); closed ${closedTerminals} terminal(s)`);
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => stop('SIGTERM'));
+  process.on('SIGINT', () => stop('SIGINT'));
+}
+
+async function daemon(sub) {
+  if (sub === 'run') return runDaemon();
+  if (sub === 'start') {
+    const s = await startDaemon({ stateDir, ...hostOpts() });
+    if (opt.json) return console.log(JSON.stringify(s, null, 2));
+    console.log(s.alreadyRunning ? `Already running (pid ${s.pid}) on ${s.endpoint}${s.full ? ', FULL ACCESS allowed' : ''}.` : `Started (pid ${s.pid}) on ${s.endpoint}${s.full ? ', FULL ACCESS allowed' : ''}.`);
+    if (s.alreadyRunning && (opt.full ?? false) !== s.full) console.log('It is running with different options: `ruflo-phone daemon stop` first to change them.');
+    console.log(`Shared: ${(s.shared ?? []).join(', ') || 'nothing'}\nLog: ${s.logFile}\nNext: ruflo-phone pair${s.full ? ' [--full]' : ''}`);
+    return;
+  }
+  if (sub === 'stop') return console.log((await stopDaemon({ stateDir })).stopped ? 'Stopped.' : 'It was not running.');
+  if (sub === 'status' || sub === undefined) {
+    const s = await daemonStatus({ stateDir });
+    if (opt.json) return console.log(JSON.stringify(s, null, 2));
+    if (!s.running) return console.log(`Not running. Start it with: ruflo-phone daemon start [--full]\nLog: ${s.logFile}`);
+    return console.log(`Running (pid ${s.pid}) on ${s.endpoint} since ${s.startedAt}\nAccess: ${s.full ? 'FULL ACCESS allowed (pair --full)' : 'read-only phones only'}\nShared: ${(s.shared ?? []).join(', ') || 'nothing'}\nBundle: ${s.bundle ?? 'none'}\nLog: ${s.logFile}`);
+  }
+  throw new Error('usage: ruflo-phone daemon start|stop|status');
+}
+
+async function pair() {
+  const access = opt.full ? 'full' : 'read';
+  const apps = parseAppChoice(opt.app ?? opt.scheme ?? 'both');
+  const name = opt.name ?? rest.join(' ') ?? 'Phone';
+  const tty = process.stdin.isTTY && process.stdout.isTTY;
+  const show = opt.show ?? (tty ? 'terminal' : 'window');
+  if (show === 'terminal') {
+    assertInteractive();
+    const s = await daemonStatus({ stateDir });
+    if (!s.running) throw new Error('The phone host is not running: start it with `ruflo-phone daemon start`');
+    if (access === 'full' && !s.full) throw new Error('The phone host was started without --full. Restart it: ruflo-phone daemon stop && ruflo-phone daemon start --full');
+    const p = mintPairing({ store: openStore({ dir: stateDir }), endpoint: s.endpoint, name: name || 'Phone', apps, access });
+    return console.log(await formatPairing(p, name || 'Phone'));
+  }
+  const r = await pairDevice({ stateDir, name: name || 'Phone', access, apps, show });
+  console.log(r.shownIn === 'window' ? `Opened the pairing page in your browser (${r.access === 'full' ? 'FULL ACCESS' : 'read-only'}, device ${r.deviceId}, expires ${r.expiresAt}).` : `Wrote the pairing page to ${r.qrFile}; open it on this computer (device ${r.deviceId}, expires ${r.expiresAt}).`);
 }
 
 try {
   if (opt.help || cmd === 'help') console.log(HELP);
   else if (cmd === 'interfaces') for (const a of listPrivateAddresses()) console.log(`${a.address}\t${a.kind}\t${a.name}`);
-  else if (cmd === 'devices') printDevices(openStore({ dir: opt.state }));
+  else if (cmd === 'devices') await printDevices();
   else if (cmd === 'revoke') {
     if (!rest[0]) throw new Error('usage: ruflo-phone revoke <deviceId>');
-    console.log(openStore({ dir: opt.state }).revoke(rest[0]) ? 'Revoked. A running host drops it on its next request.' : 'No such device.');
+    console.log((await revokeDevice(rest[0], { stateDir })).revoked ? 'Revoked. The host disconnects it within 2 seconds.' : 'No such device.');
   } else if (cmd === 'start') await start();
+  else if (cmd === 'daemon') await daemon(rest[0]);
+  else if (cmd === 'pair') await pair();
   else { console.error(HELP); process.exitCode = 1; }
 } catch (e) {
   console.error(`ruflo-phone: ${e.message}`);
   process.exitCode = 1;
 }
+

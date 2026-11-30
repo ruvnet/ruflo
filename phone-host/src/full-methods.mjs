@@ -12,6 +12,8 @@ import { defaultShell } from './terminals.mjs';
 
 const MAX_SEND_CHARS = 32 * 1024;
 const MUTATION_MEMORY = 256;
+/** Not an RPC method (symbol keys never match a method name): used by the host to close a revoked phone's terminals. */
+export const CLOSE_REVOKED = Symbol('closeRevoked');
 
 /**
  * @param {{ terminals: ReturnType<typeof import('./terminals.mjs').createTerminalManager>,
@@ -81,7 +83,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     }
   }
 
-  function startTerminal(row, params) {
+  function startTerminal(row, params, owner = null) {
     const agent = params?.agent ?? params?.launchAgent ?? null;
     const argv = agent ? agentCommand(agent) : null;
     if (agent && !argv) throw new RpcError('agent_unknown', `Unknown agent: ${String(agent).slice(0, 40)}`);
@@ -90,7 +92,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     const t = terminals.create({
       cwd: row.path, worktreeId: row.worktreeId, file: shell, args: posix ? ['-l'] : [],
       title: agent ? AGENT_TITLES[agent] ?? agent : shell.split(/[\\/]/).pop(), launchAgent: agent,
-      cols: params?.viewport?.cols, rows: params?.viewport?.rows,
+      cols: params?.viewport?.cols, rows: params?.viewport?.rows, owner,
     });
     // The agent runs inside a login shell, typed as its first command, so quitting it leaves a shell
     // rather than a dead tab. `command` (quick commands) is typed the same way: it is what the user
@@ -118,7 +120,17 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   const streamsOf = (conn) => registry(conn, 'terminal-streams');
   const tabStreamsOf = (conn) => registry(conn, 'tab-streams');
 
+  /** Closes every terminal a phone started once that phone is no longer paired (revoked). */
+  function closeTerminalsOf(isPaired) {
+    let n = 0;
+    for (const t of terminals.list()) {
+      if (t.owner && !isPaired(t.owner)) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); n += 1; }
+    }
+    return n;
+  }
+
   return {
+    [CLOSE_REVOKED]: closeTerminalsOf,
     'settings.get': () => {
       const found = detect();
       return { settings: { defaultTuiAgent: found[0] ?? 'claude', disabledTuiAgents: [], agentCmdOverrides: {} } };
@@ -148,11 +160,11 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
       return { unsubscribed: true };
     },
 
-    'session.tabs.createTerminal': async (p) => {
+    'session.tabs.createTerminal': async (p, conn) => {
       const key = typeof p?.clientMutationId === 'string' ? p.clientMutationId.slice(0, 128) : null;
       if (key && mutations.has(key)) return mutations.get(key);
       const row = await worktreeOf(p);
-      const { tab } = startTerminal(row, p);
+      const { tab } = startTerminal(row, p, conn?.deviceId ?? null);
       const result = { tab: { type: 'terminal', id: surfaceId(tab), terminal: tab.handle, title: tab.title }, publicationEpoch, snapshotVersion };
       if (key) {
         mutations.set(key, result);

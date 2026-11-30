@@ -36,7 +36,7 @@ export function createTerminalManager({ pty, log = () => {} }) {
   /**
    * Starts a process in a new PTY.
    * @param {{ cwd: string, worktreeId: string, file?: string, args?: string[], title?: string,
-   *   cols?: number, rows?: number, launchAgent?: string|null, env?: Record<string,string> }} o
+   *   cols?: number, rows?: number, launchAgent?: string|null, owner?: string|null, env?: Record<string,string> }} o
    */
   function create(o) {
     if (terminals.size >= MAX_TERMINALS) throw new Error(`too many terminals (${MAX_TERMINALS})`);
@@ -49,7 +49,7 @@ export function createTerminalManager({ pty, log = () => {} }) {
     });
     const t = {
       handle, worktreeId: o.worktreeId, cwd: o.cwd, title: o.title ?? file.split('/').pop(),
-      launchAgent: o.launchAgent ?? null, cols, rows, createdAt: Date.now(),
+      launchAgent: o.launchAgent ?? null, owner: o.owner ?? null, cols, rows, createdAt: Date.now(),
       chunks: [], bytes: 0, seq: 0, exited: null, listeners: new Set(), proc,
     };
     proc.onData((data) => {
