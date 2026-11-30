@@ -106,10 +106,12 @@ describe('phone tools — validation', () => {
 
   it('phone_pair validates name, access, apps and show (terminal is refused)', async () => {
     const pair = tool('phone_pair');
-    for (const bad of [{}, { name: '' }, { name: 'x'.repeat(65) }, { name: 'a\nb' }, { name: 'P', access: 'admin' }, { name: 'P', show: 'terminal' }, { name: 'P', apps: ['android'] }, { name: 'P', apps: [] }]) {
+    for (const bad of [{ name: '' }, { name: 'x'.repeat(65) }, { name: 'a\nb' }, { name: 'P', access: 'admin' }, { name: 'P', show: 'terminal' }, { name: 'P', apps: ['android'] }, { name: 'P', apps: [] }]) {
       expect((await pair(bad)).success).toBe(false);
     }
     expect(api.pairDevice).not.toHaveBeenCalled();
+    expect((await pair({ show: 'file' })).success).toBe(true); // name defaults to "Phone"
+    expect(api.pairDevice).toHaveBeenCalledWith(expect.objectContaining({ name: 'Phone' }));
   });
 
   it('phone_daemon validates action, paths, port, bind and apps', async () => {

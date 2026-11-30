@@ -36,7 +36,7 @@ import {
 export const phoneCommandDeps = {
   /** Runs a child with inherited stdio and returns its exit code. */
   run: (command: string, args: string[]): number => {
-    const result = spawnSync(command, args, { stdio: 'inherit' });
+    const result = spawnSync(command, args, { stdio: 'inherit', env: { ...process.env, RUFLO_PHONE_CMD: 'ruflo phone' } });
     if (result.error) throw result.error;
     return result.status ?? 1;
   },

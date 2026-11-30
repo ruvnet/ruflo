@@ -112,7 +112,8 @@ export function daemonStartOptions(input: Record<string, unknown>): Record<strin
 
 /** Validated pairDevice options, or an error string. */
 export function pairOptions(input: Record<string, unknown>): Record<string, unknown> | string {
-  const nameErr = validateDeviceName(input.name);
+  const name = input.name === undefined ? 'Phone' : input.name;
+  const nameErr = validateDeviceName(name);
   if (nameErr) return nameErr;
   const access = input.access ?? 'read';
   if (access !== 'read' && access !== 'full') return 'access must be "read" or "full"';
@@ -120,7 +121,7 @@ export function pairOptions(input: Record<string, unknown>): Record<string, unkn
   if (show !== 'window' && show !== 'file') return 'show must be "window" or "file" (a QR is never returned in tool output)';
   const apps = validateApps(input.apps);
   if (typeof apps === 'string') return apps;
-  return { name: input.name, access, apps, show };
+  return { name, access, apps, show };
 }
 
 const dirsProp = (what: string) => ({ type: 'array', items: { type: 'string' }, description: `${what} (absolute paths, at most ${MAX_DIRS})` });
@@ -211,12 +212,11 @@ export const phoneTools: MCPTool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Name for the phone (1-64 characters)' },
+        name: { type: 'string', description: 'Name for the phone (1-64 characters, default "Phone")' },
         access: { type: 'string', enum: ['read', 'full'], description: `read (default) or full. ${FULL_ACCESS_WARNING}` },
         apps: appsProp,
         show: { type: 'string', enum: ['window', 'file'], description: 'Where the QR appears (default window)' },
       },
-      required: ['name'],
     },
     handler: async (input): Promise<Result> => {
       const opts = pairOptions(input);
