@@ -34,7 +34,7 @@ export async function runHost({ store, bind, port, bundleDir, projects = [], wor
   for (const d of skipped) warn(`Not a git repository, skipped: ${d}`);
   const catalog = createProjectCatalog({ repos, only });
   const terminals = full ? createTerminalManager({ pty: await loadPty(), log }) : null;
-  const fullMethods = terminals ? createFullMethods({ terminals, projects: catalog }) : null;
+  const fullMethods = terminals ? createFullMethods({ terminals, projects: catalog, stateDir: store.dir }) : null;
   const host = await startPhoneHost({ store, bind: address, port, bundle, projects: catalog, fullMethods, log });
 
   // Method names (never params) a phone asked for and was refused: what the app needs next.

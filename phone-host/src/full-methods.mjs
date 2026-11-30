@@ -11,6 +11,7 @@ import { createChatMethods } from './chat-methods.mjs';
 import { createChatSessions } from './chat-sessions.mjs';
 import { initialTabStatus, nextTabStatus, statusFields, watchChatStatus } from './chat-status.mjs';
 import { createFilesMethods } from './files-methods.mjs';
+import { createQuickCommands } from './quick-commands.mjs';
 import { RpcError, STREAMING } from './rpc.mjs';
 import { defaultShell } from './terminals.mjs';
 
@@ -23,16 +24,31 @@ export function submitDelayMs(text, platform = process.platform) {
 }
 const MUTATION_MEMORY = 256;
 const FOREGROUND_CHECK_MS = 2000;
+// A quick command's starting prompt for Claude or Codex (Orca's 'argv' prompt injection,
+// src/shared/tui-agent-startup.ts): one quoted argument after the fixed command, so the shell never
+// reads it as code. Control characters are dropped (a tab or Escape would edit the shell line).
+const PROMPT_ARGV_AGENTS = new Set(['claude', 'codex']);
+const MAX_AGENT_PROMPT = 6000;
+export function agentPromptArg(agent, value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || value.length > MAX_AGENT_PROMPT) throw new RpcError('invalid_argument', 'Invalid agent prompt');
+  if (!PROMPT_ARGV_AGENTS.has(agent)) throw new RpcError('invalid_argument', 'This agent cannot start with a prompt');
+  // eslint-disable-next-line no-control-regex
+  const p = value.replace(/\t/g, ' ').replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '').trim();
+  if (!p) return null;
+  return p.startsWith('-') ? ` ${p}` : p; // never an option
+}
 /** Not an RPC method (symbol keys never match a method name): used by the host to close a revoked phone's terminals. */
 export const CLOSE_REVOKED = Symbol('closeRevoked');
 
 /**
  * @param {{ terminals: ReturnType<typeof import('./terminals.mjs').createTerminalManager>,
  *   projects: { find: (selector: string) => Promise<any> }, log?: Function, detect?: () => string[],
- *   chatSessions?: ReturnType<typeof createChatSessions>, chatPollMs?: number }} deps
+ *   chatSessions?: ReturnType<typeof createChatSessions>, chatPollMs?: number, stateDir?: string|null }} deps
  *   chatSessions: where Claude/Codex transcripts are looked for (tests pass their own roots).
+ *   stateDir: where quick commands are saved; without one they live in memory.
  */
-export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents, chatSessions = createChatSessions(), chatPollMs }) {
+export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents, chatSessions = createChatSessions(), chatPollMs, stateDir = null }) {
   const publicationEpoch = `ruflo-phone:${randomUUID()}`;
   let snapshotVersion = 0;
   /** worktreeId -> { tabs: Tab[], activeTabId: string|null } (tab = { tabId, leafId, handle, title, launchAgent }) */
@@ -151,6 +167,8 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     // Claude takes a session id the host chooses, so the chat view knows its transcript at once.
     const claude = agent === 'claude' ? chatSessions.startClaude({ cwd: row.path }) : null;
     if (claude) argv = [...argv, '--session-id', claude.sessionId];
+    const prompt = agentPromptArg(agent, params?.agentPrompt);
+    if (prompt) argv = [...argv, prompt];
     const shell = defaultShell();
     const posix = process.platform !== 'win32';
     const t = terminals.create({
@@ -217,6 +235,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   return {
     ...createChatMethods({ sessions: chatSessions, ...(chatPollMs ? { pollMs: chatPollMs, resolvePollMs: chatPollMs } : {}) }),
     ...createFilesMethods({ projects }),
+    ...createQuickCommands({ stateDir }),
     [CLOSE_REVOKED]: closeTerminalsOf,
     'settings.get': () => {
       const found = detect();
