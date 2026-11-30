@@ -10,6 +10,7 @@ import { AGENT_TITLES, agentCommand, detectAgents, shellQuote } from './agents.m
 import { createChatMethods } from './chat-methods.mjs';
 import { createChatSessions } from './chat-sessions.mjs';
 import { initialTabStatus, nextTabStatus, statusFields, watchChatStatus } from './chat-status.mjs';
+import { createFilesMethods } from './files-methods.mjs';
 import { RpcError, STREAMING } from './rpc.mjs';
 import { defaultShell } from './terminals.mjs';
 
@@ -215,6 +216,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
   return {
     ...createChatMethods({ sessions: chatSessions, ...(chatPollMs ? { pollMs: chatPollMs, resolvePollMs: chatPollMs } : {}) }),
+    ...createFilesMethods({ projects }),
     [CLOSE_REVOKED]: closeTerminalsOf,
     'settings.get': () => {
       const found = detect();
