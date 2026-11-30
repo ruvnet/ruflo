@@ -37,6 +37,17 @@ describe('status fold', () => {
     assert.equal(fold('claude', [...claude.slice(0, 7), late]).state, 'done');
   });
 
+  it('Claude: a slash command turn reads working from its first tool call', () => {
+    const at = '2026-11-30T10:00:00.000Z';
+    const slash = JSON.stringify({ type: 'user', timestamp: at, message: { role: 'user', content: '<command-message>init</command-message>\n<command-name>/init</command-name>' } });
+    const tool = JSON.stringify({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Read', input: {} }], stop_reason: 'tool_use' } });
+    const end = JSON.stringify({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' } });
+    assert.equal(fold('claude', [...claude.slice(0, 7), slash]).state, 'done');
+    assert.equal(fold('claude', [...claude.slice(0, 7), slash, tool]).state, 'working');
+    assert.equal(fold('claude', [...claude.slice(0, 7), slash, tool, end]).state, 'done');
+    assert.equal(fold('claude', [...claude, tool]).state, 'done', 'not after an interrupt');
+  });
+
   it('Codex: task_started / task_complete / turn_aborted', () => {
     const codex = fixture('codex-rollout.jsonl');
     const startedAt = codex.findIndex((l) => l.includes('"task_started"'));

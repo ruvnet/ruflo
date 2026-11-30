@@ -33,6 +33,7 @@ export function linePrompt(agent, line, id) {
 
 /** A Claude record that can only appear inside a turn: a tool call or its result. */
 function continuesTurn(record) {
+  if (record.type === 'assistant' && asRecord(record.message)?.stop_reason === 'tool_use') return true;
   const content = asRecord(record.message)?.content;
   if (!Array.isArray(content)) return false;
   const kind = record.type === 'assistant' ? 'tool_use' : record.type === 'user' ? 'tool_result' : null;
@@ -65,7 +66,9 @@ export function createStatusFold(agent) {
         Object.assign(status, { state: 'done', interrupted: lc.state === 'interrupted', turnStartedAt: null });
         // Claude without a stop_reason: text or thinking that looked final may still be followed by a tool call.
         soft = agent === 'claude' && lc.state === 'completed' && asRecord(record.message)?.stop_reason == null;
-      } else if (soft && continuesTurn(record)) {
+      } else if (agent === 'claude' && continuesTurn(record) && (soft || (record.type === 'assistant' && !status.interrupted))) {
+        // A tool call always belongs to an open turn: this also opens turns whose prompt the lifecycle
+        // skips as harness text, such as a slash command (`<command-name>/init</command-name>`).
         Object.assign(status, { state: 'working', interrupted: false, turnStartedAt: parseTimestamp(record.timestamp) ?? Date.now() });
         soft = false;
       }
