@@ -83,6 +83,8 @@ describe('full access: tabs, terminals and agents', () => {
     const sent = await phone.call('terminal.send', { terminal, text: 'echo hello-$((40+2)); pwd', enter: true, client: { id: 'phone-1', type: 'mobile' } });
     assert.equal(sent.result.send.accepted, true);
     await term.until(() => text(term).includes('hello-42'));
+    // pwd's line can arrive in a later chunk than echo's (seen on macOS), so wait for it too.
+    await term.until(() => text(term).includes(repoDir)).catch(() => {});
     assert.ok(text(term).includes(repoDir), 'the shell starts in the workspace');
 
     const vp = await phone.call('terminal.updateViewport', { terminal, viewport: { cols: 60, rows: 20 } });
