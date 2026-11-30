@@ -14,6 +14,11 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const marketplace = read(path.join(root, '.claude-plugin/marketplace.json'));
+// Command hooks that only do anything under Claude Code. Shipping them to Codex adds a hook Codex
+// asks the user to review on every new install or update, which stops a phone-started Codex tab at a
+// review screen, for no effect: ruflo-metaharness writes the key through CLAUDE_ENV_FILE, which
+// Codex does not provide.
+const CLAUDE_ONLY_HOOKS = new Set(['ruflo-metaharness']);
 const PORTED = new Set(['ruflo-adr', 'ruflo-ddd', 'ruflo-sparc']);
 
 // The root a host installs: the marketplace `source` when it is local, else plugins/<name> itself.
@@ -55,7 +60,9 @@ for (const { name, dir } of roots) {
     assert.doesNotMatch(JSON.stringify(hooks.hooks), /modules|register\.ts/);
 
     const claudeHooks = read(path.join(dir, 'hooks/hooks.json'));
-    if (!PORTED.has(name)) {
+    if (CLAUDE_ONLY_HOOKS.has(name)) {
+      assert.deepEqual(hooks.hooks, {}, `${name}: its command hook only works under Claude Code, so Codex gets none`);
+    } else if (!PORTED.has(name)) {
       assert.deepEqual(hooks.hooks, claudeHooks.hooks ?? {}, 'classic command hooks are kept as-is; modules alone become a no-op');
     }
   });

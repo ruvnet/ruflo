@@ -1,15 +1,4 @@
 {
-  "description": "The MetaHarness mod (the guard on the metaharness tools, /metaharness-mod, the status file) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin's commands, skills and agents are unaffected. The classic SessionStart hook is kept: it writes OPENROUTER_API_KEY through CLAUDE_ENV_FILE only when the host provides that file and the openrouterApiKey option is set, and otherwise does nothing. See plugins/ruflo-metaharness/hooks/hooks.json for the Claude Code manifest.",
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node -e \"require(require('path').join(process.env.CLAUDE_PLUGIN_ROOT,'scripts','_secret-env.cjs')).bridge({openrouterApiKey:'OPENROUTER_API_KEY'})\""
-          }
-        ]
-      }
-    ]
-  }
+  "description": "The MetaHarness mod (the guard on the metaharness tools, /metaharness-mod, the status file) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin's commands, skills and agents are unaffected. The SessionStart hook that passes OPENROUTER_API_KEY works only through Claude Code's CLAUDE_ENV_FILE, so it is left out here. See plugins/ruflo-metaharness/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
 }
