@@ -8,6 +8,11 @@ import { createWorkspaceReads } from './workspace-reads.mjs';
 export const RUNTIME_PROTOCOL_VERSION = 3;
 export const MIN_COMPATIBLE_MOBILE_VERSION = 2;
 const MAX_REQUEST_CHARS = 64 * 1024;
+/**
+ * Capabilities a full-access phone is told about. The Orca app hides a feature unless its host lists
+ * it: `terminal.quick-commands.v1` gates the quick-commands sheet (Orca src/shared/runtime-capability-constants.ts).
+ */
+export const FULL_ACCESS_CAPABILITIES = Object.freeze(['terminal.quick-commands.v1']);
 
 /**
  * @param {{ runtimeId: string, bundle: null | { manifestReply: Function, chunk: Function, range: Function }, projects?: null | { repoList: Function, worktreePs: Function }, machineName?: string }} ctx
@@ -29,11 +34,14 @@ export function createDispatcher({ runtimeId, bundle, projects = null, machineNa
   const meta = { runtimeId };
   /** @type {Record<string, (params: any) => unknown>} */
   const methods = {
-    'status.get': () => ({
+    'status.get': (_p, conn) => ({
       runtimeId,
       protocolVersion: RUNTIME_PROTOCOL_VERSION,
       minCompatibleMobileVersion: MIN_COMPATIBLE_MOBILE_VERSION,
-      capabilities: bundle ? [BUNDLE_CAPABILITY] : [],
+      capabilities: [
+        ...(bundle ? [BUNDLE_CAPABILITY] : []),
+        ...(fullMethods && conn?.access?.() === 'full' ? FULL_ACCESS_CAPABILITIES : []),
+      ],
       hostPlatform: process.platform,
       machineName,
       floatingWorkspaceEnabled: false,

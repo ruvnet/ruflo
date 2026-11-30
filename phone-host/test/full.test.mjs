@@ -47,6 +47,15 @@ describe('full access: tabs, terminals and agents', () => {
     process.env.PATH = savedPath; process.env.SHELL = savedShell;
   });
 
+  it('tells a full-access phone that quick commands work, and a read-only phone nothing', async () => {
+    // The Orca app hides its quick-commands sheet unless status.get lists this capability.
+    const s = await phone.call('status.get');
+    assert.ok(s.result.capabilities.includes('terminal.quick-commands.v1'));
+    const reader = await connectPhone(decodePairingOffer(mintPairing({ store, endpoint: host.endpoint, name: 'Read caps' }).url));
+    assert.deepEqual((await reader.call('status.get')).result.capabilities, []);
+    await reader.close();
+  });
+
   it('lists the installed agents for the new-tab menu', async () => {
     const r = await phone.call('preflight.detectAgents', { worktreeId });
     assert.ok(r.result.includes('kimi'));
