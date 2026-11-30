@@ -92,6 +92,11 @@ export function createTerminalManager({ pty, log = () => {} }) {
     get,
     list: (worktreeId) => [...terminals.values()].filter((t) => !worktreeId || t.worktreeId === worktreeId),
     scrollback: (t) => t.chunks.join(''),
+    /** Name of the terminal's foreground process (node-pty reads it from the OS), or null if unknown. */
+    foreground(t) {
+      if (t.exited) return null;
+      try { const p = t.proc.process; return typeof p === 'string' && p ? p.split(/[\\/]/).pop().replace(/^-/, '') : null; } catch { return null; }
+    },
     /** Subscribes to output; returns the unsubscribe function. */
     listen(t, fn) { t.listeners.add(fn); return () => t.listeners.delete(fn); },
     write(t, text) {

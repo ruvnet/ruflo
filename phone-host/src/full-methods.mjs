@@ -7,19 +7,52 @@
 // user can.
 import { randomUUID } from 'node:crypto';
 import { AGENT_TITLES, agentCommand, detectAgents, shellQuote } from './agents.mjs';
+import { createChatMethods } from './chat-methods.mjs';
+import { createChatSessions } from './chat-sessions.mjs';
+import { initialTabStatus, nextTabStatus, statusFields, watchChatStatus } from './chat-status.mjs';
+import { createFilesMethods } from './files-methods.mjs';
+import { createQuickCommands } from './quick-commands.mjs';
 import { RpcError, STREAMING } from './rpc.mjs';
 import { defaultShell } from './terminals.mjs';
 
 const MAX_SEND_CHARS = 32 * 1024;
+
+/** Orca's submit delay: a 500 ms settle plus paste ingest time (4096 bytes/ms, 64 on Windows ConPTY). */
+export function submitDelayMs(text, platform = process.platform) {
+  const bytes = Buffer.byteLength(text, 'utf8') + 12; // + bracketed-paste markers, as Orca counts them
+  return 500 + Math.ceil(bytes / (platform === 'win32' ? 64 : 4096));
+}
 const MUTATION_MEMORY = 256;
+const MAX_TITLE = 200;
+const FOREGROUND_CHECK_MS = 2000;
+// A quick command's starting prompt for Claude or Codex, one argument after the fixed command
+// (Orca's 'argv' prompt injection, src/shared/tui-agent-startup.ts). The prompt is never typed: it
+// rides in the terminal's environment and the typed line ends in "$RUFLO_PHONE_AGENT_PROMPT", so the
+// shell never parses it, and a long prompt cannot overrun the tty's ~4 KB line limit (which would
+// leave the shell waiting for a closing quote). Control characters other than newline are dropped.
+export const AGENT_PROMPT_ENV = 'RUFLO_PHONE_AGENT_PROMPT';
+const PROMPT_ARGV_AGENTS = new Set(['claude', 'codex']);
+const MAX_AGENT_PROMPT = 6000;
+export function agentPromptArg(agent, value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || value.length > MAX_AGENT_PROMPT) throw new RpcError('invalid_argument', 'Invalid agent prompt');
+  if (!PROMPT_ARGV_AGENTS.has(agent)) throw new RpcError('invalid_argument', 'This agent cannot start with a prompt');
+  // eslint-disable-next-line no-control-regex
+  const p = value.replace(/\t/g, ' ').replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '').trim();
+  if (!p) return null;
+  return p.startsWith('-') ? ` ${p}` : p; // never an option
+}
 /** Not an RPC method (symbol keys never match a method name): used by the host to close a revoked phone's terminals. */
 export const CLOSE_REVOKED = Symbol('closeRevoked');
 
 /**
  * @param {{ terminals: ReturnType<typeof import('./terminals.mjs').createTerminalManager>,
- *   projects: { find: (selector: string) => Promise<any> }, log?: Function, detect?: () => string[] }} deps
+ *   projects: { find: (selector: string) => Promise<any> }, log?: Function, detect?: () => string[],
+ *   chatSessions?: ReturnType<typeof createChatSessions>, chatPollMs?: number, stateDir?: string|null }} deps
+ *   chatSessions: where Claude/Codex transcripts are looked for (tests pass their own roots).
+ *   stateDir: where quick commands are saved; without one they live in memory.
  */
-export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents }) {
+export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents, chatSessions = createChatSessions(), chatPollMs, stateDir = null }) {
   const publicationEpoch = `ruflo-phone:${randomUUID()}`;
   let snapshotVersion = 0;
   /** worktreeId -> { tabs: Tab[], activeTabId: string|null } (tab = { tabId, leafId, handle, title, launchAgent }) */
@@ -28,6 +61,8 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   const tabSubscribers = new Map();
   /** clientMutationId -> createTerminal result, so a retried create never spawns twice. */
   const mutations = new Map();
+  /** handle -> tail of that terminal's send queue */
+  const sendQueues = new Map();
 
   const sessionOf = (worktreeId) => {
     let s = sessions.get(worktreeId);
@@ -35,6 +70,19 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     return s;
   };
   const surfaceId = (t) => `${t.tabId}::${t.leafId}`;
+
+  /**
+   * Orca's AgentStatusEntry (src/shared/agent-status-types.ts) for a Claude/Codex tab. The phone's
+   * chat view needs `agentType` and `providerSession`; `state` comes from the transcript's turn
+   * lifecycle (chat-status.mjs): `working` shows the chat's Stop button, `done` settles it.
+   */
+  function agentStatus(t, worktreeId) {
+    return {
+      ...statusFields(t.chat.status),
+      agentType: t.chat.agent, paneKey: `${t.tabId}:${t.leafId}`, terminalHandle: t.handle, tabId: t.tabId, worktreeId,
+      ...(t.chat.sessionId ? { providerSession: { key: 'session_id', id: t.chat.sessionId, transcriptPath: t.chat.transcriptPath } } : {}),
+    };
+  }
 
   function snapshot(worktreeId) {
     const s = sessionOf(worktreeId);
@@ -50,6 +98,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
         type: 'terminal', id: surfaceId(t), parentTabId: t.tabId, leafId: t.leafId, title: t.title,
         status: 'ready', terminal: t.handle, isActive: t === active,
         ...(t.launchAgent ? { launchAgent: t.launchAgent } : {}),
+        ...(t.chat ? { agentStatus: agentStatus(t, worktreeId) } : {}),
       })),
     };
   }
@@ -76,6 +125,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     const s = sessions.get(worktreeId);
     if (!s) return;
     const before = s.tabs.length;
+    for (const t of s.tabs) if (t.handle === handle) t.chat?.stopStatus?.();
     s.tabs = s.tabs.filter((t) => t.handle !== handle);
     if (s.tabs.length !== before) {
       if (!s.tabs.some((t) => t.tabId === s.activeTabId)) s.activeTabId = s.tabs[s.tabs.length - 1]?.tabId ?? null;
@@ -83,23 +133,82 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     }
   }
 
+  /** Whether the tab's agent (not the shell it was typed into) is the terminal's foreground process. */
+  function agentRunning(tab) {
+    const t = terminals.get(tab.handle);
+    if (!t || t.exited) return false;
+    const fg = terminals.foreground(t);
+    return !fg || fg !== tab.shellName;
+  }
+
+  function applyStatus(tab, worktreeId) {
+    const next = nextTabStatus(tab.chat.status, tab.chat.folded, agentRunning(tab));
+    if (next === tab.chat.status) return;
+    tab.chat.status = next;
+    if (sessionOf(worktreeId).tabs.includes(tab)) publish(worktreeId);
+  }
+
+  /** Follows the session's transcript, so the tab row reports working / done (chat-status.mjs). */
+  function followStatus(tab, worktreeId, session) {
+    tab.chat.stopStatus?.();
+    tab.chat.folded = { state: 'done', interrupted: false, model: null, prompt: '', turnStartedAt: null };
+    tab.chat.stopStatus = watchChatStatus({
+      agent: session.agent, resolveFile: () => chatSessions.resolveFile(session), pollMs: chatPollMs ?? 750,
+      onChange: (folded) => { tab.chat.folded = folded; applyStatus(tab, worktreeId); },
+    });
+  }
+
+  // A turn the transcript left open (the agent crashed or was quit mid-turn) must not keep Stop up.
+  const foregroundTimer = setInterval(() => {
+    for (const [worktreeId, s] of sessions) for (const tab of s.tabs) if (tab.chat?.status.state === 'working') applyStatus(tab, worktreeId);
+  }, FOREGROUND_CHECK_MS);
+  foregroundTimer.unref?.();
+
   function startTerminal(row, params, owner = null) {
     const agent = params?.agent ?? params?.launchAgent ?? null;
-    const argv = agent ? agentCommand(agent) : null;
+    let argv = agent ? agentCommand(agent) : null;
     if (agent && !argv) throw new RpcError('agent_unknown', `Unknown agent: ${String(agent).slice(0, 40)}`);
+    // Claude takes a session id the host chooses, so the chat view knows its transcript at once.
+    const claude = agent === 'claude' ? chatSessions.startClaude({ cwd: row.path }) : null;
+    if (claude) argv = [...argv, '--session-id', claude.sessionId];
+    const prompt = agentPromptArg(agent, params?.agentPrompt);
     const shell = defaultShell();
     const posix = process.platform !== 'win32';
+    if (prompt && !posix) throw new RpcError('invalid_argument', 'Starting an agent with a prompt needs a POSIX shell');
     const t = terminals.create({
       cwd: row.path, worktreeId: row.worktreeId, file: shell, args: posix ? ['-l'] : [],
       title: agent ? AGENT_TITLES[agent] ?? agent : shell.split(/[\\/]/).pop(), launchAgent: agent,
       cols: params?.viewport?.cols, rows: params?.viewport?.rows, owner,
+      ...(prompt ? { env: { [AGENT_PROMPT_ENV]: prompt } } : {}),
     });
     // The agent runs inside a login shell, typed as its first command, so quitting it leaves a shell
     // rather than a dead tab. `command` (quick commands) is typed the same way: it is what the user
     // would type, from a device they paired with full access.
-    const first = argv ? argv.map(shellQuote).join(' ') : typeof params?.command === 'string' ? params.command : null;
+    const first = argv ? argv.map(shellQuote).join(' ') + (prompt ? ` "$${AGENT_PROMPT_ENV}"` : '')
+      : typeof params?.command === 'string' ? params.command : null;
     if (first) terminals.write(t, `${first}\r`);
-    const tab = { tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent };
+    const tab = {
+      tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent,
+      shellName: shell.split(/[\\/]/).pop(),
+    };
+    const launchedAt = Date.now();
+    if (claude) {
+      tab.chat = { agent: 'claude', sessionId: claude.sessionId, transcriptPath: claude.transcriptPath, status: initialTabStatus(launchedAt) };
+      followStatus(tab, row.worktreeId, claude);
+    }
+    if (agent === 'codex') {
+      // Codex names its own session when it writes the first prompt; the tab gains it then.
+      tab.chat = { agent: 'codex', sessionId: null, transcriptPath: null, status: initialTabStatus(launchedAt) };
+      chatSessions.watchCodex({
+        cwd: row.path, launchedAt, alive: () => terminals.get(t.handle) === t,
+        onFound: (found) => {
+          Object.assign(tab.chat, { sessionId: found.sessionId, transcriptPath: found.transcriptPath });
+          log('chat-session-found', { agent: 'codex' });
+          followStatus(tab, row.worktreeId, found);
+          if (sessionOf(row.worktreeId).tabs.includes(tab)) publish(row.worktreeId);
+        },
+      });
+    }
     const s = sessionOf(row.worktreeId);
     s.tabs.push(tab);
     if (params?.select !== false) s.activeTabId = tab.tabId;
@@ -130,6 +239,9 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   }
 
   return {
+    ...createChatMethods({ sessions: chatSessions, ...(chatPollMs ? { pollMs: chatPollMs, resolvePollMs: chatPollMs } : {}) }),
+    ...createFilesMethods({ projects }),
+    ...createQuickCommands({ stateDir }),
     [CLOSE_REVOKED]: closeTerminalsOf,
     'settings.get': () => {
       const found = detect();
@@ -194,7 +306,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
     'terminal.close': (p) => {
       const t = terminals.get(p?.terminal);
-      if (t) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); }
+      if (t) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); sendQueues.delete(t.handle); }
       return { closed: Boolean(t) };
     },
 
@@ -217,7 +329,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
       streams.get(subId)?.();
       // Resize first, so the scrollback reports the size the phone asked for (it re-subscribes until
       // the sizes match).
-      if (p?.viewport) terminals.resize(t, p.viewport.cols, p.viewport.rows);
+      if (p?.viewport && t.displayMode !== 'desktop') terminals.resize(t, p.viewport.cols, p.viewport.rows);
       conn.push({ type: 'subscribed', streamId: null });
       conn.push({ type: 'scrollback', serialized: terminals.scrollback(t), cols: t.cols, rows: t.rows, truncated: false, seq: t.seq });
       if (t.exited) { conn.push({ type: 'end' }, false); return STREAMING; }
@@ -239,7 +351,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
     'terminal.updateViewport': (p) => {
       const t = terminalOf(p);
-      terminals.resize(t, p?.viewport?.cols, p?.viewport?.rows);
+      if (t.displayMode !== 'desktop') terminals.resize(t, p?.viewport?.cols, p?.viewport?.rows);
       return { updated: true, applied: false, seq: t.seq };
     },
 
@@ -247,11 +359,48 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
       const t = terminalOf(p);
       const text = typeof p?.text === 'string' ? p.text : '';
       if (text.length > MAX_SEND_CHARS) throw new RpcError('invalid_argument', 'Input too long');
-      const data = text + (p?.enter ? '\r' : '') + (p?.interrupt ? '\x03' : '');
-      const bytesWritten = data ? terminals.write(t, data) : 0;
-      return { send: { handle: t.handle, accepted: !t.exited, bytesWritten } };
+      const suffix = (p?.enter ? '\r' : '') + (p?.interrupt ? '\x03' : '');
+      // Sends to one terminal run in order, so a later keystroke cannot overtake a delayed Enter.
+      const run = async () => {
+        let bytesWritten = text ? terminals.write(t, text) : 0;
+        if (suffix) {
+          // Text and Enter in one write reach a TUI agent as a paste, and Codex then keeps the
+          // Enter in its input box instead of submitting. Orca waits for the paste to settle
+          // first (agent-prompt-injection.ts): 500 ms plus the time to ingest the bytes.
+          if (text) await new Promise((r) => setTimeout(r, submitDelayMs(text)));
+          bytesWritten += terminals.write(t, suffix);
+        }
+        return { send: { handle: t.handle, accepted: !t.exited, bytesWritten } };
+      };
+      const result = (sendQueues.get(t.handle) ?? Promise.resolve()).then(run, run);
+      sendQueues.set(t.handle, result.catch(() => {}));
+      return result;
     },
 
     'terminal.focus': () => ({ focused: true }),
+
+    // A tab rename. An empty or null title restores the tab's own name.
+    'terminal.rename': (p) => {
+      const t = terminalOf(p);
+      if (p?.title !== null && typeof p?.title !== 'string') throw new RpcError('invalid_argument', 'Missing title');
+      // eslint-disable-next-line no-control-regex
+      const title = (p.title ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, MAX_TITLE) || null;
+      const tab = sessionOf(t.worktreeId).tabs.find((x) => x.handle === t.handle);
+      if (tab) {
+        tab.title = title ?? t.title;
+        publish(t.worktreeId);
+      }
+      return { rename: { handle: t.handle, tabId: tab ? surfaceId(tab) : null, title } };
+    },
+
+    // 'auto': the phone drives the terminal's size; 'desktop': it keeps its size and the phone scales
+    // to fit. There is no desktop window here, so 'desktop' simply stops phone resizes.
+    'terminal.setDisplayMode': (p) => {
+      const t = terminalOf(p);
+      if (p?.mode !== 'auto' && p?.mode !== 'desktop') throw new RpcError('invalid_argument', 'Invalid display mode');
+      t.displayMode = p.mode;
+      if (p.mode === 'auto' && p.viewport) terminals.resize(t, p.viewport.cols, p.viewport.rows);
+      return { mode: p.mode, seq: t.seq };
+    },
   };
 }
