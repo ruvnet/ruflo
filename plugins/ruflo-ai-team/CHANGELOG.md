@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-ai-team`.
 
+## 0.4.2 — 2026-11-29
+- chore: the shared injection screen gains a Russian instruction-override rule (hooks/screen.ts, synced copy)
+
 ## 0.4.1 — 2026-11-09
 - fix(deps): zod ^4.6.7 (GHSA-mrhx-c7xc-m3w5: zod < 4.6.6 can exhaust memory validating oversized constrained collections).
 

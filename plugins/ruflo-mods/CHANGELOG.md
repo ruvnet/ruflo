@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.17.7 — 2026-11-29
+- chore: the guidance screen gains a Russian instruction-override rule (hooks/guidance/screen.ts)
+
 ## 0.17.6 — 2026-11-28
 - fix: the dangerous-command guard reads a home-wide operand as a root (#5176): a recursive force delete of `~`, `~/`, `~user`, `$HOME`, `${HOME}` or `"$HOME"/*` is refused, as `/` and `/*` already were. A path below home (`~/build`) is still allowed. Same change in both classic `hook-handler.cjs` copies and the generated fallback.
 

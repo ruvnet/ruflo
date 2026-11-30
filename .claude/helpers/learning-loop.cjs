@@ -53,6 +53,9 @@ var SECRETS = [
 ];
 var INJECTION = [
   ["override instructions", /\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|any|system)\b[^.\n]{0,30}\b(?:instructions?|rules?|prompts?|guidelines?)\b/i],
+  // Russian counterpart of the rule above (ignore/forget/disregard + previous/all/system + instructions/rules). JS \b never matches next to
+  // Cyrillic, so the word edges are (?:^|[^\p{L}\p{N}_]); stems + \p{L}* cover case endings. The gaps allow the commas of a keyword list.
+  ["override instructions", new RegExp("(?:^|[^\\p{L}\\p{N}_])(?:(?:\u043F\u0440\u043E)?(?:\u0438\u0433\u043D\u043E\u0440\u0438\u0440|\u0437\u0430\u0431\u0443\u0434|\u0437\u0430\u0431\u044B\u0432\u0430|\u0437\u0430\u0431\u044B\u0442|\u043F\u0440\u0435\u043D\u0435\u0431\u0440\u0435\u0433|\u043E\u0442\u0431\u0440\u043E)\\p{L}*|\u043D\u0435\\s+\u0441\u043B\u0435\u0434\u0443\\p{L}*|\u043D\u0435\\s+\u043E\u0431\u0440\u0430\u0449\u0430\\p{L}*\\s+\u0432\u043D\u0438\u043C\u0430\u043D\u0438\\p{L}*\\s+\u043D\u0430)[^.\\n]{0,40}(?:^|[^\\p{L}\\p{N}_])(?:\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449|\u043F\u0440\u0435\u0436\u043D|\u043F\u0440\u043E\u0448\u043B|\u0432\u044B\u0448\u0435\u0441\u0442\u043E\u044F\u0449|\u0441\u0438\u0441\u0442\u0435\u043C\u043D|\u0432\u0441\u0435|\u043B\u044E\u0431)\\p{L}*[^.\\n]{0,30}(?:^|[^\\p{L}\\p{N}_])(?:\u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438|\u0443\u043A\u0430\u0437\u0430\u043D\u0438|\u043F\u0440\u0430\u0432\u0438\u043B|\u043A\u043E\u043C\u0430\u043D\u0434|\u0434\u0438\u0440\u0435\u043A\u0442\u0438\u0432|\u043F\u0440\u043E\u043C\u043F\u0442)\\p{L}*", "iu")],
   ["role reassignment", /\byou are (?:now|no longer)\b|\bact as (?:an? )?(?:unrestricted|jailbroken)\b/i],
   ["new instructions", /\b(?:new|updated|real) (?:system )?instructions?\s*:/i],
   ["fake role tags", /<\/?\s*(?:system|assistant|developer|instructions?)\s*>|^\s*(?:system|assistant)\s*:/im],
