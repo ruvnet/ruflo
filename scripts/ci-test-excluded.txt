@@ -124,3 +124,7 @@ v3/@claude-flow/cli/__tests__/real-binary/external-plugins.test.ts
 v3/@claude-flow/cli/__tests__/real-binary/loads.test.ts
 v3/@claude-flow/cli/__tests__/real-binary/route-judge.test.ts
 plugins/ruflo-console/tests/desktop-rich.test.ts
+# phone-host/ is the opt-in @claude-flow/phone-host add-on: its own dependencies, node:test, gated by .github/workflows/phone-host.yml.
+phone-host/test/daemon.test.mjs
+phone-host/test/full.test.mjs
+phone-host/test/host.test.mjs
