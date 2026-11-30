@@ -119,7 +119,10 @@ export class CLI {
         this.output.setColorEnabled(false);
       }
 
-      if (flags.version || flags.V) {
+      // A subcommand may declare its own string --version (`plugins install --version 1.2.3`,
+      // `phone setup --version 1.0.0`); only a bare --version asks for the CLI version.
+      const commandVersionValue = typeof flags.version === 'string' && commandPath.length > 0;
+      if ((flags.version || flags.V) && !commandVersionValue) {
         this.showVersion();
         return;
       }

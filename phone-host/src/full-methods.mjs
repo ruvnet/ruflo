@@ -1,0 +1,257 @@
+// The methods a full-access phone may call: workspace tabs, live terminals and agent tabs. Shapes
+// follow Orca's phone contract (src/shared/runtime-session-contracts.ts,
+// runtime-mobile-session-tab-contracts.ts, rpc-contract/*; MIT, see NOTICE).
+//
+// Only shared workspaces can be opened: every worktree selector is resolved against the project
+// catalog. That decides where a terminal starts. It is not a sandbox: a shell can go anywhere the
+// user can.
+import { randomUUID } from 'node:crypto';
+import { AGENT_TITLES, agentCommand, detectAgents, shellQuote } from './agents.mjs';
+import { RpcError, STREAMING } from './rpc.mjs';
+import { defaultShell } from './terminals.mjs';
+
+const MAX_SEND_CHARS = 32 * 1024;
+const MUTATION_MEMORY = 256;
+/** Not an RPC method (symbol keys never match a method name): used by the host to close a revoked phone's terminals. */
+export const CLOSE_REVOKED = Symbol('closeRevoked');
+
+/**
+ * @param {{ terminals: ReturnType<typeof import('./terminals.mjs').createTerminalManager>,
+ *   projects: { find: (selector: string) => Promise<any> }, log?: Function, detect?: () => string[] }} deps
+ */
+export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents }) {
+  const publicationEpoch = `ruflo-phone:${randomUUID()}`;
+  let snapshotVersion = 0;
+  /** worktreeId -> { tabs: Tab[], activeTabId: string|null } (tab = { tabId, leafId, handle, title, launchAgent }) */
+  const sessions = new Map();
+  /** worktreeId -> Set<(frame) => void> */
+  const tabSubscribers = new Map();
+  /** clientMutationId -> createTerminal result, so a retried create never spawns twice. */
+  const mutations = new Map();
+
+  const sessionOf = (worktreeId) => {
+    let s = sessions.get(worktreeId);
+    if (!s) { s = { tabs: [], activeTabId: null }; sessions.set(worktreeId, s); }
+    return s;
+  };
+  const surfaceId = (t) => `${t.tabId}::${t.leafId}`;
+
+  function snapshot(worktreeId) {
+    const s = sessionOf(worktreeId);
+    const active = s.tabs.find((t) => t.tabId === s.activeTabId) ?? s.tabs[s.tabs.length - 1] ?? null;
+    const order = s.tabs.map((t) => t.tabId);
+    return {
+      worktree: worktreeId, publicationEpoch, snapshotVersion,
+      activeGroupId: s.tabs.length ? 'g1' : null,
+      activeTabId: active ? surfaceId(active) : null,
+      activeTabType: active ? 'terminal' : null,
+      tabGroups: s.tabs.length ? [{ id: 'g1', activeTabId: active.tabId, tabOrder: order, recentTabIds: order }] : [],
+      tabs: s.tabs.map((t) => ({
+        type: 'terminal', id: surfaceId(t), parentTabId: t.tabId, leafId: t.leafId, title: t.title,
+        status: 'ready', terminal: t.handle, isActive: t === active,
+        ...(t.launchAgent ? { launchAgent: t.launchAgent } : {}),
+      })),
+    };
+  }
+
+  function publish(worktreeId) {
+    snapshotVersion += 1;
+    const snap = snapshot(worktreeId);
+    for (const fn of tabSubscribers.get(worktreeId) ?? []) fn({ type: 'updated', ...snap });
+  }
+
+  async function worktreeOf(params) {
+    const row = await projects.find(params?.worktree ?? params?.worktreeId);
+    if (!row) throw new RpcError('worktree_not_found', 'That workspace is not shared with this phone');
+    return row;
+  }
+
+  function terminalOf(params) {
+    const t = terminals.get(params?.terminal);
+    if (!t) throw new RpcError('terminal_handle_stale', 'That terminal has closed');
+    return t;
+  }
+
+  function removeTab(worktreeId, handle) {
+    const s = sessions.get(worktreeId);
+    if (!s) return;
+    const before = s.tabs.length;
+    s.tabs = s.tabs.filter((t) => t.handle !== handle);
+    if (s.tabs.length !== before) {
+      if (!s.tabs.some((t) => t.tabId === s.activeTabId)) s.activeTabId = s.tabs[s.tabs.length - 1]?.tabId ?? null;
+      publish(worktreeId);
+    }
+  }
+
+  function startTerminal(row, params, owner = null) {
+    const agent = params?.agent ?? params?.launchAgent ?? null;
+    const argv = agent ? agentCommand(agent) : null;
+    if (agent && !argv) throw new RpcError('agent_unknown', `Unknown agent: ${String(agent).slice(0, 40)}`);
+    const shell = defaultShell();
+    const posix = process.platform !== 'win32';
+    const t = terminals.create({
+      cwd: row.path, worktreeId: row.worktreeId, file: shell, args: posix ? ['-l'] : [],
+      title: agent ? AGENT_TITLES[agent] ?? agent : shell.split(/[\\/]/).pop(), launchAgent: agent,
+      cols: params?.viewport?.cols, rows: params?.viewport?.rows, owner,
+    });
+    // The agent runs inside a login shell, typed as its first command, so quitting it leaves a shell
+    // rather than a dead tab. `command` (quick commands) is typed the same way: it is what the user
+    // would type, from a device they paired with full access.
+    const first = argv ? argv.map(shellQuote).join(' ') : typeof params?.command === 'string' ? params.command : null;
+    if (first) terminals.write(t, `${first}\r`);
+    const tab = { tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent };
+    const s = sessionOf(row.worktreeId);
+    s.tabs.push(tab);
+    if (params?.select !== false) s.activeTabId = tab.tabId;
+    terminals.listen(t, (ev) => { if (ev.type === 'exit') removeTab(row.worktreeId, t.handle); });
+    publish(row.worktreeId);
+    return { tab, t };
+  }
+
+  /** Per-phone stream registries (conn.state lives as long as the connection). Each stop() is called on disconnect. */
+  function registry(conn, name) {
+    let m = conn.state.get(name);
+    if (!m) {
+      m = new Map(); conn.state.set(name, m);
+      conn.onClose(() => { for (const stop of m.values()) stop(); m.clear(); });
+    }
+    return m;
+  }
+  const streamsOf = (conn) => registry(conn, 'terminal-streams');
+  const tabStreamsOf = (conn) => registry(conn, 'tab-streams');
+
+  /** Closes every terminal a phone started once that phone is no longer paired (revoked). */
+  function closeTerminalsOf(isPaired) {
+    let n = 0;
+    for (const t of terminals.list()) {
+      if (t.owner && !isPaired(t.owner)) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); n += 1; }
+    }
+    return n;
+  }
+
+  return {
+    [CLOSE_REVOKED]: closeTerminalsOf,
+    'settings.get': () => {
+      const found = detect();
+      return { settings: { defaultTuiAgent: found[0] ?? 'claude', disabledTuiAgents: [], agentCmdOverrides: {} } };
+    },
+    'preflight.detectAgents': () => detect(),
+
+    'session.tabs.list': async (p) => snapshot((await worktreeOf(p)).worktreeId),
+
+    'session.tabs.subscribe': async (p, conn) => {
+      const id = (await worktreeOf(p)).worktreeId;
+      const subs = tabStreamsOf(conn);
+      subs.get(conn.requestId)?.();
+      const fn = (frame) => conn.push(frame);
+      let set = tabSubscribers.get(id);
+      if (!set) { set = new Set(); tabSubscribers.set(id, set); }
+      set.add(fn);
+      subs.set(conn.requestId, () => set.delete(fn));
+      const snap = snapshot(id);
+      conn.push({ type: 'snapshot', ...snap });
+      conn.push({ type: 'updated', ...snap });
+      return STREAMING;
+    },
+    'session.tabs.unsubscribe': (p, conn) => {
+      const subs = tabStreamsOf(conn);
+      const stop = subs.get(p?.subscriptionId);
+      if (stop) { stop(); subs.delete(p.subscriptionId); }
+      return { unsubscribed: true };
+    },
+
+    'session.tabs.createTerminal': async (p, conn) => {
+      const key = typeof p?.clientMutationId === 'string' ? p.clientMutationId.slice(0, 128) : null;
+      if (key && mutations.has(key)) return mutations.get(key);
+      const row = await worktreeOf(p);
+      const { tab } = startTerminal(row, p, conn?.deviceId ?? null);
+      const result = { tab: { type: 'terminal', id: surfaceId(tab), terminal: tab.handle, title: tab.title }, publicationEpoch, snapshotVersion };
+      if (key) {
+        mutations.set(key, result);
+        if (mutations.size > MUTATION_MEMORY) mutations.delete(mutations.keys().next().value);
+      }
+      return result;
+    },
+
+    'session.tabs.activate': async (p) => {
+      const row = await worktreeOf(p);
+      const s = sessionOf(row.worktreeId);
+      const tab = s.tabs.find((t) => surfaceId(t) === p?.tabId || t.tabId === p?.tabId);
+      if (tab && s.activeTabId !== tab.tabId) { s.activeTabId = tab.tabId; publish(row.worktreeId); }
+      return { activated: Boolean(tab) };
+    },
+
+    'session.tabs.close': async (p) => {
+      const row = await worktreeOf(p);
+      const tab = sessionOf(row.worktreeId).tabs.find((t) => surfaceId(t) === p?.tabId || t.tabId === p?.tabId);
+      if (tab) {
+        const t = terminals.get(tab.handle);
+        if (t) terminals.close(t);
+        removeTab(row.worktreeId, tab.handle);
+      }
+      return { closed: Boolean(tab) };
+    },
+
+    'terminal.close': (p) => {
+      const t = terminals.get(p?.terminal);
+      if (t) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); }
+      return { closed: Boolean(t) };
+    },
+
+    'terminal.list': async (p) => {
+      const row = await worktreeOf(p);
+      const s = sessionOf(row.worktreeId);
+      const list = terminals.list(row.worktreeId).map((t) => ({
+        handle: t.handle, worktreeId: t.worktreeId, title: t.title,
+        isActive: s.tabs.some((x) => x.handle === t.handle && x.tabId === s.activeTabId),
+        hasRunningProcess: !t.exited, connected: !t.exited,
+      }));
+      return { terminals: list, totalCount: list.length, truncated: false };
+    },
+
+    'terminal.subscribe': (p, conn) => {
+      const t = terminalOf(p);
+      const clientId = typeof p?.client?.id === 'string' ? p.client.id.slice(0, 128) : conn.deviceId;
+      const subId = `${t.handle}:${clientId}`;
+      const streams = streamsOf(conn);
+      streams.get(subId)?.();
+      // Resize first, so the scrollback reports the size the phone asked for (it re-subscribes until
+      // the sizes match).
+      if (p?.viewport) terminals.resize(t, p.viewport.cols, p.viewport.rows);
+      conn.push({ type: 'subscribed', streamId: null });
+      conn.push({ type: 'scrollback', serialized: terminals.scrollback(t), cols: t.cols, rows: t.rows, truncated: false, seq: t.seq });
+      if (t.exited) { conn.push({ type: 'end' }, false); return STREAMING; }
+      const stop = terminals.listen(t, (ev) => {
+        if (ev.type === 'data') conn.push({ type: 'data', chunk: ev.chunk });
+        else if (ev.type === 'exit') { conn.push({ type: 'end' }, false); streams.delete(subId); stop(); }
+      });
+      streams.set(subId, stop);
+      streams.set(conn.requestId, stop);
+      return STREAMING;
+    },
+
+    'terminal.unsubscribe': (p, conn) => {
+      const streams = streamsOf(conn);
+      const keys = [p?.requestId, p?.subscriptionId, p?.client?.id ? `${p?.subscriptionId}:${p.client.id}` : null].filter((k) => typeof k === 'string');
+      for (const k of keys) { const stop = streams.get(k); if (stop) { stop(); streams.delete(k); } }
+      return { unsubscribed: true };
+    },
+
+    'terminal.updateViewport': (p) => {
+      const t = terminalOf(p);
+      terminals.resize(t, p?.viewport?.cols, p?.viewport?.rows);
+      return { updated: true, applied: false, seq: t.seq };
+    },
+
+    'terminal.send': (p) => {
+      const t = terminalOf(p);
+      const text = typeof p?.text === 'string' ? p.text : '';
+      if (text.length > MAX_SEND_CHARS) throw new RpcError('invalid_argument', 'Input too long');
+      const data = text + (p?.enter ? '\r' : '') + (p?.interrupt ? '\x03' : '');
+      const bytesWritten = data ? terminals.write(t, data) : 0;
+      return { send: { handle: t.handle, accepted: !t.exited, bytesWritten } };
+    },
+
+    'terminal.focus': () => ({ focused: true }),
+  };
+}

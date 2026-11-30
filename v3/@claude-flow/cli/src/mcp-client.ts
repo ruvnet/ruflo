@@ -85,6 +85,8 @@ import { httpFetchTools } from './mcp-tools/http-fetch-tools.js';
 import { missionTools } from './mcp-tools/mission-tools.js';
 // ADR-402 — host-agnostic Agent Teams bus (team_create/send/inbox/spawn/…)
 import { teamTools } from './mcp-tools/team-tools.js';
+// Phone pairing via the opt-in @claude-flow/phone-host package (loaded lazily from ~/.ruflo/phone-host)
+import { phoneTools } from './mcp-tools/phone-tools.js';
 // #1916: coverage-aware routing tools — defined in ruvector/coverage-tools.ts
 // but were never registered, so the `ruflo hooks coverage-*` CLI subcommands
 // failed with `Tool not found: hooks_coverage-route`.
@@ -204,6 +206,8 @@ registerTools([
   ...missionTools,
   // ADR-402 — host-agnostic Agent Teams (9 tools)
   ...teamTools,
+  // Phone pairing (6 tools; report not-installed until `ruflo phone setup`)
+  ...phoneTools,
 ]);
 
 // The capability brain consumes the completed live registry. This is injected
