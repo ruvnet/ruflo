@@ -4,7 +4,9 @@ the mobile E2EE v2 contract, framing and key schedule (src/e2ee-v2.mjs), the pai
 format (src/offer.mjs) and the mobile web bundle RPC contract (src/bundle.mjs). The chat view
 ports Orca's native-chat transcript decoders, turn lifecycle, tail and incremental readers, session
 file layouts and RPC payload limits (src/chat-decode.mjs, src/chat-lifecycle.mjs,
-src/chat-transcript.mjs, src/chat-sessions.mjs, src/chat-methods.mjs).
+src/chat-transcript.mjs, src/chat-sessions.mjs, src/chat-methods.mjs). It also follows Orca's
+agent status entry (src/chat-status.mjs), mobile file search and file-kind rules
+(src/files-methods.mjs) and terminal quick command normalization (src/quick-commands.mjs).
 test/fixtures/orca-e2ee-v2.mjs is a bundle of Orca's phone-side E2EE v2 client, used only in tests.
 
 MIT License
