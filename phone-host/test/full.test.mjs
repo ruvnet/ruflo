@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { agentCommand } from '../src/agents.mjs';
 import { createFullMethods } from '../src/full-methods.mjs';
 import { decodePairingOffer } from '../src/offer.mjs';
 import { mintPairing } from '../src/pairing.mjs';
@@ -108,6 +109,10 @@ describe('full access: tabs, terminals and agents', () => {
     assert.equal(tab.launchAgent, 'kimi');
     const term = phone.stream('terminal.subscribe', { terminal: created.result.tab.terminal, viewport: { cols: 80, rows: 24 } });
     await term.until(() => { if (process.env.DBG) writeFileSync(process.env.DBG, text(term)); return (text(term) + (term.frames.find((f) => f.result?.type === 'scrollback')?.result.serialized ?? '')).includes(`FAKE-KIMI in ${repoDir}`); });
+  });
+
+  it('starts Codex without its update screen, which a phone tab cannot get past', () => {
+    assert.deepEqual(agentCommand('codex'), ['codex', '-c', 'check_for_update_on_startup=false']);
   });
 
   it('refuses an agent it does not know, and a workspace that is not shared', async () => {

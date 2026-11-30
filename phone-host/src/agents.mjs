@@ -5,7 +5,9 @@ import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
 export const AGENT_COMMANDS = {
-  claude: ['claude'], codex: ['codex'], copilot: ['copilot'], gemini: ['gemini'], grok: ['grok'],
+  // Codex starts on an "update available" screen when a release is out; choosing update quits it,
+  // and what the phone types next lands in the shell. The phone's tab skips that check.
+  claude: ['claude'], codex: ['codex', '-c', 'check_for_update_on_startup=false'], copilot: ['copilot'], gemini: ['gemini'], grok: ['grok'],
   openclaude: ['openclaude'], opencode: ['opencode'], aider: ['aider'], goose: ['goose'], amp: ['amp'],
   kilo: ['kilo'], kiro: ['kiro-cli', 'chat', '--tui'], crush: ['crush'], aug: ['auggie'], cline: ['cline'],
   codebuff: ['codebuff'], continue: ['cn'], cursor: ['cursor-agent'], droid: ['droid'], kimi: ['kimi'],
