@@ -226,6 +226,19 @@ npx @claude-flow/cli swarm init --topology hierarchical
 npx @claude-flow/cli hooks pre-task --description "task summary"
 \`\`\`
 
+## Phone Pairing (ruPro)
+
+If the ruPro desktop app or its headless phone host is installed, the RuFlo phone app can be paired with this computer:
+
+\`\`\`bash
+npx @claude-flow/cli phone status   # what is installed and how to pair
+npx @claude-flow/cli phone pair     # start pairing (interactive terminal only)
+\`\`\`
+
+- A person approves every phone, in an interactive terminal or the desktop app's Add device dialog. Agents cannot pair a phone: never try to, and never start the phone host on someone's behalf.
+- Pairing codes, QR contents and pairing URLs are credentials: never print, log, store or commit them.
+- A paired phone can act on this computer as you. Revoke phones you no longer use.
+
 ## Links
 
 - Documentation: https://github.com/ruvnet/ruflo
@@ -567,6 +580,19 @@ npx @claude-flow/cli swarm init --topology hierarchical
 npx @claude-flow/cli hooks pre-task --description "task summary"
 \`\`\`
 
+## Phone Pairing (ruPro)
+
+If the ruPro desktop app or its headless phone host is installed, the RuFlo phone app can be paired with this computer:
+
+\`\`\`bash
+npx @claude-flow/cli phone status   # what is installed and how to pair
+npx @claude-flow/cli phone pair     # start pairing (interactive terminal only)
+\`\`\`
+
+- A person approves every phone, in an interactive terminal or the desktop app's Add device dialog. Agents cannot pair a phone: never try to, and never start the phone host on someone's behalf.
+- Pairing codes, QR contents and pairing URLs are credentials: never print, log, store or commit them.
+- A paired phone can act on this computer as you. Revoke phones you no longer use.
+
 ## Links
 
 - Documentation: https://github.com/ruvnet/ruflo
@@ -799,6 +825,19 @@ npx @claude-flow/cli hooks route --task "current task description"
 npx @claude-flow/cli swarm init --topology hierarchical
 npx @claude-flow/cli hooks pre-task --description "task summary"
 \`\`\`
+
+## Phone Pairing (ruPro)
+
+If the ruPro desktop app or its headless phone host is installed, the RuFlo phone app can be paired with this computer:
+
+\`\`\`bash
+npx @claude-flow/cli phone status   # what is installed and how to pair
+npx @claude-flow/cli phone pair     # start pairing (interactive terminal only)
+\`\`\`
+
+- A person approves every phone, in an interactive terminal or the desktop app's Add device dialog. Agents cannot pair a phone: never try to, and never start the phone host on someone's behalf.
+- Pairing codes, QR contents and pairing URLs are credentials: never print, log, store or commit them.
+- A paired phone can act on this computer as you. Revoke phones you no longer use.
 
 ## Links
 
@@ -1420,6 +1459,19 @@ npx @claude-flow/cli hooks route --task "current task description"
 npx @claude-flow/cli swarm init --topology hierarchical
 npx @claude-flow/cli hooks pre-task --description "task summary"
 \`\`\`
+
+## Phone Pairing (ruPro)
+
+If the ruPro desktop app or its headless phone host is installed, the RuFlo phone app can be paired with this computer:
+
+\`\`\`bash
+npx @claude-flow/cli phone status   # what is installed and how to pair
+npx @claude-flow/cli phone pair     # start pairing (interactive terminal only)
+\`\`\`
+
+- A person approves every phone, in an interactive terminal or the desktop app's Add device dialog. Agents cannot pair a phone: never try to, and never start the phone host on someone's behalf.
+- Pairing codes, QR contents and pairing URLs are credentials: never print, log, store or commit them.
+- A paired phone can act on this computer as you. Revoke phones you no longer use.
 
 ## Links
 

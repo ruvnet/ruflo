@@ -151,6 +151,25 @@ ${cli} performance benchmark    # Benchmarks
 }
 
 /**
+ * Phone pairing through ruPro (`ruflo phone`). Pairing is a person's decision,
+ * so the section tells agents what they must not do, not only what exists.
+ */
+export function sharedPhonePairing(cli: string = DEFAULT_CLI): string {
+  return `## Phone Pairing (ruPro)
+
+If the ruPro desktop app or its headless phone host is installed, the RuFlo phone app can be paired with this computer:
+
+\`\`\`bash
+${cli} phone status   # what is installed and how to pair
+${cli} phone pair     # start pairing (interactive terminal only)
+\`\`\`
+
+- A person approves every phone, in an interactive terminal or the desktop app's Add device dialog. Agents cannot pair a phone: never try to, and never start the phone host on someone's behalf.
+- Pairing codes, QR contents and pairing URLs are credentials: never print, log, store or commit them.
+- A paired phone can act on this computer as you. Revoke phones you no longer use.`;
+}
+
+/**
  * Every shared section, in order. AGENTS.md (dual mode) writes all of them;
  * a CLAUDE.md that imports AGENTS.md must not repeat any of them.
  */
@@ -162,6 +181,7 @@ export function generateSharedInstructions(cli: string = DEFAULT_CLI): string[] 
     sharedAgentTypes(),
     sharedBuildAndTest(),
     sharedCliQuickRef(cli),
+    sharedPhonePairing(cli),
   ];
 }
 
