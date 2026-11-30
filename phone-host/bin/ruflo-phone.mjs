@@ -12,25 +12,28 @@ import {
 import { sweepPairingPages } from '../src/qr-page.mjs';
 import { PAIRING_TTL_MS } from '../src/store.mjs';
 
+// How a person runs this: `ruflo phone` when started by the ruflo CLI, else this bin's own name.
+const CMD = process.env.RUFLO_PHONE_CMD === 'ruflo phone' ? 'ruflo phone' : 'ruflo-phone';
+
 const HELP = `ruflo-phone — connect the RuFlo or Orca phone app to this computer (LAN or Tailscale only)
 
 Background host (recommended):
-  ruflo-phone daemon start [host options]   Start the host in the background
-  ruflo-phone daemon status [--json]        Is it running, where, with which options
-  ruflo-phone daemon stop                   Stop it (closes any terminals phones opened)
-  ruflo-phone pair [--full] [--app ruflo|orca|both] [--name <phone>] [--show terminal|window|file]
+  ${CMD} daemon start [host options]   Start the host in the background
+  ${CMD} daemon status [--json]        Is it running, where, with which options
+  ${CMD} daemon stop                   Stop it (closes any terminals phones opened)
+  ${CMD} pair [--full] [--app ruflo|orca|both] [--name <phone>] [--show terminal|window|file]
       Pair a phone with the running host. In a terminal the QR code is printed there; otherwise
       (--show window) it opens as a local page in your browser, and nothing is printed.
 
 Foreground host:
-  ruflo-phone start [host options] [--name <phone>]
+  ${CMD} start [host options] [--name <phone>]
       Start the host here, print a QR code, then take commands at the prompt:
       pair [--full] [--app ruflo|orca|both] [name] | devices | revoke <deviceId> | quit
 
 Devices:
-  ruflo-phone devices [--json]      Paired devices and their access
-  ruflo-phone revoke <deviceId>     Unpair a device; it is disconnected at once
-  ruflo-phone interfaces            Private addresses you can bind
+  ${CMD} devices [--json]      Paired devices and their access
+  ${CMD} revoke <deviceId>     Unpair a device; it is disconnected at once
+  ${CMD} interfaces            Private addresses you can bind
 
 Host options:
   --full            Allow FULL ACCESS phones: terminals and agent tabs (Claude, Codex, Copilot...)
@@ -161,18 +164,18 @@ async function daemon(sub) {
     const s = await startDaemon({ stateDir, ...hostOpts() });
     if (opt.json) return console.log(JSON.stringify(s, null, 2));
     console.log(s.alreadyRunning ? `Already running (pid ${s.pid}) on ${s.endpoint}${s.full ? ', FULL ACCESS allowed' : ''}.` : `Started (pid ${s.pid}) on ${s.endpoint}${s.full ? ', FULL ACCESS allowed' : ''}.`);
-    if (s.alreadyRunning && (opt.full ?? false) !== s.full) console.log('It is running with different options: `ruflo-phone daemon stop` first to change them.');
-    console.log(`Shared: ${(s.shared ?? []).join(', ') || 'nothing'}\nLog: ${s.logFile}\nNext: ruflo-phone pair${s.full ? ' [--full]' : ''}`);
+    if (s.alreadyRunning && (opt.full ?? false) !== s.full) console.log(`It is running with different options: '${CMD} daemon stop' first to change them.`);
+    console.log(`Shared: ${(s.shared ?? []).join(', ') || 'nothing'}\nLog: ${s.logFile}\nNext: ${CMD} pair${s.full ? ' [--full]' : ''}`);
     return;
   }
   if (sub === 'stop') return console.log((await stopDaemon({ stateDir })).stopped ? 'Stopped.' : 'It was not running.');
   if (sub === 'status' || sub === undefined) {
     const s = await daemonStatus({ stateDir });
     if (opt.json) return console.log(JSON.stringify(s, null, 2));
-    if (!s.running) return console.log(`Not running. Start it with: ruflo-phone daemon start [--full]\nLog: ${s.logFile}`);
+    if (!s.running) return console.log(`Not running. Start it with: ${CMD} daemon start [--full]\nLog: ${s.logFile}`);
     return console.log(`Running (pid ${s.pid}) on ${s.endpoint} since ${s.startedAt}\nAccess: ${s.full ? 'FULL ACCESS allowed (pair --full)' : 'read-only phones only'}\nShared: ${(s.shared ?? []).join(', ') || 'nothing'}\nBundle: ${s.bundle ?? 'none'}\nLog: ${s.logFile}`);
   }
-  throw new Error('usage: ruflo-phone daemon start|stop|status');
+  throw new Error(`usage: ${CMD} daemon start|stop|status`);
 }
 
 async function pair() {
@@ -184,8 +187,8 @@ async function pair() {
   if (show === 'terminal') {
     assertInteractive();
     const s = await daemonStatus({ stateDir });
-    if (!s.running) throw new Error('The phone host is not running: start it with `ruflo-phone daemon start`');
-    if (access === 'full' && !s.full) throw new Error('The phone host was started without --full. Restart it: ruflo-phone daemon stop && ruflo-phone daemon start --full');
+    if (!s.running) throw new Error(`The phone host is not running: start it with '${CMD} daemon start'`);
+    if (access === 'full' && !s.full) throw new Error(`The phone host was started without --full. Restart it: ${CMD} daemon stop && ${CMD} daemon start --full`);
     const p = mintPairing({ store: openStore({ dir: stateDir }), endpoint: s.endpoint, name: name || 'Phone', apps, access });
     return console.log(await formatPairing(p, name || 'Phone'));
   }
@@ -198,7 +201,7 @@ try {
   else if (cmd === 'interfaces') for (const a of listPrivateAddresses()) console.log(`${a.address}\t${a.kind}\t${a.name}`);
   else if (cmd === 'devices') await printDevices();
   else if (cmd === 'revoke') {
-    if (!rest[0]) throw new Error('usage: ruflo-phone revoke <deviceId>');
+    if (!rest[0]) throw new Error(`usage: ${CMD} revoke <deviceId>`);
     console.log((await revokeDevice(rest[0], { stateDir })).revoked ? 'Revoked. The host disconnects it within 2 seconds.' : 'No such device.');
   } else if (cmd === 'start') await start();
   else if (cmd === 'daemon') await daemon(rest[0]);
