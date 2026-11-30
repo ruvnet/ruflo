@@ -46,7 +46,7 @@ A pairing code is a password for your computer. It expires 10 minutes after it i
 - `--full`: allow full-access phones.
 - `--project <dir>`: share a whole repository, every worktree included.
 - `--workspace <dir>`: share one checkout.
-- `--bind <ip>`: the address to listen on. The default is your Tailscale address, else your LAN address.
+- `--bind <ip>`: the address to listen on. The default is your Tailscale address, else the LAN address your computer routes through (not an alias on the same interface).
 - `--port <n>`: the port. The default is 8792.
 - `--bundle <dir>`: the phone screens to serve.
 - `--state <dir>`: the state directory. The default is `~/.local/state/ruflo/phone-host`.

@@ -1,5 +1,6 @@
 // Which addresses the host may listen on: one private IPv4 address assigned to this computer.
 // Never a wildcard, never public, so the host is reachable only over a LAN or a tailnet.
+import { execFileSync } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
 
 function octets(ip) {
@@ -36,8 +37,35 @@ export function assertBindable(ip) {
   if (!listPrivateAddresses().some((a) => a.address === ip)) throw new Error(`${ip} is not assigned to this computer`);
 }
 
-/** A sensible default: the tailnet address if there is one, else the first LAN address. */
-export function pickDefaultAddress() {
-  const all = listPrivateAddresses();
-  return (all.find((a) => a.kind === 'tailnet') ?? all.find((a) => a.kind === 'lan'))?.address ?? null;
+function run(cmd, args) {
+  try { return execFileSync(cmd, args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+}
+
+/**
+ * The address this computer sends LAN traffic from: the default route's source address. An
+ * interface can carry aliases, and os.networkInterfaces() may list one before the primary address
+ * (seen on macOS Wi-Fi). Only reads the routing table; nothing is sent. Null when it can't tell.
+ */
+export function primaryRouteAddress({ platform = process.platform, exec = run } = {}) {
+  if (platform === 'linux') {
+    return /\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(exec('ip', ['-4', 'route', 'get', '1.1.1.1']))?.[1] ?? null;
+  }
+  if (platform === 'darwin') {
+    const iface = /interface:\s*(\S+)/.exec(exec('route', ['-n', 'get', 'default']))?.[1];
+    if (!iface || !/^[A-Za-z0-9.]+$/.test(iface)) return null;
+    return exec('ipconfig', ['getifaddr', iface]).trim() || null;
+  }
+  return null;
+}
+
+/**
+ * A sensible default: the tailnet address if there is one, else the default route's LAN address,
+ * else the first LAN address.
+ */
+export function pickDefaultAddress({ addresses = listPrivateAddresses(), primary = primaryRouteAddress } = {}) {
+  const tailnet = addresses.find((a) => a.kind === 'tailnet');
+  if (tailnet) return tailnet.address;
+  const lan = addresses.filter((a) => a.kind === 'lan');
+  const routed = lan.length > 1 ? primary() : null;
+  return (lan.find((a) => a.address === routed) ?? lan[0])?.address ?? null;
 }

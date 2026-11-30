@@ -8,6 +8,7 @@ import WebSocket from 'ws';
 import { computeBuildId, loadBundle } from '../src/bundle.mjs';
 import { decodePairingOffer } from '../src/offer.mjs';
 import { mintPairing } from '../src/pairing.mjs';
+import { pickDefaultAddress, primaryRouteAddress } from '../src/network.mjs';
 import { startPhoneHost } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
 import { connectPhone } from './helpers/phone-client.mjs';
@@ -262,5 +263,29 @@ describe('access levels', () => {
       assert.equal((await full.call('terminal.create', {})).error.code, 'method_not_found');
       await full.close();
     } finally { await h.close(); }
+  });
+});
+
+describe('default listen address', () => {
+  const lan = (address, name = 'en0') => ({ name, address, kind: 'lan' });
+  it('prefers a tailnet address', () => {
+    assert.equal(pickDefaultAddress({ addresses: [lan('10.0.0.16'), { name: 'utun4', address: '100.80.1.2', kind: 'tailnet' }], primary: () => '10.0.0.17' }), '100.80.1.2');
+  });
+  it('picks the default route address over an alias listed first', () => {
+    assert.equal(pickDefaultAddress({ addresses: [lan('10.0.0.16'), lan('10.0.0.17')], primary: () => '10.0.0.17' }), '10.0.0.17');
+  });
+  it('falls back to the first LAN address when the route is unknown or not one of ours', () => {
+    const addresses = [lan('10.0.0.16'), lan('10.0.0.17')];
+    assert.equal(pickDefaultAddress({ addresses, primary: () => null }), '10.0.0.16');
+    assert.equal(pickDefaultAddress({ addresses, primary: () => '8.8.8.8' }), '10.0.0.16');
+    assert.equal(pickDefaultAddress({ addresses: [], primary: () => null }), null);
+  });
+  it('reads the source address from the routing table', () => {
+    assert.equal(primaryRouteAddress({ platform: 'linux', exec: () => '1.1.1.1 via 192.168.1.1 dev wlan0 src 192.168.1.89 uid 1000\n' }), '192.168.1.89');
+    const mac = (cmd, args) => cmd === 'route' ? '   route to: default\ninterface: en0\n' : args[1] === 'en0' ? '10.0.0.17\n' : '';
+    assert.equal(primaryRouteAddress({ platform: 'darwin', exec: mac }), '10.0.0.17');
+    assert.equal(primaryRouteAddress({ platform: 'darwin', exec: (c) => c === 'route' ? 'interface: en0;rm\n' : 'x' }), null);
+    assert.equal(primaryRouteAddress({ platform: 'win32', exec: () => 'x' }), null);
+    assert.equal(primaryRouteAddress({ platform: 'linux', exec: () => '' }), null);
   });
 });
