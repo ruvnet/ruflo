@@ -13,6 +13,12 @@ import { RpcError, STREAMING } from './rpc.mjs';
 import { defaultShell } from './terminals.mjs';
 
 const MAX_SEND_CHARS = 32 * 1024;
+
+/** Orca's submit delay: a 500 ms settle plus paste ingest time (4096 bytes/ms, 64 on Windows ConPTY). */
+export function submitDelayMs(text, platform = process.platform) {
+  const bytes = Buffer.byteLength(text, 'utf8') + 12; // + bracketed-paste markers, as Orca counts them
+  return 500 + Math.ceil(bytes / (platform === 'win32' ? 64 : 4096));
+}
 const MUTATION_MEMORY = 256;
 /** Not an RPC method (symbol keys never match a method name): used by the host to close a revoked phone's terminals. */
 export const CLOSE_REVOKED = Symbol('closeRevoked');
@@ -32,6 +38,8 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   const tabSubscribers = new Map();
   /** clientMutationId -> createTerminal result, so a retried create never spawns twice. */
   const mutations = new Map();
+  /** handle -> tail of that terminal's send queue */
+  const sendQueues = new Map();
 
   const sessionOf = (worktreeId) => {
     let s = sessions.get(worktreeId);
@@ -231,7 +239,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
     'terminal.close': (p) => {
       const t = terminals.get(p?.terminal);
-      if (t) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); }
+      if (t) { const w = t.worktreeId; terminals.close(t); removeTab(w, t.handle); sendQueues.delete(t.handle); }
       return { closed: Boolean(t) };
     },
 
@@ -284,9 +292,22 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
       const t = terminalOf(p);
       const text = typeof p?.text === 'string' ? p.text : '';
       if (text.length > MAX_SEND_CHARS) throw new RpcError('invalid_argument', 'Input too long');
-      const data = text + (p?.enter ? '\r' : '') + (p?.interrupt ? '\x03' : '');
-      const bytesWritten = data ? terminals.write(t, data) : 0;
-      return { send: { handle: t.handle, accepted: !t.exited, bytesWritten } };
+      const suffix = (p?.enter ? '\r' : '') + (p?.interrupt ? '\x03' : '');
+      // Sends to one terminal run in order, so a later keystroke cannot overtake a delayed Enter.
+      const run = async () => {
+        let bytesWritten = text ? terminals.write(t, text) : 0;
+        if (suffix) {
+          // Text and Enter in one write reach a TUI agent as a paste, and Codex then keeps the
+          // Enter in its input box instead of submitting. Orca waits for the paste to settle
+          // first (agent-prompt-injection.ts): 500 ms plus the time to ingest the bytes.
+          if (text) await new Promise((r) => setTimeout(r, submitDelayMs(text)));
+          bytesWritten += terminals.write(t, suffix);
+        }
+        return { send: { handle: t.handle, accepted: !t.exited, bytesWritten } };
+      };
+      const result = (sendQueues.get(t.handle) ?? Promise.resolve()).then(run, run);
+      sendQueues.set(t.handle, result.catch(() => {}));
+      return result;
     },
 
     'terminal.focus': () => ({ focused: true }),
