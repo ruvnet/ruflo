@@ -128,3 +128,8 @@ plugins/ruflo-console/tests/desktop-rich.test.ts
 phone-host/test/daemon.test.mjs
 phone-host/test/full.test.mjs
 phone-host/test/host.test.mjs
+phone-host/test/chat-controls.test.mjs
+phone-host/test/chat-host.test.mjs
+phone-host/test/chat-status.test.mjs
+phone-host/test/chat-transcript.test.mjs
+phone-host/test/send-submit.test.mjs
