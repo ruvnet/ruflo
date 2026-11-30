@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { AGENT_TITLES, agentCommand, detectAgents, shellQuote } from './agents.mjs';
 import { createChatMethods } from './chat-methods.mjs';
 import { createChatSessions } from './chat-sessions.mjs';
+import { initialTabStatus, nextTabStatus, statusFields, watchChatStatus } from './chat-status.mjs';
 import { RpcError, STREAMING } from './rpc.mjs';
 import { defaultShell } from './terminals.mjs';
 
@@ -20,6 +21,7 @@ export function submitDelayMs(text, platform = process.platform) {
   return 500 + Math.ceil(bytes / (platform === 'win32' ? 64 : 4096));
 }
 const MUTATION_MEMORY = 256;
+const FOREGROUND_CHECK_MS = 2000;
 /** Not an RPC method (symbol keys never match a method name): used by the host to close a revoked phone's terminals. */
 export const CLOSE_REVOKED = Symbol('closeRevoked');
 
@@ -50,13 +52,12 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
   /**
    * Orca's AgentStatusEntry (src/shared/agent-status-types.ts) for a Claude/Codex tab. The phone's
-   * chat view needs `agentType` and `providerSession`; this host has no agent hooks, so the state
-   * is an idle session boundary (no "finished" notification), never a live working/done report.
+   * chat view needs `agentType` and `providerSession`; `state` comes from the transcript's turn
+   * lifecycle (chat-status.mjs): `working` shows the chat's Stop button, `done` settles it.
    */
   function agentStatus(t, worktreeId) {
-    const at = t.chat.knownAt;
     return {
-      state: 'done', sessionBoundary: true, prompt: '', updatedAt: at, stateStartedAt: at, stateHistory: [],
+      ...statusFields(t.chat.status),
       agentType: t.chat.agent, paneKey: `${t.tabId}:${t.leafId}`, terminalHandle: t.handle, tabId: t.tabId, worktreeId,
       ...(t.chat.sessionId ? { providerSession: { key: 'session_id', id: t.chat.sessionId, transcriptPath: t.chat.transcriptPath } } : {}),
     };
@@ -103,12 +104,44 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     const s = sessions.get(worktreeId);
     if (!s) return;
     const before = s.tabs.length;
+    for (const t of s.tabs) if (t.handle === handle) t.chat?.stopStatus?.();
     s.tabs = s.tabs.filter((t) => t.handle !== handle);
     if (s.tabs.length !== before) {
       if (!s.tabs.some((t) => t.tabId === s.activeTabId)) s.activeTabId = s.tabs[s.tabs.length - 1]?.tabId ?? null;
       publish(worktreeId);
     }
   }
+
+  /** Whether the tab's agent (not the shell it was typed into) is the terminal's foreground process. */
+  function agentRunning(tab) {
+    const t = terminals.get(tab.handle);
+    if (!t || t.exited) return false;
+    const fg = terminals.foreground(t);
+    return !fg || fg !== tab.shellName;
+  }
+
+  function applyStatus(tab, worktreeId) {
+    const next = nextTabStatus(tab.chat.status, tab.chat.folded, agentRunning(tab));
+    if (next === tab.chat.status) return;
+    tab.chat.status = next;
+    if (sessionOf(worktreeId).tabs.includes(tab)) publish(worktreeId);
+  }
+
+  /** Follows the session's transcript, so the tab row reports working / done (chat-status.mjs). */
+  function followStatus(tab, worktreeId, session) {
+    tab.chat.stopStatus?.();
+    tab.chat.folded = { state: 'done', interrupted: false, model: null, prompt: '', turnStartedAt: null };
+    tab.chat.stopStatus = watchChatStatus({
+      agent: session.agent, resolveFile: () => chatSessions.resolveFile(session), pollMs: chatPollMs ?? 750,
+      onChange: (folded) => { tab.chat.folded = folded; applyStatus(tab, worktreeId); },
+    });
+  }
+
+  // A turn the transcript left open (the agent crashed or was quit mid-turn) must not keep Stop up.
+  const foregroundTimer = setInterval(() => {
+    for (const [worktreeId, s] of sessions) for (const tab of s.tabs) if (tab.chat?.status.state === 'working') applyStatus(tab, worktreeId);
+  }, FOREGROUND_CHECK_MS);
+  foregroundTimer.unref?.();
 
   function startTerminal(row, params, owner = null) {
     const agent = params?.agent ?? params?.launchAgent ?? null;
@@ -129,17 +162,24 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     // would type, from a device they paired with full access.
     const first = argv ? argv.map(shellQuote).join(' ') : typeof params?.command === 'string' ? params.command : null;
     if (first) terminals.write(t, `${first}\r`);
-    const tab = { tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent };
+    const tab = {
+      tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent,
+      shellName: shell.split(/[\\/]/).pop(),
+    };
     const launchedAt = Date.now();
-    if (claude) tab.chat = { agent: 'claude', sessionId: claude.sessionId, transcriptPath: claude.transcriptPath, knownAt: launchedAt };
+    if (claude) {
+      tab.chat = { agent: 'claude', sessionId: claude.sessionId, transcriptPath: claude.transcriptPath, status: initialTabStatus(launchedAt) };
+      followStatus(tab, row.worktreeId, claude);
+    }
     if (agent === 'codex') {
       // Codex names its own session when it writes the first prompt; the tab gains it then.
-      tab.chat = { agent: 'codex', sessionId: null, transcriptPath: null, knownAt: launchedAt };
+      tab.chat = { agent: 'codex', sessionId: null, transcriptPath: null, status: initialTabStatus(launchedAt) };
       chatSessions.watchCodex({
         cwd: row.path, launchedAt, alive: () => terminals.get(t.handle) === t,
         onFound: (found) => {
-          tab.chat = { agent: 'codex', sessionId: found.sessionId, transcriptPath: found.transcriptPath, knownAt: Date.now() };
+          Object.assign(tab.chat, { sessionId: found.sessionId, transcriptPath: found.transcriptPath });
           log('chat-session-found', { agent: 'codex' });
+          followStatus(tab, row.worktreeId, found);
           if (sessionOf(row.worktreeId).tabs.includes(tab)) publish(row.worktreeId);
         },
       });
