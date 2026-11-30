@@ -1,7 +1,10 @@
 @claude-flow/phone-host includes code ported from Orca
 (https://github.com/stablyai/orca, source commit 98e7dbecfedb732abc2358c8aff4a5d7e98f642a):
 the mobile E2EE v2 contract, framing and key schedule (src/e2ee-v2.mjs), the pairing offer
-format (src/offer.mjs) and the mobile web bundle RPC contract (src/bundle.mjs).
+format (src/offer.mjs) and the mobile web bundle RPC contract (src/bundle.mjs). The chat view
+ports Orca's native-chat transcript decoders, turn lifecycle, tail and incremental readers, session
+file layouts and RPC payload limits (src/chat-decode.mjs, src/chat-lifecycle.mjs,
+src/chat-transcript.mjs, src/chat-sessions.mjs, src/chat-methods.mjs).
 test/fixtures/orca-e2ee-v2.mjs is a bundle of Orca's phone-side E2EE v2 client, used only in tests.
 
 MIT License

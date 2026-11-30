@@ -7,6 +7,8 @@
 // user can.
 import { randomUUID } from 'node:crypto';
 import { AGENT_TITLES, agentCommand, detectAgents, shellQuote } from './agents.mjs';
+import { createChatMethods } from './chat-methods.mjs';
+import { createChatSessions } from './chat-sessions.mjs';
 import { RpcError, STREAMING } from './rpc.mjs';
 import { defaultShell } from './terminals.mjs';
 
@@ -17,9 +19,11 @@ export const CLOSE_REVOKED = Symbol('closeRevoked');
 
 /**
  * @param {{ terminals: ReturnType<typeof import('./terminals.mjs').createTerminalManager>,
- *   projects: { find: (selector: string) => Promise<any> }, log?: Function, detect?: () => string[] }} deps
+ *   projects: { find: (selector: string) => Promise<any> }, log?: Function, detect?: () => string[],
+ *   chatSessions?: ReturnType<typeof createChatSessions>, chatPollMs?: number }} deps
+ *   chatSessions: where Claude/Codex transcripts are looked for (tests pass their own roots).
  */
-export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents }) {
+export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents, chatSessions = createChatSessions(), chatPollMs }) {
   const publicationEpoch = `ruflo-phone:${randomUUID()}`;
   let snapshotVersion = 0;
   /** worktreeId -> { tabs: Tab[], activeTabId: string|null } (tab = { tabId, leafId, handle, title, launchAgent }) */
@@ -36,6 +40,20 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   };
   const surfaceId = (t) => `${t.tabId}::${t.leafId}`;
 
+  /**
+   * Orca's AgentStatusEntry (src/shared/agent-status-types.ts) for a Claude/Codex tab. The phone's
+   * chat view needs `agentType` and `providerSession`; this host has no agent hooks, so the state
+   * is an idle session boundary (no "finished" notification), never a live working/done report.
+   */
+  function agentStatus(t, worktreeId) {
+    const at = t.chat.knownAt;
+    return {
+      state: 'done', sessionBoundary: true, prompt: '', updatedAt: at, stateStartedAt: at, stateHistory: [],
+      agentType: t.chat.agent, paneKey: `${t.tabId}:${t.leafId}`, terminalHandle: t.handle, tabId: t.tabId, worktreeId,
+      ...(t.chat.sessionId ? { providerSession: { key: 'session_id', id: t.chat.sessionId, transcriptPath: t.chat.transcriptPath } } : {}),
+    };
+  }
+
   function snapshot(worktreeId) {
     const s = sessionOf(worktreeId);
     const active = s.tabs.find((t) => t.tabId === s.activeTabId) ?? s.tabs[s.tabs.length - 1] ?? null;
@@ -50,6 +68,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
         type: 'terminal', id: surfaceId(t), parentTabId: t.tabId, leafId: t.leafId, title: t.title,
         status: 'ready', terminal: t.handle, isActive: t === active,
         ...(t.launchAgent ? { launchAgent: t.launchAgent } : {}),
+        ...(t.chat ? { agentStatus: agentStatus(t, worktreeId) } : {}),
       })),
     };
   }
@@ -85,8 +104,11 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
   function startTerminal(row, params, owner = null) {
     const agent = params?.agent ?? params?.launchAgent ?? null;
-    const argv = agent ? agentCommand(agent) : null;
+    let argv = agent ? agentCommand(agent) : null;
     if (agent && !argv) throw new RpcError('agent_unknown', `Unknown agent: ${String(agent).slice(0, 40)}`);
+    // Claude takes a session id the host chooses, so the chat view knows its transcript at once.
+    const claude = agent === 'claude' ? chatSessions.startClaude({ cwd: row.path }) : null;
+    if (claude) argv = [...argv, '--session-id', claude.sessionId];
     const shell = defaultShell();
     const posix = process.platform !== 'win32';
     const t = terminals.create({
@@ -100,6 +122,20 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     const first = argv ? argv.map(shellQuote).join(' ') : typeof params?.command === 'string' ? params.command : null;
     if (first) terminals.write(t, `${first}\r`);
     const tab = { tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent };
+    const launchedAt = Date.now();
+    if (claude) tab.chat = { agent: 'claude', sessionId: claude.sessionId, transcriptPath: claude.transcriptPath, knownAt: launchedAt };
+    if (agent === 'codex') {
+      // Codex names its own session when it writes the first prompt; the tab gains it then.
+      tab.chat = { agent: 'codex', sessionId: null, transcriptPath: null, knownAt: launchedAt };
+      chatSessions.watchCodex({
+        cwd: row.path, launchedAt, alive: () => terminals.get(t.handle) === t,
+        onFound: (found) => {
+          tab.chat = { agent: 'codex', sessionId: found.sessionId, transcriptPath: found.transcriptPath, knownAt: Date.now() };
+          log('chat-session-found', { agent: 'codex' });
+          if (sessionOf(row.worktreeId).tabs.includes(tab)) publish(row.worktreeId);
+        },
+      });
+    }
     const s = sessionOf(row.worktreeId);
     s.tabs.push(tab);
     if (params?.select !== false) s.activeTabId = tab.tabId;
@@ -130,6 +166,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
   }
 
   return {
+    ...createChatMethods({ sessions: chatSessions, ...(chatPollMs ? { pollMs: chatPollMs, resolvePollMs: chatPollMs } : {}) }),
     [CLOSE_REVOKED]: closeTerminalsOf,
     'settings.get': () => {
       const found = detect();

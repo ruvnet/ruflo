@@ -88,6 +88,7 @@ A full-access phone can open terminal tabs and agent tabs in a shared workspace.
 - **A workspace is a starting directory, not a sandbox.** Once a shell is open, the phone can run anything you can.
 - **Agents come from a fixed table.** The phone sends an agent id, and the command line is looked up here, never taken from the phone. The new-tab menu lists only agents found on `PATH`.
 - **Every terminal is logged** when it starts and ends: at the prompt for `start`, or in `daemon.log`. Revoking a phone closes its terminals.
+- **Chat view for Claude Code and Codex tabs.** The phone can show an agent tab as a chat as well as a terminal. The host starts Claude with a session id it chooses. For Codex, it finds the session log that Codex creates at the first prompt in that workspace. The phone then reads the conversation through `nativeChat.readSession`, `nativeChat.subscribe` and `nativeChat.unsubscribe`. It can only read sessions this host started, and only from Claude's `projects` folder and Codex's `sessions` folder. A file path sent by the phone is ignored. Long tool output is shortened, and inline images are left out.
 - Terminals need `@lydell/node-pty`, an optional dependency (prebuilt, about 100 KB). Without it, `--full` stops with a clear error, and the read-only host still works.
 
 ## Host screens
