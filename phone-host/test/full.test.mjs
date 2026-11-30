@@ -11,7 +11,7 @@ import { mintPairing } from '../src/pairing.mjs';
 import { createProjectCatalog, resolveProjects } from '../src/projects.mjs';
 import { startPhoneHost } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
-import { createTerminalManager, loadPty } from '../src/terminals.mjs';
+import { createTerminalManager, loadPty, terminalEnv } from '../src/terminals.mjs';
 import { connectPhone } from './helpers/phone-client.mjs';
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'ruflo-phone-full-')));
@@ -115,6 +115,11 @@ describe('full access: tabs, terminals and agents', () => {
 
   it('starts Codex without its update screen, which a phone tab cannot get past', () => {
     assert.deepEqual(agentCommand('codex'), ['codex', '-c', 'check_for_update_on_startup=false']);
+  });
+
+  it("gives terminals none of the starting agent's session markers, and keeps the user's settings", () => {
+    const env = terminalEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_MESSAGING_TOKEN: 't', CODEX_THREAD_ID: 'x', ANTHROPIC_MODEL: 'm', CLAUDE_CODE_USE_BEDROCK: '1' });
+    assert.deepEqual(env, { PATH: '/bin', ANTHROPIC_MODEL: 'm', CLAUDE_CODE_USE_BEDROCK: '1' });
   });
 
   it('refuses an agent it does not know, and a workspace that is not shared', async () => {

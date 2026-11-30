@@ -18,6 +18,23 @@ export async function loadPty() {
   }
 }
 
+// Variables that tie a process to the agent session that started this host (Claude Code, Codex,
+// ruflo). When an agent starts the host, they leak into every phone terminal: the phone's Claude
+// then believes it is a child of that session (shared session id, its message socket and token,
+// "transcript saving is off"). User configuration such as ANTHROPIC_* or CLAUDE_CODE_USE_BEDROCK stays.
+const SESSION_VARS = new Set([
+  'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_TMPDIR',
+  'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_CI',
+  'RUFLO_MODS_OWNS', 'RUFLO_HARNESS_LOOP', 'RUFLO_DEV_ACTIVE', 'RUFLO_PHONE_CMD',
+]);
+
+/** The environment a phone terminal starts with: this host's, minus the starting session's markers. */
+export function terminalEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION_VARS.has(k)));
+}
+
 export function defaultShell() {
   if (process.platform === 'win32') return process.env.COMSPEC || 'cmd.exe';
   const candidates = [process.env.SHELL, userInfo().shell, '/bin/bash', '/bin/sh'];
@@ -45,7 +62,7 @@ export function createTerminalManager({ pty, log = () => {} }) {
     const file = o.file ?? defaultShell();
     const proc = pty.spawn(file, o.args ?? [], {
       name: 'xterm-256color', cols, rows, cwd: o.cwd,
-      env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', ...(o.env ?? {}) },
+      env: { ...terminalEnv(process.env), TERM: 'xterm-256color', COLORTERM: 'truecolor', ...(o.env ?? {}) },
     });
     const t = {
       handle, worktreeId: o.worktreeId, cwd: o.cwd, title: o.title ?? file.split('/').pop(),
