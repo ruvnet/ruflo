@@ -10,10 +10,10 @@ The memory system provides persistent storage for cross-session and cross-agent 
 ## Store Information
 ```bash
 # Store with default namespace
-./claude-flow memory store "key" "value"
+./claude-flow memory store --key "key" --value "value"
 
 # Store with specific namespace
-./claude-flow memory store "architecture_decisions" "microservices with API gateway" --namespace arch
+./claude-flow memory store --key "architecture_decisions" --value "microservices with API gateway" --namespace arch
 ```
 
 ## Query Memory
@@ -30,29 +30,29 @@ The memory system provides persistent storage for cross-session and cross-agent 
 # Show overall statistics
 ./claude-flow memory stats
 
-# Show namespace-specific stats
-./claude-flow memory stats --namespace project
+# List entries in one namespace
+./claude-flow memory list --namespace project
 ```
 
 ## Export/Import
 ```bash
 # Export all memory
-./claude-flow memory export full-backup.json
+./claude-flow memory export --output full-backup.json
 
 # Export specific namespace
-./claude-flow memory export project-backup.json --namespace project
+./claude-flow memory export --output project-backup.json --namespace project
 
 # Import memory
-./claude-flow memory import backup.json
+./claude-flow memory import --input backup.json
 ```
 
 ## Cleanup Operations
 ```bash
-# Clean entries older than 30 days
-./claude-flow memory cleanup --days 30
+# Preview expired (TTL) entries
+./claude-flow memory cleanup --dry-run
 
-# Clean specific namespace
-./claude-flow memory cleanup --namespace temp --days 7
+# Delete expired (TTL) entries in one namespace
+./claude-flow memory cleanup --namespace temp
 ```
 
 ## 🗂️ Namespaces
@@ -90,9 +90,9 @@ The memory system provides persistent storage for cross-session and cross-agent 
 
 ### Store SPARC context:
 ```bash
-./claude-flow memory store "spec_auth_requirements" "OAuth2 + JWT with refresh tokens" --namespace spec
-./claude-flow memory store "arch_api_design" "RESTful microservices with GraphQL gateway" --namespace arch
-./claude-flow memory store "test_coverage_auth" "95% coverage, all tests passing" --namespace test
+./claude-flow memory store --key "spec_auth_requirements" --value "OAuth2 + JWT with refresh tokens" --namespace spec
+./claude-flow memory store --key "arch_api_design" --value "RESTful microservices with GraphQL gateway" --namespace arch
+./claude-flow memory store --key "test_coverage_auth" --value "95% coverage, all tests passing" --namespace test
 ```
 
 ### Query project decisions:
@@ -103,5 +103,5 @@ The memory system provides persistent storage for cross-session and cross-agent 
 
 ### Backup project memory:
 ```bash
-./claude-flow memory export project-$(date +%Y%m%d).json --namespace project
+./claude-flow memory export --output project-$(date +%Y%m%d).json --namespace project
 ```

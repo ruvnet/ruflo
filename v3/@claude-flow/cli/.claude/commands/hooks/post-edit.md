@@ -113,5 +113,5 @@ Returns JSON with:
 
 - `hook pre-edit` - Pre-edit preparation
 - `Edit` - File editing tool
-- `memory usage` - Memory management
+- `memory` - Memory management
 - `neural train` - Pattern training

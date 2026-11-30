@@ -32,11 +32,11 @@ Claude-Flow is the ultimate multi-terminal orchestration platform that revolutio
 - `./claude-flow task workflow <file>` - Execute workflow
 
 ### 🧠 Memory Operations
-- `./claude-flow memory store "key" "value"` - Store data
+- `./claude-flow memory store --key "key" --value "value"` - Store data
 - `./claude-flow memory search --query "search"` - Search memory
 - `./claude-flow memory stats` - Memory statistics
-- `./claude-flow memory export <file>` - Export memory
-- `./claude-flow memory import <file>` - Import memory
+- `./claude-flow memory export --output <file>` - Export memory
+- `./claude-flow memory import --input <file>` - Import memory
 
 ### ⚡ SPARC Development
 - `./claude-flow sparc "task"` - Run SPARC orchestrator
@@ -81,7 +81,7 @@ npx -y claude-flow@latest init --sparc
 
 ### Store project context:
 ```bash
-./claude-flow memory store "project_requirements" "e-commerce platform specs" --namespace project
+./claude-flow memory store --key "project_requirements" --value "e-commerce platform specs" --namespace project
 ```
 
 ### Spawn specialized agents:
