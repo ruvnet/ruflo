@@ -23,10 +23,12 @@ export function submitDelayMs(text, platform = process.platform) {
   return 500 + Math.ceil(bytes / (platform === 'win32' ? 64 : 4096));
 }
 const MUTATION_MEMORY = 256;
+const MAX_TITLE = 200;
 const FOREGROUND_CHECK_MS = 2000;
 // A quick command's starting prompt for Claude or Codex (Orca's 'argv' prompt injection,
 // src/shared/tui-agent-startup.ts): one quoted argument after the fixed command, so the shell never
-// reads it as code. Control characters are dropped (a tab or Escape would edit the shell line).
+// reads it as code. Control characters other than newline are dropped (a tab or Escape would edit
+// the shell line); a newline stays inside the quotes.
 const PROMPT_ARGV_AGENTS = new Set(['claude', 'codex']);
 const MAX_AGENT_PROMPT = 6000;
 export function agentPromptArg(agent, value) {
@@ -323,7 +325,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
       streams.get(subId)?.();
       // Resize first, so the scrollback reports the size the phone asked for (it re-subscribes until
       // the sizes match).
-      if (p?.viewport) terminals.resize(t, p.viewport.cols, p.viewport.rows);
+      if (p?.viewport && t.displayMode !== 'desktop') terminals.resize(t, p.viewport.cols, p.viewport.rows);
       conn.push({ type: 'subscribed', streamId: null });
       conn.push({ type: 'scrollback', serialized: terminals.scrollback(t), cols: t.cols, rows: t.rows, truncated: false, seq: t.seq });
       if (t.exited) { conn.push({ type: 'end' }, false); return STREAMING; }
@@ -345,7 +347,7 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
     'terminal.updateViewport': (p) => {
       const t = terminalOf(p);
-      terminals.resize(t, p?.viewport?.cols, p?.viewport?.rows);
+      if (t.displayMode !== 'desktop') terminals.resize(t, p?.viewport?.cols, p?.viewport?.rows);
       return { updated: true, applied: false, seq: t.seq };
     },
 
@@ -372,5 +374,29 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     },
 
     'terminal.focus': () => ({ focused: true }),
+
+    // A tab rename. An empty or null title restores the tab's own name.
+    'terminal.rename': (p) => {
+      const t = terminalOf(p);
+      if (p?.title !== null && typeof p?.title !== 'string') throw new RpcError('invalid_argument', 'Missing title');
+      // eslint-disable-next-line no-control-regex
+      const title = (p.title ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, MAX_TITLE) || null;
+      const tab = sessionOf(t.worktreeId).tabs.find((x) => x.handle === t.handle);
+      if (tab) {
+        tab.title = title ?? t.title;
+        publish(t.worktreeId);
+      }
+      return { rename: { handle: t.handle, tabId: tab ? surfaceId(tab) : null, title } };
+    },
+
+    // 'auto': the phone drives the terminal's size; 'desktop': it keeps its size and the phone scales
+    // to fit. There is no desktop window here, so 'desktop' simply stops phone resizes.
+    'terminal.setDisplayMode': (p) => {
+      const t = terminalOf(p);
+      if (p?.mode !== 'auto' && p?.mode !== 'desktop') throw new RpcError('invalid_argument', 'Invalid display mode');
+      t.displayMode = p.mode;
+      if (p.mode === 'auto' && p.viewport) terminals.resize(t, p.viewport.cols, p.viewport.rows);
+      return { mode: p.mode, seq: t.seq };
+    },
   };
 }
