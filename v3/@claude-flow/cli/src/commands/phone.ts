@@ -209,7 +209,12 @@ const daemonSub: Command = {
     passthrough('stop', ['daemon', 'stop'], [], 'Stop the background phone host'),
     passthrough('status', ['daemon', 'status'], ['json'], 'Show the background phone host status'),
   ],
-  action: async () => runBin(['daemon', 'status']),
+  action: async (ctx) => {
+    const built = forwardArgs(['daemon', 'status'], [], ctx);
+    if ('error' in built) return fail(built.error);
+    if (ctx.args.length > 0) return fail('Usage: ruflo phone daemon <start|stop|status> [options]');
+    return runBin(built.args);
+  },
 };
 
 const revokePositional = (ctx: CommandContext): string | null =>

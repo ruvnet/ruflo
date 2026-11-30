@@ -146,6 +146,23 @@ describe('ruflo phone setup', () => {
     expect(await sub('setup')(ctx())).toMatchObject({ success: false });
     expect(calls[0].command).toBe('cmd.exe');
     expect(calls[0].args.slice(0, 4)).toEqual(['/d', '/s', '/c', 'npm']);
+    // An unquoted ^ is cmd.exe's escape character; it must reach npm intact.
+    expect(calls[0].args.at(-1)).toBe('@claude-flow/phone-host@^^1.0.0');
+  });
+
+  it('`phone daemon` alone runs status and refuses flags or arguments', async () => {
+    const bin = install();
+    expect(await sub('daemon')(ctx([], { full: true }))).toMatchObject({ success: false });
+    expect(await sub('daemon')(ctx(['restart']))).toMatchObject({ success: false });
+    expect(calls).toEqual([]);
+    await sub('daemon')(ctx());
+    expect(calls).toEqual([{ command: process.execPath, args: [bin, 'daemon', 'status'] }]);
+  });
+
+  it('accepts device names with punctuation or emoji, refuses control characters', async () => {
+    install();
+    expect((await sub('pair')(ctx([], { name: 'Pixel #2 📱' }))).success).toBe(true);
+    expect((await sub('pair')(ctx([], { name: 'a\u0007b' }))).success).toBe(false);
   });
 
   it('rejects an invalid version before running npm', async () => {

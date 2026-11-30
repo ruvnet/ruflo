@@ -63,6 +63,14 @@ describe('phone tools — registration', () => {
       expect(phoneTools.find((t) => t.name === n)!.description).toMatch(/run any command on this computer as the user/i);
     }
   });
+
+  it('is callable through callMCPTool (the server path)', async () => {
+    const { callMCPTool } = await import('../src/mcp-client.js');
+    const r = await callMCPTool<Result>('phone_status', {});
+    expect(r).toMatchObject({ success: true, installed: false });
+    const bad = await callMCPTool<Result>('phone_revoke', { deviceId: 'nope' });
+    expect(bad).toMatchObject({ success: false });
+  });
 });
 
 describe('phone tools — not installed', () => {

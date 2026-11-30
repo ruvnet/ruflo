@@ -23,8 +23,8 @@ export const PREFIX_ENV = 'RUFLO_PHONE_HOST_PREFIX';
 /** Exact version, optionally with a ^ or ~ range operator: 1.0.0, ^1.2.3, 1.0.0-rc.1. */
 const VERSION_RE = /^[\^~]?\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,32})?$/;
 export const DEVICE_ID_RE = /^dev_[A-Za-z0-9_-]{8,64}$/;
-/** Letters, digits, spaces and a little punctuation; no control characters. */
-const DEVICE_NAME_RE = /^[\p{L}\p{N} ._'’()-]{1,64}$/u;
+/** 1-64 characters, no control characters (the package applies its own rules too). */
+const DEVICE_NAME_RE = /^[^\p{Cc}]{1,64}$/u;
 
 export const PHONE_APPS = ['ruflo', 'orca'] as const;
 export type PhoneApp = typeof PHONE_APPS[number];
@@ -75,7 +75,11 @@ export const phoneHostDeps = {
  * Every argument is validated before it gets here.
  */
 export function npmInvocation(args: string[], platform: NodeJS.Platform): [string, string[]] {
-  return platform === 'win32' ? ['cmd.exe', ['/d', '/s', '/c', 'npm', ...args]] : ['npm', args];
+  if (platform !== 'win32') return ['npm', args];
+  // cmd.exe treats an unquoted ^ as an escape ("@^1.0.0" would arrive as "@1.0.0"), so double it.
+  // Node quotes arguments that contain whitespace, and ^ is literal inside quotes: leave those alone.
+  const escaped = args.map((a) => (/[\s"]/.test(a) ? a : a.replace(/\^/g, '^^')));
+  return ['cmd.exe', ['/d', '/s', '/c', 'npm', ...escaped]];
 }
 
 /** The install prefix: RUFLO_PHONE_HOST_PREFIX (absolute only) or ~/.ruflo/phone-host. */
@@ -175,7 +179,7 @@ export function validateDeviceId(value: unknown): string | null {
 export function validateDeviceName(value: unknown): string | null {
   return typeof value === 'string' && DEVICE_NAME_RE.test(value)
     ? null
-    : 'name must be 1-64 letters, digits, spaces or ._\'()- characters';
+    : 'name must be 1-64 characters with no control characters';
 }
 
 export function validateAbsolutePath(value: unknown, field: string): string | null {
