@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-console`.
 
+## 0.51.1 — 2026-11-30
+- fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: the cockpit pane and band need Claude Code's function hooks and do not load on Codex, as before. Claude Code is unchanged.
+
 ## 0.51.0 — 2026-11-22
 - feat: on Claude Code Desktop, the editor and the mobile app (surfaces that draw vectors), the swarm graph, cost gauge, activity and burn sparklines and the BBS look's banner and titles are now native vector pictures, not the terminal's cells written as SVG (ADR-546). Busy agents pulse and traffic runs along their edges, the gauge fills to spend/limit with 50/75/90/100% marks, and the neon sign glows and flickers. Each is drawn interactive in the host's script-less sandboxed frame, so every node, sample and tick has a hover tooltip. They are drawn on Claude Code 2.1.299 and later; an older host keeps the cell pictures, and a vector is never wider than the cell picture it replaces.
 - feat: Settings → UI has a **Desktop pictures** row: `rich` (the default) or `cells`, which brings back the cell pictures. It is saved, and the terminal never reads it. Motion is CSS only: it stops when fps is 0 and under reduced motion, and the plugin's frame loop does no work for it.
