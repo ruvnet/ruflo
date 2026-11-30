@@ -172,7 +172,7 @@ describe('chat controls over the phone connection', () => {
     assert.equal(created.ok, true);
     const row = await tabRow(created.result.tab.id, (t) => t.agentStatus?.providerSession);
     const argvFile = join(argvDir, `${row.agentStatus.providerSession.id}.json`);
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 20000;
     while (!existsSync(argvFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     const argv = JSON.parse(readFileSync(argvFile, 'utf8'));
     assert.deepEqual(argv.slice(-1), [prompt]);
@@ -182,9 +182,16 @@ describe('chat controls over the phone connection', () => {
     const lfile = join(argvDir, `${lrow.agentStatus.providerSession.id}.json`);
     while (!existsSync(lfile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     assert.ok(!JSON.parse(readFileSync(lfile, 'utf8')).includes('--dangerously-skip-permissions'), 'never an option');
+    // Longer than a tty line (~4 KB) once encoded: typed, it would be cut off mid-quote.
+    const long = `${'é'.repeat(5990)} end`;
+    const big = await phone.call('session.tabs.createTerminal', { ...wt(), agent: 'claude', agentPrompt: long });
+    const brow = await tabRow(big.result.tab.id, (t) => t.agentStatus?.providerSession);
+    const bfile = join(argvDir, `${brow.agentStatus.providerSession.id}.json`);
+    while (!existsSync(bfile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(JSON.parse(readFileSync(bfile, 'utf8')).at(-1), long);
     assert.equal((await phone.call('session.tabs.createTerminal', { ...wt(), agentPrompt: 'hi' })).error.code, 'invalid_argument');
     assert.equal((await phone.call('session.tabs.createTerminal', { ...wt(), agent: 'claude', agentPrompt: 'x'.repeat(6001) })).error.code, 'invalid_argument');
-    for (const t of [created, leading]) await phone.call('session.tabs.close', { ...wt(), tabId: t.result.tab.id });
+    for (const t of [created, leading, big]) await phone.call('session.tabs.close', { ...wt(), tabId: t.result.tab.id });
   });
 
   it('renames a tab and switches its display mode', async () => {

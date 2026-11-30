@@ -25,10 +25,12 @@ export function submitDelayMs(text, platform = process.platform) {
 const MUTATION_MEMORY = 256;
 const MAX_TITLE = 200;
 const FOREGROUND_CHECK_MS = 2000;
-// A quick command's starting prompt for Claude or Codex (Orca's 'argv' prompt injection,
-// src/shared/tui-agent-startup.ts): one quoted argument after the fixed command, so the shell never
-// reads it as code. Control characters other than newline are dropped (a tab or Escape would edit
-// the shell line); a newline stays inside the quotes.
+// A quick command's starting prompt for Claude or Codex, one argument after the fixed command
+// (Orca's 'argv' prompt injection, src/shared/tui-agent-startup.ts). The prompt is never typed: it
+// rides in the terminal's environment and the typed line ends in "$RUFLO_PHONE_AGENT_PROMPT", so the
+// shell never parses it, and a long prompt cannot overrun the tty's ~4 KB line limit (which would
+// leave the shell waiting for a closing quote). Control characters other than newline are dropped.
+export const AGENT_PROMPT_ENV = 'RUFLO_PHONE_AGENT_PROMPT';
 const PROMPT_ARGV_AGENTS = new Set(['claude', 'codex']);
 const MAX_AGENT_PROMPT = 6000;
 export function agentPromptArg(agent, value) {
@@ -170,18 +172,20 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     const claude = agent === 'claude' ? chatSessions.startClaude({ cwd: row.path }) : null;
     if (claude) argv = [...argv, '--session-id', claude.sessionId];
     const prompt = agentPromptArg(agent, params?.agentPrompt);
-    if (prompt) argv = [...argv, prompt];
     const shell = defaultShell();
     const posix = process.platform !== 'win32';
+    if (prompt && !posix) throw new RpcError('invalid_argument', 'Starting an agent with a prompt needs a POSIX shell');
     const t = terminals.create({
       cwd: row.path, worktreeId: row.worktreeId, file: shell, args: posix ? ['-l'] : [],
       title: agent ? AGENT_TITLES[agent] ?? agent : shell.split(/[\\/]/).pop(), launchAgent: agent,
       cols: params?.viewport?.cols, rows: params?.viewport?.rows, owner,
+      ...(prompt ? { env: { [AGENT_PROMPT_ENV]: prompt } } : {}),
     });
     // The agent runs inside a login shell, typed as its first command, so quitting it leaves a shell
     // rather than a dead tab. `command` (quick commands) is typed the same way: it is what the user
     // would type, from a device they paired with full access.
-    const first = argv ? argv.map(shellQuote).join(' ') : typeof params?.command === 'string' ? params.command : null;
+    const first = argv ? argv.map(shellQuote).join(' ') + (prompt ? ` "$${AGENT_PROMPT_ENV}"` : '')
+      : typeof params?.command === 'string' ? params.command : null;
     if (first) terminals.write(t, `${first}\r`);
     const tab = {
       tabId: `tab-${randomUUID()}`, leafId: randomUUID(), handle: t.handle, title: t.title, launchAgent: agent,

@@ -2,8 +2,8 @@
 // Orca's TUI agent table (src/shared/tui-agent.ts, tui-agent-config.ts; MIT, see NOTICE). Commands
 // are fixed here. Apart from what the phone types into a shell (terminal.send, a quick command's
 // `command`), the only phone text in an agent's command line is a quick command's starting prompt
-// for Claude or Codex: one quoted argument after the fixed command, never an option
-// (full-methods.mjs agentPromptArg).
+// for Claude or Codex: one argument after the fixed command, passed through the environment and
+// never an option (full-methods.mjs agentPromptArg).
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
