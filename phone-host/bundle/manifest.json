@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "buildId": "1dd1e40238ecaa5a0bf1fb723992f8461d814a1dd9e42690a05ca38be090c1f0",
+  "buildId": "a8732ed7cbe5be7ff01a9704c50270f7f58591c4902e92e99396775dcbe4e512",
   "desktopVersion": "1.4.214",
   "minCompatibleRuntimeProtocolVersion": 2,
   "runtimeProtocolVersion": 3,
   "pageVersion": 1,
   "entrypoint": "index.html",
-  "totalBytes": 14972943,
+  "totalBytes": 14973499,
   "assets": [
     {
       "path": "assets/023370fd50d18b0eca615bb6715d60291daf9e38df72e478878ac041efac4a8a.mp4",
@@ -42,6 +42,12 @@
       "path": "assets/07ad24b829715f56789d8afc8d9a741fa2ff9b73d1714ddfdeded58bf5c9170a.js",
       "sha256": "07ad24b829715f56789d8afc8d9a741fa2ff9b73d1714ddfdeded58bf5c9170a",
       "byteLength": 12012,
+      "contentType": "text/javascript; charset=utf-8"
+    },
+    {
+      "path": "assets/0812724a10c2f7e160171ae846c119900de484383435ea299085d7474108b765.js",
+      "sha256": "0812724a10c2f7e160171ae846c119900de484383435ea299085d7474108b765",
+      "byteLength": 1533941,
       "contentType": "text/javascript; charset=utf-8"
     },
     {
@@ -225,6 +231,12 @@
       "contentType": "text/javascript; charset=utf-8"
     },
     {
+      "path": "assets/393753fcec4b8acaddf3b0214cba3fa3814b945530e46703eebfef26582ef924.js",
+      "sha256": "393753fcec4b8acaddf3b0214cba3fa3814b945530e46703eebfef26582ef924",
+      "byteLength": 421872,
+      "contentType": "text/javascript; charset=utf-8"
+    },
+    {
       "path": "assets/3cfddb6c48e4a53b864c10cb51b79d487f4fe7f2f5a468ef9f74e425f284a6e2.js",
       "sha256": "3cfddb6c48e4a53b864c10cb51b79d487f4fe7f2f5a468ef9f74e425f284a6e2",
       "byteLength": 12871,
@@ -270,12 +282,6 @@
       "path": "assets/470b158b5dfe473b89156114670c59cb36ecca50b31694d7fc533c3a8aea357b.js",
       "sha256": "470b158b5dfe473b89156114670c59cb36ecca50b31694d7fc533c3a8aea357b",
       "byteLength": 2005,
-      "contentType": "text/javascript; charset=utf-8"
-    },
-    {
-      "path": "assets/48fae3d9447c3e75964d9031d9ede8a0d784d091f9c0b0625c12d3a73b621247.js",
-      "sha256": "48fae3d9447c3e75964d9031d9ede8a0d784d091f9c0b0625c12d3a73b621247",
-      "byteLength": 421872,
       "contentType": "text/javascript; charset=utf-8"
     },
     {
@@ -1035,12 +1041,6 @@
       "contentType": "text/javascript; charset=utf-8"
     },
     {
-      "path": "assets/ff5bafc87134b6a566c67255bb9546eabc92bd5b335b13af7d063abaa4a9fd20.js",
-      "sha256": "ff5bafc87134b6a566c67255bb9546eabc92bd5b335b13af7d063abaa4a9fd20",
-      "byteLength": 1533385,
-      "contentType": "text/javascript; charset=utf-8"
-    },
-    {
       "path": "assets/ff7d075108ea20b3bd3c8ddf6d2dbd27e2369c32bfbf4d6c6afe3c33c794ec08.js",
       "sha256": "ff7d075108ea20b3bd3c8ddf6d2dbd27e2369c32bfbf4d6c6afe3c33c794ec08",
       "byteLength": 14744,
@@ -1048,7 +1048,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "80612ab8dd761f948c90b2c30e3a2751893de67895145387078632cd1f36dffb",
+      "sha256": "78fdf65d33bf712407c399a4a7c7525f17ea1d531641db0a35455232589e0454",
       "byteLength": 2720,
       "contentType": "text/html; charset=utf-8"
     }

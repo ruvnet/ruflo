@@ -28,6 +28,31 @@ export function defaultChatRoots(env = process.env) {
   };
 }
 
+const MAX_CLAUDE_CONFIG_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Whether Claude Code already trusts this exact folder (`projects[cwd].hasTrustDialogAccepted` in
+ * its `.claude.json`), so it will not stop at its first-run trust prompt. Anything unreadable, and
+ * a trust only a parent folder holds, counts as not trusted: the cost is that the phone shows the
+ * terminal a little longer, never that the prompt is hidden behind the chat view.
+ */
+export async function claudeFolderTrusted(cwd, env = process.env) {
+  const files = [...new Set([join(absOr(env.CLAUDE_CONFIG_DIR, homedir()), '.claude.json'), join(homedir(), '.claude.json')])];
+  let real;
+  try { real = await realpath(cwd); } catch { real = cwd; }
+  for (const file of files) {
+    try {
+      if ((await stat(file)).size > MAX_CLAUDE_CONFIG_BYTES) continue;
+      const fh = await open(file, 'r');
+      let text;
+      try { text = await fh.readFile('utf8'); } finally { await fh.close(); }
+      const projects = JSON.parse(text)?.projects;
+      if (projects && typeof projects === 'object' && [cwd, real].some((p) => Object.hasOwn(projects, p) && projects[p]?.hasTrustDialogAccepted === true)) return true;
+    } catch { /* missing or unreadable: not trusted */ }
+  }
+  return false;
+}
+
 /** Claude Code's project directory name for a cwd (every non-alphanumeric becomes '-'). */
 export const claudeProjectSlug = (cwd) => cwd.replace(/[^A-Za-z0-9]/g, '-');
 

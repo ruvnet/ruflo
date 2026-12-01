@@ -75,6 +75,7 @@ An agent can start the host and pair a phone, including a full-access phone when
 - `status.get`;
 - `repo.list`, `worktree.ps` and `worktree.show`, which list only what you chose to share;
 - `github.repoSlug`, which reads the `origin` remote;
+- `ruflo.teamSnapshot.read`, for the Teams & swarm screen. It reads the ruflo swarms, hive-mind, agents, tasks and claims in each shared workspace's `.claude-flow`, plus the Claude Code agent teams whose lead works in one. It sends names, statuses and counts, plus short text: the first 280 characters of each recent team message, and each task's subject or description (ruflo task descriptions are cut at 200). It never sends tokens, agent prompts or claim notes;
 - `worktree.activate`, `ui.get`, `mobileRelay.projectSections`, `runtime.clientCapabilities.update` and `runtime.clientEvents.*`. These are the reads the workspace screen makes when it opens.
 - the `mobileWeb.bundle.*` reads that load the app's screens.
 
@@ -97,7 +98,7 @@ A full-access phone can open terminal tabs and agent tabs in a shared workspace.
 
 ## Host screens
 
-The app draws its host screens from a web bundle that the host serves. This package ships the RuFlo build in `bundle/`: about 15 MB unpacked, built from cognitum-one/ruflo-ui `phone/mobile-lanes-merged-20261130` (`ef1e43563`, Orca `98e7dbec`). It is used by default.
+The app draws its host screens from a web bundle that the host serves. This package ships the RuFlo build in `bundle/`: about 15 MB unpacked, built from cognitum-one/ruflo-ui `fix/mobile-chat-ux-5211` (`98448b90c`, Orca `98e7dbec`). That is `phone/mobile-lanes-merged-20261130` (`ef1e43563`) plus two chat fixes. A tab set to chat waits in the terminal until its agent has a session, so a first-run prompt stays visible; with no stored choice, chat is the default. And the `@` file menu narrows as you type. It is used by default.
 
 Every asset is checked against the manifest's SHA-256 before it is sent.
 

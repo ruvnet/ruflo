@@ -3,12 +3,12 @@
 // are fake agents on PATH that write fixture transcripts where the real ones would.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createChatSessions } from '../src/chat-sessions.mjs';
+import { claudeFolderTrusted, createChatSessions } from '../src/chat-sessions.mjs';
 import { createFullMethods } from '../src/full-methods.mjs';
 import { decodePairingOffer } from '../src/offer.mjs';
 import { mintPairing } from '../src/pairing.mjs';
@@ -26,6 +26,7 @@ const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs'); const path = require('path');
 const id = process.argv[process.argv.indexOf('--session-id') + 1];
 const dir = path.join(process.env.FAKE_CLAUDE_ROOT, process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+if (process.env.FAKE_CLAUDE_QUIET) { console.log('FAKE-CLAUDE waiting at its trust prompt'); setTimeout(() => {}, 60000); return; }
 fs.mkdirSync(dir, { recursive: true });
 const file = path.join(dir, id + '.jsonl');
 const lines = fs.readFileSync(path.join(process.env.FAKE_FIXTURES, 'claude-transcript.jsonl'), 'utf8').replaceAll('SESSION', id).split('\\n');
@@ -52,7 +53,7 @@ setTimeout(() => {}, 60000);
 `;
 
 describe('chat view over the phone connection', () => {
-  let store; let host; let terminals; let worktreeId; let phone; let readOnly; let claudeRoot; let codexRoot; let tabs;
+  let store; let host; let terminals; let worktreeId; let repoDir; let phone; let readOnly; let claudeRoot; let codexRoot; let tabs;
   const saved = { PATH: process.env.PATH, SHELL: process.env.SHELL, HOME: process.env.HOME };
   const wt = () => ({ worktree: `id:${worktreeId}` });
 
@@ -65,7 +66,7 @@ describe('chat view over the phone connection', () => {
     // `claude` ahead of the fake one on PATH.
     Object.assign(process.env, { PATH: `${bin}:${saved.PATH}`, SHELL: '/bin/sh', HOME: tmp(), FAKE_CLAUDE_ROOT: claudeRoot, FAKE_CODEX_ROOT: codexRoot, FAKE_FIXTURES: fixtureDir });
 
-    const repoDir = tmp();
+    repoDir = tmp();
     const g = (...a) => execFileSync('git', ['-C', repoDir, ...a], { stdio: 'pipe' });
     g('init', '-q', '-b', 'main'); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
     const projects = createProjectCatalog(await resolveProjects({ projects: [repoDir] }));
@@ -74,7 +75,7 @@ describe('chat view over the phone connection', () => {
     store = openStore({ dir: tmp() });
     terminals = createTerminalManager({ pty: await loadPty() });
     const chatSessions = createChatSessions({ roots: { claude: [claudeRoot], codex: [codexRoot] }, pollMs: 100, maxPollMs: 200 });
-    const fullMethods = createFullMethods({ terminals, projects, chatSessions, chatPollMs: 100 });
+    const fullMethods = createFullMethods({ terminals, projects, chatSessions, chatPollMs: 100, trustPollMs: 100 });
     host = await startPhoneHost({ store, bind: '127.0.0.1', port: 0, projects, fullMethods });
     phone = await connectPhone(decodePairingOffer(mintPairing({ store, endpoint: host.endpoint, name: 'Full', access: 'full' }).url));
     readOnly = await connectPhone(decodePairingOffer(mintPairing({ store, endpoint: host.endpoint, name: 'RO' }).url));
@@ -91,9 +92,10 @@ describe('chat view over the phone connection', () => {
   const tabRow = async (id, pred) => (await tabs.until((f) => f.result?.type === 'updated'
     && f.result.tabs.some((t) => t.id === id && pred(t)), 15000)).result.tabs.find((t) => t.id === id);
 
-  it('a Claude tab carries its session from the start, and its transcript streams to the chat view', async () => {
+  it('a Claude tab reports its session once Claude is past its trust prompt, and its transcript streams to the chat view', async () => {
     const created = await phone.call('session.tabs.createTerminal', { ...wt(), agent: 'claude' });
-    const row = await tabRow(created.result.tab.id, (t) => t.agentStatus);
+    // This folder is not trusted (a fresh HOME), so the session shows once Claude writes its transcript.
+    const row = await tabRow(created.result.tab.id, (t) => t.agentStatus?.providerSession);
     const { agentStatus } = row;
     assert.equal(row.launchAgent, 'claude');
     assert.equal(agentStatus.agentType, 'claude');
@@ -128,6 +130,33 @@ describe('chat view over the phone connection', () => {
     assert.equal(un.result.unsubscribed, true);
     const end = await chat.until((f) => f.result?.type === 'end');
     assert.equal(end.streaming, undefined);
+  });
+
+  it('holds a Claude tab\'s session back while Claude waits at its trust prompt, and shows it once the folder is trusted', async () => {
+    process.env.FAKE_CLAUDE_QUIET = '1';
+    let created;
+    try { created = await phone.call('session.tabs.createTerminal', { ...wt(), agent: 'claude' }); } finally { delete process.env.FAKE_CLAUDE_QUIET; }
+    const id = created.result.tab.id;
+    const waiting = await tabRow(id, (t) => t.agentStatus);
+    await new Promise((r) => setTimeout(r, 2000));
+    const still = (await phone.call('session.tabs.list', wt())).result?.tabs?.find((t) => t.id === id) ?? waiting;
+    assert.equal(still.agentStatus.agentType, 'claude');
+    assert.equal(still.agentStatus.providerSession, undefined, 'no session while the trust prompt is up');
+    writeFileSync(join(process.env.HOME, '.claude.json'), JSON.stringify({ projects: { [repoDir]: { hasTrustDialogAccepted: true } } }));
+    const shown = await tabRow(id, (t) => t.agentStatus?.providerSession);
+    assert.match(shown.agentStatus.providerSession.id, /^[0-9a-f-]{36}$/);
+    await phone.call('session.tabs.close', { ...wt(), tabId: id, reason: 'user' });
+  });
+
+  it('counts only a trust Claude recorded for that exact folder', async () => {
+    const home = tmp(); const env = { CLAUDE_CONFIG_DIR: home };
+    const parent = tmp(); const child = join(parent, 'child'); mkdirSync(child);
+    assert.equal(await claudeFolderTrusted(child, env), false, 'no file');
+    writeFileSync(join(home, '.claude.json'), '{not json');
+    assert.equal(await claudeFolderTrusted(child, env), false, 'unreadable');
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: { [parent]: { hasTrustDialogAccepted: true }, [child]: { hasTrustDialogAccepted: false } } }));
+    assert.equal(await claudeFolderTrusted(child, env), false, 'a parent folder does not count');
+    assert.equal(await claudeFolderTrusted(parent, env), true);
   });
 
   it('a Codex tab gains its session once Codex writes its rollout, and the chat view reads it', async () => {
