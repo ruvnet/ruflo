@@ -213,16 +213,12 @@ describe('connected console task lifecycle', () => {
     await pane.unmount()
   })
 
-  test('auto-discovers the connection and keeps shared mode after losing the server', { timeoutMs: 30_000, options: { boot: false, eventsPersist: false } }, async ($, on) => {
-    const { remote, pane, requests, settle, assertNoFallback } = await rig($, on, 'automate')
-    remote.live = false
+  test('a visible ruflo server alone (as ruflo init registers) leaves the console local', { timeoutMs: 30_000, options: { boot: false, eventsPersist: false } }, async ($, on) => {
+    const { pane, requests, settle } = await rig($, on, 'missions')
     await pane.press({ key: 'refresh' })
     await settle()
-    await $.command.run(command('run auto-task-new forbidden fallback'))
-    await $.command.run(command('yes'))
-    expect(requests.some(call => call.tool === 'task_create')).toBe(false)
-    expect(textOf(await pane.drawn())).toContain('disconnected')
-    assertNoFallback()
+    expect(requests).toEqual([])
+    expect(textOf(await pane.drawn())).not.toContain('denied')
     await pane.unmount()
   })
 

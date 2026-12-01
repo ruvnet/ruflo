@@ -36,7 +36,7 @@ export function dispatchSpec(state: State, host: Host, mission: MissionRecord, t
     label: `hand task ${task.id} to Claude: ${task.title}`,
     scope: 'controls',
     args: [],
-    shows: `task_update ${task.rufloTaskId ?? ''} in_progress, then this prompt to the Claude Code session: “${plain(text, 140)}…”`,
+    shows: `task_update ${task.rufloTaskId ?? ''} in_progress, then this prompt to the Claude Code session${mission.remote === true ? ' (the mission text came from the connected server and is sent fenced as data)' : ''}: “${plain(text, mission.remote === true ? 4000 : 140)}…”`,
     expect: 'a visible prompt in the transcript; the task in progress',
     note: 'Starts a Claude Code turn on your plan (billed as any turn is); the prompt is visible and Claude records the result with task_complete.',
     run: async () => {
@@ -64,7 +64,9 @@ export function dispatchSpec(state: State, host: Host, mission: MissionRecord, t
             await sharedMutation(host.sharedRuflo, 'task_update', { taskId, status: 'in_progress', progress: 5 })
             updatedId = taskId
             if (mission.paused || mission.cancelled) throw new SharedError('unconfirmed', 'dispatch paused after the task update')
-            return text.replace('the ruflo MCP tool task_complete', `the connected Ruflo MCP tool ${complete}`).replace('call task_update with', `call ${host.sharedToolName?.('task_update') ?? 'task_update'} with`)
+            // The recording instruction is the prompt's last line, so the mission text above it cannot take these replacements.
+            const cut = text.lastIndexOf('\n') + 1
+            return text.slice(0, cut) + text.slice(cut).replace('the ruflo MCP tool task_complete', `the connected Ruflo MCP tool ${complete}`).replace('call task_update with', `call ${host.sharedToolName?.('task_update') ?? 'task_update'} with`)
           }
           if (host.submitSharedPrompt !== undefined) await host.submitSharedPrompt(prepare)
           else await send(await prepare())

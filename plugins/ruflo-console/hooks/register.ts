@@ -3,7 +3,7 @@ import { tolerantPress } from './press-guard'
 import { ANSWER_KEYS } from './views/attention'
 import { createController, type Controller } from './controller'
 import { startSessions } from './sessions'
-import { enableConnectedMode, resetSharedConsole } from './shared-console'
+import { resetSharedConsole } from './shared-console'
 import { bindSharedRuflo } from './data/shared-broker'
 import { record } from './data/events'
 import { plain } from './data/parse'
@@ -200,7 +200,6 @@ export const register: Register = (on, raw: PluginOptions) => {
     const detecting = host
     void startWriteFlavor((argv, timeoutMs) => detecting.run(argv, timeoutMs), undefined, e.cwd)
     if (await (async () => $.env.get('RUFLO_CONSOLE_SHARED_MCP'))().catch(() => undefined) === '1') state.options.sharedMcp = true
-    await enableConnectedMode(state, host)
     resetSharedConsole(state)
     state.cwd = e.cwd
     state.nostrKeyVerifiedAtMs = null

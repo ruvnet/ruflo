@@ -12,7 +12,6 @@ import { outputLines } from './ops'
 import { filterPalette, paletteEntries, textOfQuery, type PaletteEntry } from './palette'
 import { COLD_TIMEOUT_MS, explainFailure, FIRST_RUN_LABEL, forgetLauncher, resolveLauncher } from './launcher'
 import type { Pending, State } from './state'
-import { enableConnectedMode } from './shared-console'
 import { runShared, sharedAction } from './data/shared-actions'
 import { CLI_PREFIXES } from './state'
 import { prettyLines } from './result-lines'
@@ -83,7 +82,6 @@ export function createRunner(state: State, host: Host, deps: RunnerDeps): Runner
   }
 
   async function execute(spec: ActionSpec): Promise<void> {
-    if (!state.options.sharedMcp && Object.hasOwn(host, 'sharedRuflo')) await enableConnectedMode(state, host)
     if (spec.run !== undefined) {
       // The outcome slot as this run starts. Every writer replaces the object (never edits it), so "still this object" means no other
       // action reported meanwhile: exact, where comparing millisecond stamps let a same-millisecond result be overwritten.

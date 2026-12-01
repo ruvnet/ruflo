@@ -1,4 +1,3 @@
-import { isSharedRegistration } from './data/connected-mcp'
 import { parseTemplates, parseWorkflows } from './data/automate'
 import { isSharedMemoryProbe } from './data/shared-probes'
 import { readMission, readTask, sharedObject } from './data/shared-actions'
@@ -21,16 +20,6 @@ export function resetSharedConsole(state: State): void {
   state.auto.workflows = null
   state.auto.templates = null
   for (const id of state.probes.keys()) if (isSharedMemoryProbe(id)) state.probes.delete(id)
-}
-
-/** Once a session sees Ruflo, losing its tools must never switch the panel back to disk. */
-export async function enableConnectedMode(state: State, host: Host): Promise<void> {
-  if (state.options.sharedMcp || state.isStandalone || !Object.hasOwn(host, 'sharedRuflo')) return
-  const tools = await host.rufloTools().catch(() => null)
-  if (tools?.servers.some(isSharedRegistration) && !state.options.sharedMcp) {
-    state.options.sharedMcp = true
-    resetSharedConsole(state)
-  }
 }
 
 function applyMission(mission: MissionRecord, row: Record<string, unknown>): void {
@@ -82,7 +71,7 @@ export async function openSharedMission(state: State, host: Host, missionId: str
       const id = idOf(criterion?.id)
       return id === null ? [] : [{ id, check: plain(criterion?.check, 400) }]
     }),
-    events: [], paused: false, cancelled: false, auto: false, createdAtMs: msOf(row.createdAt) ?? Date.now(),
+    events: [], paused: false, cancelled: false, auto: false, remote: true, createdAtMs: msOf(row.createdAt) ?? Date.now(),
   }
   applyMission(mission, row)
   return mission

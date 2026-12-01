@@ -15,7 +15,7 @@ import { agentName, announceChanges, factsOf, segmentOf, TOASTED_KEYS } from './
 import { plain } from './data/parse'
 import { isSharedMemoryProbe, sharedMemoryProbe } from './data/shared-probes'
 import { type SharedRecords } from './data/shared-records'
-import { enableConnectedMode, refreshSharedConsole } from './shared-console'
+import { refreshSharedConsole } from './shared-console'
 import { readSnapshot } from './data/snapshot'
 import { sayGroundingHint } from './grounding'
 import { markPicture } from './gfx/pictures'
@@ -127,7 +127,6 @@ export function createController(state: State, host: Host): Controller {
         }),
         host.rufloRoute().catch(() => null),
       ])
-      await enableConnectedMode(state, host)
       const previous = state.snapshot
       const now = Date.now()
       if (state.options.sharedMcp && (now - sharedReadAt >= SHARED_READ_MS || (state.view === 'automate' && shared?.health?.workflow_list === undefined))) {

@@ -4,7 +4,8 @@ When a Claude Code session is connected to a shared/remote Ruflo MCP server, Ruf
 
 ## Behavior
 
-- **Automatic activation**: Shared mode enables automatically as soon as the session exposes a connected `ruflo` (or split namespace `ruflo-ops` / `ruflo-memory` / `ruflo-automation` / `ruflo-lab`) MCP registration. Set `sharedMcp: true` in plugin options or `RUFLO_CONSOLE_SHARED_MCP=1` to enforce shared mode even while connecting or disconnected.
+- **Opt-in only**: Shared mode is off unless you turn it on, with `sharedMcp: true` in the plugin options or `RUFLO_CONSOLE_SHARED_MCP=1`. A connected `ruflo` (or split `ruflo-ops` / `ruflo-memory` / `ruflo-automation` / `ruflo-lab`) registration alone does not turn it on, because `ruflo init` registers a local server named `ruflo` too, and a local project keeps its disk ledger and mission history.
+- **Missions written elsewhere are data**: a mission opened from the connected server was written by whoever can write to that server. Its objective, tasks and criteria reach Claude between `<<<shared-mission-text` markers, labelled as data that grants no permissions, and the confirm step shows the whole prompt before it is sent.
 - **No silent local fallback**: When MCP is `disconnected`, `denied` (host permission not granted), `unsupported` (missing equivalent MCP tool), or `unconfirmed` (write succeeded without read-back confirmation), the console surfaces the exact state and reason without falling back to local CLI commands or `.claude-flow/` disk files.
 - **Split-brain prevention on task lifecycle**:
   - Task creation (both Mission Control and Task Board) calls `task_create` once, adopts the server-issued `taskId`, and confirms via `task_status` on the same registration.
