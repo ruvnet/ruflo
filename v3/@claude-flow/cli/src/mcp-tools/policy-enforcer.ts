@@ -14,8 +14,8 @@
  *   - `maxToolCallsPerTurn`: bound calls per MCP *session* (one stdio
  *     process lifetime), deny once exceeded.
  *   - `allowShell` / `allowNetwork` / `allowFileWrite` (dream-cycle
- *     2026-11-26): deny a call when the tool is listed in
- *     `MCP_TOOL_CAPABILITY` below — proven, by two independent research
+ *     2026-11-26, extended 2026-12-01): deny a call when the tool is listed
+ *     in `MCP_TOOL_CAPABILITY` below — proven, by independent research
  *     passes that traced the call chain file:line, to perform that
  *     capability directly inside its own MCP handler — and the
  *     corresponding flag is explicitly `false`. Earlier revisions of this
@@ -25,9 +25,19 @@
  *     (`terminal_execute` runs `execSync` on caller-supplied input,
  *     `http_fetch` performs raw outbound HTTP(S), `hooks_fast-apply` and
  *     `hooks_codemod` write files directly — all inside this MCP server's
- *     own tool surface, not Claude Code's). Scoped to the tools actually
- *     traced end-to-end tonight; a tool not in `MCP_TOOL_CAPABILITY` is
- *     unaffected by these three flags, same as before.
+ *     own tool surface, not Claude Code's). 2026-11-26's own follow-up
+ *     disclosed, without auditing, a wider list of untraced candidates
+ *     (`github_*`, `browser_*`, several more `fetch(`/`writeFileSync`
+ *     call sites) — confirmed still fully open as of 2026-11-30's scan.
+ *     2026-12-01 traced exactly one of those: all five `github_*` tools
+ *     (`github-tools.ts`) route through this file's own `run()`/`runArgv()`
+ *     helpers, which call `execSync`/`execFileSync` on `gh`/`git` — the
+ *     same directly-inside-the-handler shell capability `terminal_execute`
+ *     already covers, not a different kind of risk. Added as `'shell'`.
+ *     `browser_*` and the remaining `fetch(`/`writeFileSync` sites are
+ *     still untraced and not implied safe by omission. A tool not in
+ *     `MCP_TOOL_CAPABILITY` is unaffected by these three flags, same as
+ *     before.
  *
  * Fully opt-in via `RUFLO_MCP_ENFORCE_POLICY=1` (or `true`). Unset/false
  * means every function below is a no-op on the hot path — the pre-existing
@@ -147,21 +157,30 @@ export interface PolicyCheckResult {
 export type McpToolCapability = 'shell' | 'network' | 'fileWrite';
 
 /**
- * Tool name -> capability it is proven (dream-cycle 2026-11-26, two
- * independent research passes, file:line traced) to exercise directly
- * inside its own MCP handler: `terminal_execute` (`execSync` on
- * caller-supplied input), `http_fetch` (raw outbound HTTP/S), and
- * `hooks_fast-apply`/`hooks_codemod` (direct `writeFileSync`). This is
- * deliberately the narrow, traced subset, not every tool the broader scan
- * also turned up (github_*, browser_*, several more exec/fetch call
- * sites) — those are a disclosed, not-yet-audited follow-up, not implied
- * safe by omission from this table.
+ * Tool name -> capability it is proven, by file:line call-chain tracing, to
+ * exercise directly inside its own MCP handler: `terminal_execute`
+ * (`execSync` on caller-supplied input, dream-cycle 2026-11-26), `http_fetch`
+ * (raw outbound HTTP/S, 2026-11-26), `hooks_fast-apply`/`hooks_codemod`
+ * (direct `writeFileSync`, 2026-11-26), and the five `github_*` tools
+ * (`github_repo_analyze`/`github_pr_manage`/`github_issue_track`/
+ * `github_workflow`/`github_metrics`, 2026-12-01) — every one of them calls
+ * `github-tools.ts`'s own `run()` (`execSync`) or `runArgv()`/`runArgvResult()`
+ * (`execFileSync`) to shell out to `gh`/`git`, the same shell capability
+ * `terminal_execute` already covers. This is deliberately the narrow, traced
+ * subset, not every tool the broader scan also turned up (browser_*, several
+ * more exec/fetch/writeFileSync call sites) — those remain a disclosed,
+ * not-yet-audited follow-up, not implied safe by omission from this table.
  */
 export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = Object.freeze({
   terminal_execute: 'shell',
   http_fetch: 'network',
   'hooks_fast-apply': 'fileWrite',
   hooks_codemod: 'fileWrite',
+  github_repo_analyze: 'shell',
+  github_pr_manage: 'shell',
+  github_issue_track: 'shell',
+  github_workflow: 'shell',
+  github_metrics: 'shell',
 });
 
 const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' | 'allowNetwork' | 'allowFileWrite'>> =
