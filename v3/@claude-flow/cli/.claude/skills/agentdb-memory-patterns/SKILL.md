@@ -64,45 +64,36 @@ npx agentdb@latest create-plugin -t decision-transformer -n my-agent
 
 ## Quick Start with API
 
-```typescript
-import { createAgentDBAdapter } from 'agentic-flow/reasoningbank';
+There is no `createAgentDBAdapter` factory or `migrateToAgentDB` export; use the classes below.
 
-// Initialize with default configuration
-const adapter = await createAgentDBAdapter({
-  dbPath: '.agentdb/reasoningbank.db',
-  enableLearning: true,      // Enable learning plugins
-  enableReasoning: true,      // Enable reasoning agents
-  quantizationType: 'scalar', // binary | scalar | product | none
-  cacheSize: 1000,            // In-memory cache
-});
+```typescript
+import { AgentDB } from 'agentdb';
+
+const db = new AgentDB({ dbPath: '.agentdb/reasoningbank.db' });
+await db.initialize();
+const reflexion = db.getController('reflexion');
 
 // Store interaction memory
-const patternId = await adapter.insertPattern({
-  id: '',
-  type: 'pattern',
-  domain: 'conversation',
-  pattern_data: JSON.stringify({
-    embedding: await computeEmbedding('What is the capital of France?'),
-    pattern: {
-      user: 'What is the capital of France?',
-      assistant: 'The capital of France is Paris.',
-      timestamp: Date.now()
-    }
-  }),
-  confidence: 0.95,
-  usage_count: 1,
-  success_count: 1,
-  created_at: Date.now(),
-  last_used: Date.now(),
+const episodeId = await reflexion.storeEpisode({
+  sessionId: 'conversation-1',
+  task: 'What is the capital of France?',
+  input: 'What is the capital of France?',
+  output: 'The capital of France is Paris.',
+  critique: 'Answered directly and correctly.',
+  reward: 1,
+  success: true,
+  tags: ['conversation', 'geography'],
 });
 
-// Retrieve context with reasoning
-const context = await adapter.retrieveWithReasoning(queryEmbedding, {
-  domain: 'conversation',
+// Retrieve semantically relevant memories.
+const context = await reflexion.retrieveRelevant({
+  task: 'Recall the answer about France',
   k: 10,
-  useMMR: true,              // Maximal Marginal Relevance
-  synthesizeContext: true,    // Generate rich context
+  onlySuccesses: true,
 });
+
+console.log({ episodeId, context });
+await db.close();
 ```
 
 ## Memory Patterns
@@ -228,33 +219,56 @@ npx agentdb@latest benchmark
 
 ## Integration with ReasoningBank
 
+The package exposes no `migrateToAgentDB` function. For a legacy database, use
+`npx agentdb@latest migrate <legacy-db> --target .agentdb/reasoningbank.db`; use the exported
+classes for new code.
+
 ```typescript
-import { createAgentDBAdapter, migrateToAgentDB } from 'agentic-flow/reasoningbank';
+import { AgentDB, EmbeddingService, LearningSystem, ReasoningBank } from 'agentdb';
 
-// Migrate from legacy ReasoningBank
-const result = await migrateToAgentDB(
-  '.swarm/memory.db',           // Source (legacy)
-  '.agentdb/reasoningbank.db'   // Destination (AgentDB)
-);
+const db = new AgentDB({ dbPath: '.agentdb/reasoningbank.db' });
+await db.initialize();
+const embedder = new EmbeddingService({
+  model: 'Xenova/all-MiniLM-L6-v2',
+  dimension: 384,
+  provider: 'transformers',
+});
+await embedder.initialize();
 
-console.log(`✅ Migrated ${result.patternsMigrated} patterns`);
-
-// Train learning model
-const adapter = await createAgentDBAdapter({
-  enableLearning: true,
+const reasoningBank = new ReasoningBank(db.database, embedder);
+await reasoningBank.storePattern({
+  taskType: 'task-planning',
+  approach: 'Break the task into dependency-ordered steps.',
+  successRate: 0.9,
+  tags: ['planning'],
+});
+const strategies = await reasoningBank.searchPatterns({
+  task: 'Plan a multi-step task',
+  k: 5,
+  filters: { taskType: 'task-planning', minSuccessRate: 0.8 },
 });
 
-await adapter.train({
-  epochs: 50,
+const learning = new LearningSystem(db.database, embedder);
+const sessionId = await learning.startSession('agent-1', 'q-learning', {
+  learningRate: 0.1,
+  discountFactor: 0.95,
+  explorationRate: 0.1,
   batchSize: 32,
 });
-
-// Get optimal strategy with reasoning
-const result = await adapter.retrieveWithReasoning(queryEmbedding, {
-  domain: 'task-planning',
-  synthesizeContext: true,
-  optimizeMemory: true,
+await learning.submitFeedback({
+  sessionId,
+  action: 'decompose-task',
+  state: 'new-task',
+  nextState: 'planned-task',
+  reward: 1,
+  success: true,
+  timestamp: Date.now(),
 });
+const training = await learning.train(sessionId, 50, 32, 0.1);
+await learning.endSession(sessionId);
+
+console.log({ strategies, training });
+await db.close();
 ```
 
 ## Learning Plugins
@@ -293,7 +307,7 @@ npx agentdb@latest plugin-info <name>
 
 ## Best Practices
 
-1. **Enable quantization**: Use scalar/binary for 4-32x memory reduction
+1. **Enable quantization**: Use `createScalar8BitStore`, `createScalar4BitStore`, or `createProductQuantizedStore`
 2. **Use caching**: 1000 pattern cache for <1ms retrieval
 3. **Batch operations**: 500x faster than individual inserts
 4. **Train regularly**: Update learning models with new experiences
@@ -308,7 +322,7 @@ npx agentdb@latest plugin-info <name>
 npx agentdb@latest stats ./agents.db
 
 # Enable quantization
-# Use 'binary' (32x smaller) or 'scalar' (4x smaller)
+# Use createScalar8BitStore, createScalar4BitStore, or createProductQuantizedStore
 ```
 
 ### Issue: Slow search performance
