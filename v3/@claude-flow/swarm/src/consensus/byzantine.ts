@@ -175,6 +175,18 @@ export class ByzantineConsensus extends EventEmitter {
     return Math.floor((n + this.byzantineF()) / 2) + 1;
   }
 
+  /**
+   * Whether `id` is this node's currently tracked primary — either this
+   * node itself (`this.node.isPrimary`) or a known peer whose `isPrimary`
+   * flag was set by `addNode(id, true)` or the last `electPrimary()` call.
+   * Used to authenticate an inbound message's claimed sender, so it reads
+   * existing bookkeeping rather than recomputing a separate notion of
+   * "primary" that could disagree with it.
+   */
+  private isPrimaryId(id: string): boolean {
+    return id === this.node.id ? this.node.isPrimary : (this.nodes.get(id)?.isPrimary ?? false);
+  }
+
   electPrimary(): string {
     const nodeIds = [this.node.id, ...Array.from(this.nodes.keys())];
     const primaryIndex = this.node.viewNumber % nodeIds.length;
@@ -325,6 +337,14 @@ export class ByzantineConsensus extends EventEmitter {
   async handlePrePrepare(message: ByzantineMessage): Promise<void> {
     // Validate message
     if (message.viewNumber !== this.node.viewNumber) {
+      return;
+    }
+
+    // PBFT requires a pre-prepare's sender to be the view's primary (Castro &
+    // Liskov, OSDI 1999, §4.2) — without this check, any non-primary node (or
+    // an attacker reaching the transport) can forge a proposal that the whole
+    // cluster then prepares/commits. Dream Cycle 2026-11-29.
+    if (!this.isPrimaryId(message.senderId)) {
       return;
     }
 
