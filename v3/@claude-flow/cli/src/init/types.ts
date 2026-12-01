@@ -59,7 +59,7 @@ export interface HooksConfig {
   teammateIdle: boolean;
   /** Enable TaskCompleted hooks (agent teams pattern learning) */
   taskCompleted: boolean;
-  /** Hook timeout in milliseconds */
+  /** Hook timeout in seconds (Claude Code reads a hook's `timeout` in seconds) */
   timeout: number;
   /** Continue on hook error */
   continueOnError: boolean;
@@ -416,7 +416,7 @@ export const DEFAULT_INIT_OPTIONS: InitOptions = {
     notification: true,
     teammateIdle: true,
     taskCompleted: true,
-    timeout: 5000,
+    timeout: 5,
     continueOnError: true,
   },
   skills: {

@@ -38,7 +38,7 @@ import { recordMemoryPackagePath } from './memory-package-resolver.js';
 import { COMMONJS_COMPANION_HELPERS, ensureCommonJsCompanions } from './helper-companions.js';
 import { scanSettingsForRisk, formatRiskFindingsAsWarnings, RISKY_SETTINGS_HINT, type RiskySettingsMode } from './settings-risk-scanner.js';
 import { applyRiskyMode, checkInitTrust, checkRiskySettings, type RiskySettingsGate } from './risky-settings-gate.js';
-import { AUTO_MEMORY_HOOK_TIMEOUT_S, GIT_ROOT_STATUSLINE_CMD, helperHookCommand, helperScopeFor, helperStatusLineCommand, isRufloHelperCommand, pinToUserHelpers } from './helper-commands.js';
+import { AUTO_MEMORY_HOOK_TIMEOUT_S, GIT_ROOT_STATUSLINE_CMD, RUFLO_HELPER_HOOK_RE, helperHookCommand, helperScopeFor, helperStatusLineCommand, hookTimeoutSeconds, isRufloHelperCommand, pinToUserHelpers } from './helper-commands.js';
 import { beginInstallRecording, endInstallRecording, recordCreatedConfigFile, recordInstalledFile } from './install-manifest.js';
 
 /**
@@ -591,6 +591,13 @@ export function mergeSettingsForUpgrade(
           // has already installed current local-helper hooks for this event.
           return !BROKEN_NPX_LATEST_RE.test(h.command);
         });
+        // Earlier versions wrote ruflo's helper hook timeouts in milliseconds;
+        // Claude Code reads seconds. Convert them (other tools' hooks are left alone).
+        for (const h of group.hooks) {
+          if (typeof h?.command === 'string' && typeof h.timeout === 'number' && RUFLO_HELPER_HOOK_RE.test(h.command)) {
+            h.timeout = hookTimeoutSeconds(h.timeout);
+          }
+        }
       }
     }
     const startGroups = mergedHooks.SubagentStart as Array<{ hooks?: Array<{ command?: string }> }> | undefined;
@@ -599,7 +606,7 @@ export function mergeSettingsForUpgrade(
     const stopGroups = mergedHooks.SubagentStop as unknown[] | undefined;
     if (hasSubagentStart && (!Array.isArray(stopGroups) || stopGroups.length === 0)) {
       mergedHooks.SubagentStop = [{ hooks: [{
-        type: 'command', command: localHookCmd('subagent-stop'), timeout: 5000,
+        type: 'command', command: localHookCmd('subagent-stop'), timeout: 5,
       }] }];
     }
   }
