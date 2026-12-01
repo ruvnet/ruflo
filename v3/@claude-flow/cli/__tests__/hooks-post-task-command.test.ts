@@ -1,152 +1,51 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveTargetCommand } from '../src/command-resolution.js';
+import { hooksCommand } from '../src/commands/hooks.js';
+import { callMCPTool } from '../src/mcp-client.js';
+import { output } from '../src/output.js';
 import { CommandParser } from '../src/parser.js';
-import type { CommandContext } from '../src/types.js';
-
-const mocks = vi.hoisted(() => ({
-  callMCPTool: vi.fn(),
-}));
 
 vi.mock('../src/mcp-client.js', () => ({
-  callMCPTool: mocks.callMCPTool,
-  MCPClientError: class MCPClientError extends Error {
-    constructor(message: string) {
-      super(message);
-      this.name = 'MCPClientError';
-    }
-  },
+  callMCPTool: vi.fn(),
+  MCPClientError: class extends Error {},
 }));
-
-vi.mock('../src/output.js', () => ({
-  output: {
-    bold: (value: string) => value,
-    highlight: (value: string) => value,
-    printError: vi.fn(),
-    printInfo: vi.fn(),
-    printJson: vi.fn(),
-    printSuccess: vi.fn(),
-    printTable: vi.fn(),
-    writeln: vi.fn(),
-  },
-}));
-
-const { hooksCommand } = await import('../src/commands/hooks.js');
-const postTaskCommand = hooksCommand.subcommands?.find((command) => command.name === 'post-task');
-
-if (!postTaskCommand) {
-  throw new Error('post-task command not found');
-}
-
-function context(flags: Record<string, unknown>): CommandContext {
-  return {
-    args: [],
-    flags: { _: [], ...flags },
-    cwd: process.cwd(),
-    interactive: false,
-  };
-}
 
 beforeEach(() => {
-  mocks.callMCPTool.mockReset();
-  mocks.callMCPTool.mockResolvedValue({
-    taskId: 'task-2785',
-    success: true,
-    duration: 10,
-    learningUpdates: {
-      patternsUpdated: 1,
-      newPatterns: 1,
-      trajectoryId: 'trajectory-2785',
-    },
-  });
+  vi.mocked(callMCPTool).mockReset().mockResolvedValue({});
+  vi.spyOn(output, 'printInfo').mockImplementation(() => {});
+  vi.spyOn(output, 'printJson').mockImplementation(() => {});
 });
+afterEach(() => vi.restoreAllMocks());
 
-describe('hooks post-task command', () => {
-  it('declares the task description option with its published short alias', () => {
-    const taskOption = postTaskCommand.options?.find((option) => option.name === 'task');
+async function runPostTask(...argv: string[]) {
+  const parser = new CommandParser();
+  parser.registerCommand(hooksCommand);
+  const { command, flags, positional } = parser.parse(['hooks', 'post-task', '--format', 'json', ...argv]);
+  const { target, args } = resolveTargetCommand(hooksCommand, command, positional);
+  expect(parser.validateFlags(flags, target)).toEqual([]);
+  const result = await target.action!({ args, flags, cwd: process.cwd(), interactive: false });
+  expect(result?.success).toBe(true);
+  expect(callMCPTool).toHaveBeenCalledExactlyOnceWith('hooks_post-task', expect.any(Object));
+  return vi.mocked(callMCPTool).mock.calls[0][1]!;
+}
 
-    expect(taskOption).toEqual(expect.objectContaining({
-      name: 'task',
-      short: 't',
-      type: 'string',
-      required: false,
-    }));
-  });
-
-  it('declares store-results as an optional long-only boolean', () => {
-    const storeResultsOption = postTaskCommand.options?.find(
-      (option) => option.name === 'store-results',
+describe('hooks post-task CLI routing', () => {
+  it('forwards verbatim -t text, storage opt-in, and root depth to MCP', async () => {
+    const task = '  compare routing outcomes  ';
+    const input = await runPostTask(
+      '-t', task, '--agent', 'tester', '--store-results', '--parent-agent-id', 'lead', '--depth', '0',
     );
-
-    expect(storeResultsOption).toEqual(expect.objectContaining({
-      name: 'store-results',
-      type: 'boolean',
-      required: false,
-    }));
-    expect(storeResultsOption?.short).toBeUndefined();
+    expect(input).toMatchObject({
+      task, agent: 'tester', storeDecisions: true, parentAgentId: 'lead', depth: 0,
+    });
   });
 
-  it('parses -t and normalizes --store-results for command dispatch', () => {
-    const parser = new CommandParser({ allowUnknownFlags: true });
-    parser.registerCommand(hooksCommand);
-
-    const parsed = parser.parse([
-      'hooks',
-      'post-task',
-      '-t',
-      '  test routing outcome  ',
-      '--store-results',
-    ]);
-
-    expect(parsed.command).toEqual(['hooks', 'post-task']);
-    expect(parsed.flags.task).toBe('  test routing outcome  ');
-    expect(parsed.flags.storeResults).toBe(true);
-  });
-
-  it('forwards routing flags and lineage to hooks_post-task unchanged', async () => {
-    const result = await postTaskCommand.action!(context({
-      taskId: 'task-2785',
-      task: '  test routing outcome  ',
-      storeResults: true,
-      success: true,
-      agent: 'tester',
-      quality: 0.9,
-      parentAgentId: 'parent-abc-123',
-      depth: 0,
-    }));
-
-    expect(result.success).toBe(true);
-    expect(mocks.callMCPTool).toHaveBeenCalledTimes(1);
-    expect(mocks.callMCPTool).toHaveBeenCalledWith(
-      'hooks_post-task',
-      expect.objectContaining({
-        taskId: 'task-2785',
-        task: '  test routing outcome  ',
-        storeDecisions: true,
-        success: true,
-        agent: 'tester',
-        quality: 0.9,
-        parentAgentId: 'parent-abc-123',
-        depth: 0,
-        timestamp: expect.any(Number),
-      }),
-    );
-  });
-
-  it('keeps routing and lineage flags optional for existing callers', async () => {
-    const result = await postTaskCommand.action!(context({
-      taskId: 'task-legacy',
-      success: true,
-    }));
-
-    expect(result.success).toBe(true);
-    expect(mocks.callMCPTool).toHaveBeenCalledWith(
-      'hooks_post-task',
-      expect.objectContaining({
-        taskId: 'task-legacy',
-        task: undefined,
-        storeDecisions: undefined,
-        parentAgentId: undefined,
-        depth: undefined,
-      }),
-    );
+  it('leaves routing and lineage unspecified for a legacy invocation', async () => {
+    const input = await runPostTask('--task-id', 'legacy-task');
+    expect(input.taskId).toBe('legacy-task');
+    expect(input.task).toBeUndefined();
+    expect(input.storeDecisions).toBeUndefined();
+    expect(input.parentAgentId).toBeUndefined();
+    expect(input.depth).toBeUndefined();
   });
 });
