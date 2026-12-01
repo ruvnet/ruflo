@@ -133,3 +133,6 @@ phone-host/test/chat-host.test.mjs
 phone-host/test/chat-status.test.mjs
 phone-host/test/chat-transcript.test.mjs
 phone-host/test/send-submit.test.mjs
+plugins/ruflo-console/tests/connected-mcp.test.ts
+plugins/ruflo-console/tests/shared-lifecycle.test.ts
+plugins/ruflo-console/tests/shared-records.test.ts

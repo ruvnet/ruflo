@@ -13,6 +13,10 @@ export type MissionRecord = {
   profile: Profile
   rigor: Rigor
   planDigest?: string
+  revision?: number
+  /** Only populated from mission_get in shared mode. */
+  verifiedEvidence?: { count: number; verified: number; refs: string[] } | null
+  sharedState?: string
   tasks: LedgerTask[]
   acceptance: { id: string; check: string }[]
   events: LedgerEvent[]

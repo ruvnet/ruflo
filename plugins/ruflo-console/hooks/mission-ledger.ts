@@ -98,7 +98,7 @@ const writeLedger = (state: State, host: Host): Promise<string[] | null> => {
 }
 
 export function saveLedger(state: State, host: Host): void {
-  void writeLedger(state, host)
+  if (!state.options.sharedMcp) void writeLedger(state, host)
 }
 
 /** A saved mission, or null when it is not shaped like one. Auto-run never survives a restart: a new session starts by asking. */
@@ -152,9 +152,12 @@ export async function loadLedger(state: State, host: Host): Promise<void> {
     loadedFor.set(state, cwd)
   }
 
+  if (state.options.sharedMcp) return
+
   const key = ledgerKeyOf(cwd)
   const own = (await host.storeGet(key).catch(() => undefined)) as SavedLedger | undefined
   const shared = key === LEDGER_KEY ? [] : savedMissions(await host.storeGet(LEDGER_KEY).catch(() => undefined))
+  if (state.options.sharedMcp) return
 
   // The session moved to another project while the store was read: that load is the one that counts.
   if (state.cwd !== cwd) return

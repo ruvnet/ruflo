@@ -43,6 +43,12 @@
         "claude-flow"
       ]
     },
+    "sharedMcp": {
+      "type": "boolean",
+      "title": "Require connected Ruflo MCP",
+      "description": "Use the session’s connected Ruflo for shared records, even while connecting or disconnected. Automatically enabled for the session when an existing Ruflo registration becomes visible.",
+      "default": false
+    },
     "refreshSeconds": {
       "type": "number",
       "title": "Disk refresh (seconds)",

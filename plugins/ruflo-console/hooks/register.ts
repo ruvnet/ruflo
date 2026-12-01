@@ -3,6 +3,8 @@ import { tolerantPress } from './press-guard'
 import { ANSWER_KEYS } from './views/attention'
 import { createController, type Controller } from './controller'
 import { startSessions } from './sessions'
+import { enableConnectedMode, resetSharedConsole } from './shared-console'
+import { bindSharedRuflo } from './data/shared-broker'
 import { record } from './data/events'
 import { plain } from './data/parse'
 import { homeOf, isAbsolutePath, joinPath } from './data/paths'
@@ -30,7 +32,7 @@ import { withClearing } from './views/clearing'
 import { NARROW, paneView } from './views/pane'
 import { hasTextWeight, withTextWeight } from './text-weight'
 
-const RUFLO_TOOL = /^mcp__(claude-flow|ruflo|plugin_ruflo[\w-]*)__/
+const RUFLO_TOOL = /^mcp__(claude-flow|ruflo(?:[-_](?:memory|ops|automation|lab))?|plugin_ruflo[\w-]*)__/
 
 /**
  * Binds a Host from `$`, every member spelled `$.noun.method(...)` here and nowhere else, so the engine reads what
@@ -61,6 +63,9 @@ function hostOf($: EngineInterface, cwd: string, toasts: { prefs: () => ToastPre
     prefs: toasts.prefs,
     persist: toasts.record,
   })
+
+  const submit = (prepare: () => Promise<string>) => new Promise<void>((resolve, reject) =>
+    void $.clock.after(1, () => void prepare().then(text => $.prompt.submit({ text })).then(() => resolve(), reject)))
 
   return {
     fs: {
@@ -104,6 +109,12 @@ function hostOf($: EngineInterface, cwd: string, toasts: { prefs: () => ToastPre
     panes: async () => $.ui.panes(),
     registerCommand: async spec => $.command.register(spec),
     run: async (argv, timeoutMs, stdin) => $.process.run(argv, { cwd, timeoutMs, ...(stdin !== undefined && { stdin }) }),
+    ...bindSharedRuflo({
+      names: async () => (await $.tool.list()).map(entry => entry.name),
+      check: async (tool, input) => $.tool.check({ tool, input }),
+      call: async (server, tool, args) => $.mcp.call(server, tool, args),
+      after: (ms, fn) => $.clock.after(ms, fn),
+    }),
     spawn: (argv, input) => $.process.spawn({ argv, cwd, ...(input !== undefined && { input }) }),
     usage: async () => {
       const usage = await $.session.usage()
@@ -125,9 +136,9 @@ function hostOf($: EngineInterface, cwd: string, toasts: { prefs: () => ToastPre
       ])
       const envVars: { [key: string]: string | undefined } = { HOME: home, USERPROFILE: userProfile, HOMEDRIVE: homeDrive, HOMEPATH: homePath }
 
-      return homeOf(k => envVars[k])
+      return homeOf(k => envVars[k]) ?? undefined
     },
-    configDir: async () => $.env.get('CLAUDE_CONFIG_DIR'),
+    configDir: async () => (await $.env.get('CLAUDE_CONFIG_DIR')) ?? undefined,
     // The engine lists the variables a module reads, so $.env.get takes a literal name (`claude plugin validate` refuses a computed one, and the mod then does not load):
     // the one model key the console's own OpenRouter target names is readable here; any other name is not.
     env: async name => (name === 'OPENROUTER_API_KEY' ? $.env.get('OPENROUTER_API_KEY') : undefined),
@@ -139,10 +150,8 @@ function hostOf($: EngineInterface, cwd: string, toasts: { prefs: () => ToastPre
     rufloSegment: async text => $.ruflo.segment({ id: 'console', text }),
     // Both wait on the turn, so neither may be called from inside a command.run hook (`/ruflo yes` is one): they run from a clock
     // tick, a later event of their own.
-    submitPrompt: text =>
-      new Promise<void>((resolve, reject) => {
-        $.clock.after(1, () => void $.prompt.submit({ text }).then(() => resolve(), reject))
-      }),
+    submitPrompt: text => submit(async () => text),
+    submitSharedPrompt: submit,
     fillPrompt: async text => (await $.prompt.fill({ text, mode: 'replace' })).isFilled,
     runSlash: (command, args) =>
       new Promise((resolve, reject) => {
@@ -169,8 +178,6 @@ function hostOf($: EngineInterface, cwd: string, toasts: { prefs: () => ToastPre
  * drill-down, timeline, approvals, events). Every change goes through the ruflo CLI with fixed argv after a confirm.
  */
 export const register: Register = (on, raw: PluginOptions) => {
-  // The boot log reports this check, so an [ OK ] on screen means the area's commands resolved. It spawns nothing and takes a
-  // moment; a failure of the check itself leaves the log drawing as it did, never stops the console.
   try {
     setBootChecks(selfCheckResults())
   } catch {
@@ -190,17 +197,16 @@ export const register: Register = (on, raw: PluginOptions) => {
     // Text `weight` (2.1.299) where the engine takes it, `bold` before (text-weight.ts); unknown until this answers.
     textWeight = hasTextWeight(await (async () => $.session.version())().catch(() => undefined))
     host = hostOf($, e.cwd, { prefs: () => state.toastPrefs, record: digest => recordToast(state, digest) })
-    // Which write the host takes (GNU dd/install on Linux, the constant sh scripts on macOS/BSD, the host's file API on Windows). Started
-    // before the controller (whose timers write) exists; every write awaits it (writeFlavorReady), so none is built with a guessed flavor.
     const detecting = host
     void startWriteFlavor((argv, timeoutMs) => detecting.run(argv, timeoutMs), undefined, e.cwd)
+    if (await (async () => $.env.get('RUFLO_CONSOLE_SHARED_MCP'))().catch(() => undefined) === '1') state.options.sharedMcp = true
+    await enableConnectedMode(state, host)
+    resetSharedConsole(state)
     state.cwd = e.cwd
     state.nostrKeyVerifiedAtMs = null
     state.isInteractive = e.isInteractive !== false
     control = createController(state, host)
 
-    // Which build is this? Only a checkout of this plugin in its repository is read (an installed copy inside some other repo is not
-    // that repo's commit); read-only, $0, and any failure leaves the header at its version alone.
     const here = host
     const root = here.pluginRoot
 
@@ -219,15 +225,12 @@ export const register: Register = (on, raw: PluginOptions) => {
 
     state.home = (await bound.home().catch(() => undefined)) ?? null
     state.configDir = (await bound.configDir().catch(() => undefined)) ?? (state.home === null ? null : `${state.home}/.claude`)
-    // A recording or a wide screen can ask for a wider dock: RUFLO_CONSOLE_COLUMNS, whole columns, 40 to 400.
     const asked = Number(await (async () => $.env.get('RUFLO_CONSOLE_COLUMNS'))().catch(() => ''))
 
-    // RUFLO_CONSOLE_PANEL=command|off overrides the panel option for this session (a recording that shows /ruflo opening it).
     const panel = await (async () => $.env.get('RUFLO_CONSOLE_PANEL'))().catch(() => undefined)
 
     if (panel === 'command' || panel === 'off') state.options.panel = panel
     state.dockColumns = Number.isInteger(asked) && asked >= 40 && asked <= 400 ? asked : 0
-    // The x.ruv.io board's admin rows: only whether the token is set is kept, never its value.
     state.xruv.hasAdminToken = await (async () => $.env.get('RUFLO_X_ADMIN_TOKEN'))().then(
       value => typeof value === 'string' && value !== '',
       () => null,
@@ -247,7 +250,6 @@ export const register: Register = (on, raw: PluginOptions) => {
     await control.refresh()
     control.autoOpen()
 
-    // Declare the console tools to the model when control is on: the saved setting, or this session's RUFLO_CONSOLE_CONTROL=<level>:<ask|auto>, which can only lower it.
     await loadAiPrefs(state, bound).catch(() => undefined)
 
     const forced = parseControlEnv(await (async () => $.env.get('RUFLO_CONSOLE_CONTROL'))().catch(() => undefined))
@@ -419,7 +421,10 @@ export const register: Register = (on, raw: PluginOptions) => {
     if (e.agentId === undefined) control?.markFrame('', false)
     if (e.agentId === undefined && host !== null) {
       try {
-        onTurnComplete(state, host, e.reason)
+        const bound = host
+        const console = control
+        if (state.options.sharedMcp && console !== null) bound.after(1, () => void console.freshRead().then(() => onTurnComplete(state, bound, e.reason)).catch(() => undefined))
+        else onTurnComplete(state, bound, e.reason)
       } catch {
         // A note that could not be recorded never changes the turn.
       }
