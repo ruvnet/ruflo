@@ -6,9 +6,10 @@
 // catalog. That decides where a terminal starts. It is not a sandbox: a shell can go anywhere the
 // user can.
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { AGENT_TITLES, agentCommand, detectAgents, shellQuote } from './agents.mjs';
 import { createChatMethods } from './chat-methods.mjs';
-import { createChatSessions } from './chat-sessions.mjs';
+import { claudeFolderTrusted, createChatSessions } from './chat-sessions.mjs';
 import { initialTabStatus, nextTabStatus, statusFields, watchChatStatus } from './chat-status.mjs';
 import { createFilesMethods } from './files-methods.mjs';
 import { createQuickCommands } from './quick-commands.mjs';
@@ -25,6 +26,8 @@ export function submitDelayMs(text, platform = process.platform) {
 const MUTATION_MEMORY = 256;
 const MAX_TITLE = 200;
 const FOREGROUND_CHECK_MS = 2000;
+/** How long a Claude tab in an untrusted folder is watched for trust before the phone is left on the terminal. */
+const TRUST_WATCH_MS = 30 * 60_000;
 // A quick command's starting prompt for Claude or Codex, one argument after the fixed command
 // (Orca's 'argv' prompt injection, src/shared/tui-agent-startup.ts). The prompt is never typed: it
 // rides in the terminal's environment and the typed line ends in "$RUFLO_PHONE_AGENT_PROMPT", so the
@@ -52,7 +55,8 @@ export const CLOSE_REVOKED = Symbol('closeRevoked');
  *   chatSessions: where Claude/Codex transcripts are looked for (tests pass their own roots).
  *   stateDir: where quick commands are saved; without one they live in memory.
  */
-export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents, chatSessions = createChatSessions(), chatPollMs, stateDir = null }) {
+export function createFullMethods({ terminals, projects, log = () => {}, detect = detectAgents, chatSessions = createChatSessions(), chatPollMs, stateDir = null,
+  claudeTrust = (cwd) => claudeFolderTrusted(cwd), trustPollMs = 1500 }) {
   const publicationEpoch = `ruflo-phone:${randomUUID()}`;
   let snapshotVersion = 0;
   /** worktreeId -> { tabs: Tab[], activeTabId: string|null } (tab = { tabId, leafId, handle, title, launchAgent }) */
@@ -80,7 +84,8 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     return {
       ...statusFields(t.chat.status),
       agentType: t.chat.agent, paneKey: `${t.tabId}:${t.leafId}`, terminalHandle: t.handle, tabId: t.tabId, worktreeId,
-      ...(t.chat.sessionId ? { providerSession: { key: 'session_id', id: t.chat.sessionId, transcriptPath: t.chat.transcriptPath } } : {}),
+      // Held back until the agent is past its first-run prompt (see revealWhenTrusted).
+      ...(t.chat.sessionId && t.chat.shown !== false ? { providerSession: { key: 'session_id', id: t.chat.sessionId, transcriptPath: t.chat.transcriptPath } } : {}),
     };
   }
 
@@ -158,6 +163,32 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     });
   }
 
+  /**
+   * The phone opens an agent tab in its chat view once the tab reports a session, and Claude is
+   * given its session id at launch. In a folder Claude does not trust yet, its first-run trust
+   * prompt is in the terminal, and the chat view would hide it. So the session is reported only
+   * once Claude trusts the folder, or has written its transcript (it is past the prompt then).
+   */
+  function revealWhenTrusted(tab, row, t) {
+    const started = Date.now();
+    let timer = null;
+    const check = async () => {
+      timer = null;
+      if (terminals.get(t.handle) !== t || tab.chat.shown !== false) return;
+      let ready = await claudeTrust(row.path);
+      // The path the host chose at launch, not one from the phone.
+      if (!ready) ready = await stat(tab.chat.transcriptPath).then((s) => s.isFile(), () => false);
+      if (ready) {
+        tab.chat.shown = true;
+        if (sessionOf(row.worktreeId).tabs.includes(tab)) publish(row.worktreeId);
+      } else if (Date.now() - started < TRUST_WATCH_MS) {
+        timer = setTimeout(check, trustPollMs);
+        timer.unref?.();
+      }
+    };
+    void check();
+  }
+
   // A turn the transcript left open (the agent crashed or was quit mid-turn) must not keep Stop up.
   const foregroundTimer = setInterval(() => {
     for (const [worktreeId, s] of sessions) for (const tab of s.tabs) if (tab.chat?.status.state === 'working') applyStatus(tab, worktreeId);
@@ -193,8 +224,9 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
     };
     const launchedAt = Date.now();
     if (claude) {
-      tab.chat = { agent: 'claude', sessionId: claude.sessionId, transcriptPath: claude.transcriptPath, status: initialTabStatus(launchedAt) };
+      tab.chat = { agent: 'claude', sessionId: claude.sessionId, transcriptPath: claude.transcriptPath, status: initialTabStatus(launchedAt), shown: false };
       followStatus(tab, row.worktreeId, claude);
+      revealWhenTrusted(tab, row, t);
     }
     if (agent === 'codex') {
       // Codex names its own session when it writes the first prompt; the tab gains it then.
@@ -344,8 +376,18 @@ export function createFullMethods({ terminals, projects, log = () => {}, detect 
 
     'terminal.unsubscribe': (p, conn) => {
       const streams = streamsOf(conn);
-      const keys = [p?.requestId, p?.subscriptionId, p?.client?.id ? `${p?.subscriptionId}:${p.client.id}` : null].filter((k) => typeof k === 'string');
-      for (const k of keys) { const stop = streams.get(k); if (stop) { stop(); streams.delete(k); } }
+      // With a requestId, end only that request's stream: a cancel for an older stream that lands
+      // after the phone re-subscribed must not stop the new one, which the slot key (terminal:client)
+      // now names. Without a requestId, use the slot, as Orca's hosts that predate it do.
+      const keys = typeof p?.requestId === 'string'
+        ? [p.requestId]
+        : [p?.subscriptionId, p?.client?.id ? `${p?.subscriptionId}:${p.client.id}` : null].filter((k) => typeof k === 'string');
+      for (const k of keys) {
+        const stop = streams.get(k);
+        if (!stop) continue;
+        stop();
+        for (const [key, value] of streams) if (value === stop) streams.delete(key);
+      }
       return { unsubscribed: true };
     },
 

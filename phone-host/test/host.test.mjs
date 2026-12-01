@@ -266,6 +266,50 @@ describe('access levels', () => {
   });
 });
 
+describe('teams and swarms', () => {
+  it('shows a read-only phone the swarms, claims and Claude teams in shared workspaces only, without secrets', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { realpathSync } = await import('node:fs');
+    const { resolveProjects, createProjectCatalog } = await import('../src/projects.mjs');
+    const repoDir = realpathSync(tmp()); const elsewhere = realpathSync(tmp()); const home = realpathSync(tmp());
+    execFileSync('git', ['-C', repoDir, 'init', '-q', '-b', 'main']);
+    const write = (path, value) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, JSON.stringify(value)); };
+    const now = Date.now(); const iso = new Date(now).toISOString();
+    write(join(repoDir, '.claude-flow', 'swarm', 'swarm-state.json'), { swarms: {
+      s1: { swarmId: 'swarm-1', topology: 'hierarchical', status: 'running', maxAgents: 8, agents: [{}, {}], tasks: [{}], updatedAt: iso, config: { strategy: 'specialized' } },
+      s2: { swarmId: 'swarm-old', status: 'terminated' } } });
+    write(join(repoDir, '.claude-flow', 'hive-mind', 'state.json'), { initialized: true, topology: 'mesh', hiveToken: 'SECRET-HIVE-TOKEN', workers: [{}], updatedAt: iso });
+    write(join(repoDir, '.claude-flow', 'claims', 'claims.json'), { claims: { c1: { issueId: 'pr-7', status: 'active', claimant: { agentId: 'coder-1' }, claimedAt: now, context: 'SECRET-CONTEXT' } } });
+    const team = (name, cwd) => write(join(home, '.claude', 'teams', name, 'config.json'),
+      { leadAgentId: 'lead', createdAt: now, members: [{ agentId: 'lead', name: 'team-lead', cwd, prompt: 'SECRET-PROMPT' }, { agentId: 'w', name: 'worker', cwd }] });
+    team('shared-team', join(repoDir, 'src')); team('private-team', elsewhere);
+    write(join(home, '.claude', 'teams', 'shared-team', 'inboxes', 'team-lead.json'),
+      [{ from: 'worker', timestamp: iso, text: JSON.stringify({ type: 'idle_notification', summary: 'done with tests' }) }]);
+
+    const { repos } = await resolveProjects([repoDir]);
+    const savedHome = process.env.HOME; process.env.HOME = home;
+    const s = openStore({ dir: tmp() });
+    let h;
+    try { h = await startPhoneHost({ store: s, bind: BIND, port: 0, projects: createProjectCatalog({ repos }) }); } finally { process.env.HOME = savedHome; }
+    try {
+      const phone = await connectPhone(decodePairingOffer(mintPairing({ store: s, endpoint: h.endpoint, name: 'Monitor' }).url));
+      const r = await phone.call('ruflo.teamSnapshot.read', {});
+      assert.equal(r.ok, true, JSON.stringify(r.error));
+      assert.equal(r.result.workspaces.length, 1);
+      const [ws] = r.result.workspaces;
+      assert.match(ws.id, /^[0-9a-f]{16}$/, 'the key is a hash, not the path');
+      assert.deepEqual(ws.claudeTeams.map((t) => t.name), ['shared-team']);
+      assert.equal(ws.claudeTeams[0].members.find((m) => m.name === 'worker').status, 'idle');
+      assert.deepEqual(ws.ruflo.swarms.map((x) => [x.id, x.agentCount, x.strategy]), [['swarm-1', 2, 'specialized']]);
+      assert.equal(ws.ruflo.hive.workerCount, 1);
+      assert.deepEqual(ws.ruflo.claims.map((c) => [c.issueId, c.claimant]), [['pr-7', 'coder-1']]);
+      const sent = JSON.stringify(r.result);
+      for (const secret of ['SECRET-HIVE-TOKEN', 'SECRET-CONTEXT', 'SECRET-PROMPT', elsewhere, home]) assert.ok(!sent.includes(secret), secret);
+      await phone.close();
+    } finally { await h.close(); }
+  });
+});
+
 describe('default listen address', () => {
   const lan = (address, name = 'en0') => ({ name, address, kind: 'lan' });
   it('prefers a tailnet address', () => {

@@ -1,6 +1,6 @@
 {
   "name": "@claude-flow/phone-host",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Opt-in add-on: pair the RuFlo or Orca phone app with this computer over LAN or Tailscale (end-to-end encrypted), with an optional full-access mode for terminals and agent tabs",
   "type": "module",
   "license": "MIT",

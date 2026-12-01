@@ -2,6 +2,7 @@
 // launches, no git writes (projects.mjs only reads `git worktree list`). Anything not listed here answers `method_not_found`.
 import { hostname } from 'node:os';
 import { BUNDLE_CAPABILITY, BundleError } from './bundle.mjs';
+import { createTeamSnapshotRead } from './team-snapshot.mjs';
 import { createWorkspaceReads } from './workspace-reads.mjs';
 
 /** Orca runtime protocol this host speaks (src/shared/protocol-version.ts). */
@@ -49,6 +50,8 @@ export function createDispatcher({ runtimeId, bundle, projects = null, machineNa
     'worktree.ps': (p) => (projects ? projects.worktreePs(p) : { worktrees: [], totalCount: 0, truncated: false }),
     'repo.list': () => (projects ? projects.repoList() : { repos: [] }),
     ...(projects ? createWorkspaceReads({ projects }) : {}),
+    // Teams & swarm: read-only, so a monitor phone gets it too, as on the RuPro desktop.
+    ...(projects ? createTeamSnapshotRead({ projects }) : {}),
   };
   if (bundle) {
     methods['mobileWeb.bundle.manifest'] = () => bundle.manifestReply();

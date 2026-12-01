@@ -101,6 +101,19 @@ describe('full access: tabs, terminals and agents', () => {
     await phone.call('terminal.send', { terminal, text: 'stty size', enter: true });
     await term.until(() => text(term).includes('20 60'));
 
+    // A late cancel of an older stream must not stop the newer one on the same terminal and client.
+    const client = { id: 'phone-1', type: 'mobile' };
+    const fresh = phone.stream('terminal.subscribe', { terminal, client, viewport: { cols: 60, rows: 20 } });
+    await fresh.until((f) => f.result?.type === 'subscribed');
+    await phone.call('terminal.unsubscribe', { subscriptionId: terminal, client: { id: 'phone-1' }, requestId: term.id });
+    await phone.call('terminal.send', { terminal, text: 'echo still-$((6*7))', enter: true });
+    await fresh.until(() => text(fresh).includes('still-42'));
+    // Without a requestId the slot is used, so this one ends the live stream.
+    await phone.call('terminal.unsubscribe', { subscriptionId: terminal, client: { id: 'phone-1' } });
+    await phone.call('terminal.send', { terminal, text: 'echo gone-$((6*8))', enter: true });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(!text(fresh).includes('gone-48'), 'the slot cancel ended the stream');
+
     const list = await phone.call('terminal.list', { worktree: `id:${worktreeId}` });
     assert.ok(list.result.terminals.some((t) => t.handle === terminal));
 
