@@ -34,7 +34,7 @@ import { GaiaTool, ToolDefinition } from './types.js';
 // ---------------------------------------------------------------------------
 
 const GEMINI_GENERATE_CONTENT_URL =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
 
 const DEFAULT_MAX_TOKENS = 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -183,7 +183,7 @@ export async function callGeminiGrounded(
   const requestBody = {
     contents: [{ parts: [{ text: query }] }],
     tools: [{ google_search: {} }],
-    generationConfig: { maxOutputTokens: maxTokens },
+    generationConfig: { maxOutputTokens: maxTokens + 4096 },
   };
 
   let rawBody: GeminiGenerateContentResponse;
@@ -251,7 +251,7 @@ export function parseGeminiResponse(body: GeminiGenerateContentResponse): Ground
     sources,
     search_queries_used: searchQueries,
     grounded: sources.length > 0 || searchQueries.length > 0,
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     cost_usd: costUsd,
   };
 }
@@ -346,7 +346,7 @@ export class GroundedQueryTool implements GaiaTool {
     const apiKey = this.apiKey ?? (await resolveKeyFn());
 
     process.stderr.write(
-      `[grounded_query] model=gemini-2.5-flash query=${JSON.stringify(query)}\n`,
+      `[grounded_query] model=gemini-3.5-flash-lite query=${JSON.stringify(query)}\n`,
     );
 
     const result = await callGeminiGrounded(query, maxTokens, apiKey);
