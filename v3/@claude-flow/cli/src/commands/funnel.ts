@@ -31,17 +31,32 @@ import {
   promoEligible,
   readConsents,
   recordDisclosureAccepted,
-  recordDisclosureDeclined,
+  recordDisclosureDeclinedPersisted,
   recordDisclosureReenabled,
   resolveFunnelEnabled,
 } from '../funnel/index.js';
-import { hasConsent, recordConsent } from '../funnel/consent.js';
-import { readStateJson, writeStateJson } from '../funnel/state.js';
+import { hasConsent, recordConsent, recordConsentPersisted } from '../funnel/consent.js';
+import { FUNNEL_DATA_FILES } from '../funnel/events.js';
+import { readStateJson, statePath, writeStateJson } from '../funnel/state.js';
 
-function setUserConfigEnabled(enabled: boolean): void {
+function setUserConfigEnabled(enabled: boolean): boolean {
   const cfg = readStateJson<Record<string, unknown>>('funnel.json') ?? {};
   cfg.enabled = enabled;
-  writeStateJson('funnel.json', cfg);
+  return writeStateJson('funnel.json', cfg);
+}
+
+function remainingFunnelDataFiles(): string[] {
+  return FUNNEL_DATA_FILES.filter((name) => fs.existsSync(statePath(name)));
+}
+
+function addUnique(items: string[], item: string): void {
+  if (!items.includes(item)) items.push(item);
+}
+
+function printOptOutError(unfinished: string[]): void {
+  output.printError(
+    `Funnel opt-out incomplete: ${unfinished.join('; ')}. State directory: ${funnelStateDir()}`
+  );
 }
 
 const statusSub: Command = {
@@ -82,11 +97,28 @@ const disableSub: Command = {
   name: 'disable',
   description: 'Disable all funnel surfaces (user-level, persists across projects)',
   action: async (): Promise<CommandResult> => {
-    setUserConfigEnabled(false);
-    recordDisclosureDeclined();
+    const unfinished: string[] = [];
+    if (!setUserConfigEnabled(false)) unfinished.push('could not save the disabled setting');
+    if (!recordDisclosureDeclinedPersisted().persisted) {
+      unfinished.push('could not record the disclosure decline');
+    }
     // "All surfaces" includes opt-in event telemetry: revoke it too.
-    if (hasConsent('telemetry')) recordConsent('telemetry', false, 'cli-funnel-disable');
-    deleteFunnelData(); // opt-out deletes the pseudonymous ID + local event queue
+    if (hasConsent('telemetry')) {
+      const decline = recordConsentPersisted('telemetry', false, 'cli-funnel-disable');
+      if (!decline.persisted && hasConsent('telemetry')) {
+        unfinished.push('could not record the telemetry decline; telemetry consent is still granted');
+      }
+    }
+    const failedDeletes = deleteFunnelData(); // opt-out deletes the pseudonymous ID + local event queue
+    for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
+
+    for (const name of remainingFunnelDataFiles()) {
+      addUnique(unfinished, `could not delete ${name}`);
+    }
+    if (unfinished.length > 0) {
+      printOptOutError(unfinished);
+      return { success: false, exitCode: 1, data: { partial: true, unfinished } };
+    }
     output.printSuccess('Funnel disabled. All promotional surfaces are off, no funnel.ruv.io requests are made, and local funnel data is deleted.');
     return { success: true };
   },
@@ -108,8 +140,26 @@ const telemetrySub: Command = {
       return { success: true, data: { telemetry: true, id } };
     }
     if (verb === 'off') {
-      recordConsent('telemetry', false, 'cli-funnel-telemetry');
-      deleteFunnelData();
+      const unfinished: string[] = [];
+      if (!recordConsentPersisted('telemetry', false, 'cli-funnel-telemetry').persisted) {
+        if (hasConsent('telemetry')) {
+          unfinished.push('could not record the telemetry decline; telemetry consent is still granted');
+        }
+      }
+      const failedDeletes = deleteFunnelData();
+      for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
+
+      for (const name of remainingFunnelDataFiles()) {
+        addUnique(unfinished, `could not delete ${name}`);
+      }
+      if (unfinished.length > 0) {
+        printOptOutError(unfinished);
+        return {
+          success: false,
+          exitCode: 1,
+          data: { telemetry: hasConsent('telemetry'), partial: true, unfinished },
+        };
+      }
       output.printSuccess('Telemetry off. The pseudonymous ID and the local event queue are deleted.');
       return { success: true, data: { telemetry: false } };
     }
