@@ -16,6 +16,8 @@
  *   P6. nothing else reached any backend
  *   P7. MCP_ENABLE_TERMINAL=true still lets an operator opt into shell tools,
  *       while unknown and unreviewed tools stay hidden
+ *   P8. a tools/list that arrives while backends are still starting waits for
+ *       them instead of returning only the built-in tools
  *
  *   node test-tool-policy.mjs
  */
@@ -177,6 +179,34 @@ async function terminalOptIn(entry, tag) {
   }
 }
 
+async function slowBackendStart(entry, tag) {
+  const port = 20000 + Math.floor(Math.random() * 10000);
+  const stubLog = path.join(work, `${tag}-backend.log`);
+  fs.writeFileSync(stubLog, "");
+  const child = spawn(process.execPath, [entry], {
+    env: {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      PORT: String(port), MCP_BIND_HOST: "127.0.0.1", MCP_AUTH_TOKEN: TOKEN,
+      STUB_LOG: stubLog, STUB_INIT_DELAY_MS: "3000",
+    },
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  try {
+    const deadline = Date.now() + 10000;
+    let up = false;
+    while (!up && Date.now() < deadline) {
+      try { up = (await fetch(`http://127.0.0.1:${port}/health`)).ok; } catch { await sleep(50); }
+    }
+    assert(up, "P8. bridge answers before its backends finish starting");
+    const [all, group] = await Promise.all([listNames(port, "/mcp"), listNames(port, "/mcp/agents")]);
+    assert(all.includes("ruflo__task_list") && all.includes("ruvector__hooks_stats"), "P8. early /mcp tools/list waits for backends");
+    assert(group.includes("ruflo__task_list"), "P8. early /mcp/agents tools/list waits for backends");
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
 console.log("\n# tool-policy.js copies");
 assert(fs.readFileSync(path.join(HERE, "tool-policy.js"), "utf8") === fs.readFileSync(path.join(RUVOCAL, "tool-policy.js"), "utf8"),
   "P1. both bridges ship the same tool-policy.js");
@@ -185,6 +215,7 @@ for (const [i, { label, entry }] of BRIDGES.entries()) {
   console.log(`\n# ${label}`);
   await defaultPolicy(entry, `b${i}-default`);
   await terminalOptIn(entry, `b${i}-terminal`);
+  await slowBackendStart(entry, `b${i}-slow`);
 }
 
 fs.rmSync(work, { recursive: true, force: true });
