@@ -1,6 +1,6 @@
 # ruflo-console
 
-ruflo's cockpit inside Claude Code: the `/ruflo` command, its pages, and a band above the prompt. It reads ruflo's own files; anything it cannot measure reads `n/a`. Design notes: ADR-407 (cockpit), ADR-448 (the Room), ADR-446 (plugin mods).
+ruflo's cockpit inside Claude Code: the `/ruflo` command, its pages, and a band above the prompt. Shared records come from the session's connected Ruflo MCP in shared mode. Terminals, transcripts, local Claude workflows and project files come from the host. See the [shared MCP specification and rollout SOP](docs/shared-mcp.md). Design notes: ADR-407 (cockpit), ADR-448 (the Room), ADR-446 (plugin mods).
 
 ## Drive the console from the command line
 

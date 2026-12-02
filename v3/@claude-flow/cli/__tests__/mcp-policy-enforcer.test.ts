@@ -301,6 +301,36 @@ describe('checkCapabilityAllowed — allowShell/allowNetwork/allowFileWrite (dre
   });
 });
 
+describe('checkCapabilityAllowed — github_* tools (dream-cycle 2026-12-01)', () => {
+  // github-tools.ts's 5 handlers all route through its own run()/runArgv()
+  // helpers (execSync/execFileSync on `gh`/`git`) — the same traced shell
+  // capability terminal_execute already covers, confirmed via file:line read.
+  const GITHUB_SHELL_TOOLS = [
+    'github_repo_analyze',
+    'github_pr_manage',
+    'github_issue_track',
+    'github_workflow',
+    'github_metrics',
+  ];
+
+  it.each(GITHUB_SHELL_TOOLS)('denies %s when allowShell is explicitly false', (toolName) => {
+    const result = checkCapabilityAllowed({ allowShell: false }, toolName);
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('allowShell');
+    expect(result.reason).toContain(toolName);
+  });
+
+  it.each(GITHUB_SHELL_TOOLS)('allows %s when allowShell is left undefined (no behavior change)', (toolName) => {
+    expect(checkCapabilityAllowed({}, toolName).allowed).toBe(true);
+  });
+
+  it('does not cross-wire: denying allowNetwork/allowFileWrite does not deny a github_* tool', () => {
+    for (const toolName of GITHUB_SHELL_TOOLS) {
+      expect(checkCapabilityAllowed({ allowNetwork: false, allowFileWrite: false }, toolName).allowed).toBe(true);
+    }
+  });
+});
+
 describe('evaluateToolCall — capability denial (dream-cycle 2026-11-26)', () => {
   let logFile: string;
   beforeEach(() => {

@@ -27,3 +27,29 @@ export function validateIdentifier(value: unknown, label: string): ValidationRes
   }
   return result;
 }
+
+// Temporary CLI-boundary path validation (#5218). cli-core's current
+// `/\.\.[/\\]/` accepts a bare or trailing `..` and false-rejects `.../x`;
+// cli-core is a non-bundled leaf, so its source change needs a version bump
+// and a publish first. This keeps the exact core checks (4096 chars, shell
+// metacharacters, backslash-to-slash sanitization) with the segment rule
+// already used by managed-agent-tools.ts and sona-optimizer.ts. Remove this
+// override when cli-core ships the same check.
+const PATH_TRAVERSAL_SEGMENT = /(?:^|[/\\])\.\.(?:$|[/\\])/;
+const PATH_SHELL_META = /[;&|`$(){}[\]<>!#]/;
+
+export function validatePath(value: unknown, label: string): ValidationResult {
+  if (typeof value !== 'string' || value.length === 0) {
+    return { valid: false, sanitized: '', error: `${label} must be a non-empty string` };
+  }
+  if (value.length > 4096) {
+    return { valid: false, sanitized: '', error: `${label} exceeds 4096 characters` };
+  }
+  if (PATH_TRAVERSAL_SEGMENT.test(value)) {
+    return { valid: false, sanitized: '', error: `${label} contains path traversal (..)` };
+  }
+  if (PATH_SHELL_META.test(value)) {
+    return { valid: false, sanitized: '', error: `${label} contains shell metacharacters` };
+  }
+  return { valid: true, sanitized: value.replace(/\\/g, '/') };
+}

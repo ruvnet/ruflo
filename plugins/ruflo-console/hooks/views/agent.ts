@@ -14,7 +14,7 @@ export function agentView(ctx: Ctx): RenderElement {
   const rows: RenderElement[] = [rule(ctx, 'Agent', id ?? '')]
 
   if (agent === null) {
-    rows.push(text(ctx, id === null ? 'No agent picked: choose one on Swarm (2) with j/k and press d.' : `Agent ${id} is no longer in .claude-flow/agents/store.json.`, { dimColor: true }))
+    rows.push(text(ctx, id === null ? 'No agent picked: choose one on Swarm (2) with j/k and press d.' : `Agent ${id} is unavailable in ${ctx.state.options.sharedMcp ? 'Ruflo MCP' : '.claude-flow/agents/store.json'}.`, { dimColor: true }))
     rows.push(row(ctx, [button(ctx, 'back', 'Back', ctx.act.back, { hotkey: 'b' })]))
 
     return col(ctx, rows, 'agent')
@@ -28,7 +28,7 @@ export function agentView(ctx: Ctx): RenderElement {
   rows.push(kv(ctx, 'role', `${agent.name ?? agent.type} · ${agent.type}`))
   rows.push(kv(ctx, 'status', `${agent.status} · health ${agent.health === undefined ? 'n/a' : `${Math.round(agent.health * 100)}%`} · tasks counted ${agent.taskCount ?? 'n/a'}`, /busy/i.test(agent.status) ? THEME.warn : THEME.info))
   rows.push(kv(ctx, 'created', agent.createdAtMs === undefined ? 'n/a' : ago(agent.createdAtMs, nowMs)))
-  rows.push(kv(ctx, 'current task', tasks.length === 0 ? 'none assigned in tasks/store.json' : tasks.map(task => `${task.id} (${task.status}) ${task.description}`).join(' · ')))
+  rows.push(kv(ctx, 'current task', tasks.length === 0 ? (ctx.state.options.sharedMcp ? 'none in the shared task list' : 'none assigned in tasks/store.json') : tasks.map(task => `${task.id} (${task.status}) ${task.description}`).join(' · ')))
   rows.push(kv(ctx, 'claims', claims.length === 0 ? 'none' : claims.map(claim => `${claim.issueId} ${claim.status}${claim.handoffTo === agent.id ? ' (handoff to it)' : ''}`).join(' · ')))
   rows.push(kv(ctx, 'tokens / cost', "n/a — ruflo records no per-agent usage; Claude Code's spend is on Cost (9)"))
 

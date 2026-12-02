@@ -1,3 +1,4 @@
+import { openSharedMission } from './shared-console'
 /**
  * Mission Control: a goal becomes a SPARC plan (goap.ts), the plan becomes a governed mission (`mission_create`,
  * `mission_plan`) and one ruflo task per plan node (`task_create`, tagged `mission:<id>` and `task:<tN>`), and the
@@ -9,6 +10,7 @@
  */
 import type { ActionSpec } from './actions'
 import { PHASE_NAME, plan as planOf, stageOf, type Plan, type Profile, profileOf, type Rigor, toMissionPlan } from './goap'
+import { remoteData } from './remote-text'
 import { capGate, capOf, refreshCost } from './mission-guard'
 import type { Host } from './host'
 import { plain, type TaskRecord } from './data/parse'
@@ -65,7 +67,12 @@ export function derive(mission: MissionRecord, tasks: readonly TaskRecord[]): Ma
 
   for (const task of mission.tasks) {
     // Read through taskStatusOf: a task stored as "complete" by an older CLI is done, never handed to Claude again.
-    const status = taskStatusOf(rufloTaskOf(tasks, task)?.status)
+    const row = rufloTaskOf(tasks, task)
+    if (mission.sharedState !== undefined && row === undefined && task.rufloTaskId === undefined) {
+      out.set(task.id, 'waiting')
+      continue
+    }
+    const status = taskStatusOf(row?.status)
     const done = (id: string) => out.get(id) === 'done'
 
     out.set(task.id, status === 'completed' ? 'done' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : status === 'in_progress' || status === 'running' ? 'running' : task.dependsOn.every(done) ? 'ready' : 'waiting')
@@ -76,7 +83,7 @@ export function derive(mission: MissionRecord, tasks: readonly TaskRecord[]): Ma
 
 /** The next task to hand to Claude: the first ready one in plan order, unless something is running, paused or cancelled. */
 export function nextTask(mission: MissionRecord, tasks: readonly TaskRecord[]): LedgerTask | null {
-  if (mission.paused || mission.cancelled) return null
+  if (mission.paused || mission.cancelled || mission.sharedState !== undefined && /^(pauseRequested|paused|blocked|verifying|completed|failed)$/.test(mission.sharedState)) return null
 
   const status = derive(mission, tasks)
 
@@ -141,12 +148,11 @@ export function instructionOf(mission: MissionRecord, task: LedgerTask, adrBlock
   const criteria = mission.acceptance.slice(0, 8).map(criterion => `- ${criterion.check}`).join('\n')
   const deps = task.dependsOn.length === 0 ? 'none' : task.dependsOn.map(id => `${id} (${mission.tasks.find(candidate => candidate.id === id)?.title ?? ''})`).join(', ')
 
+  const described = [`Mission ${mission.id}: ${mission.objective}`, `Task ${task.id} (${PHASE_NAME[task.phase as keyof typeof PHASE_NAME] ?? task.phase}): ${task.title}`,
+    `Act as: ${task.agent}. It is done when: ${task.requirement}`, `Already done: ${deps}.`, `The mission's acceptance criteria, for context:\n${criteria}`]
+
   return [
-    `Mission ${mission.id}: ${mission.objective}`,
-    `Task ${task.id} (${PHASE_NAME[task.phase as keyof typeof PHASE_NAME] ?? task.phase}): ${task.title}`,
-    `Act as: ${task.agent}. It is done when: ${task.requirement}`,
-    `Already done: ${deps}.`,
-    `The mission's acceptance criteria, for context:\n${criteria}`,
+    ...(mission.remote === true ? remoteData(described.join('\n')) : described),
     ...(adrBlock === '' ? [] : [adrBlock]),
     `When this task is finished, record it: call the ruflo MCP tool task_complete with taskId "${task.rufloTaskId ?? ''}" and a result object {summary, evidence} (evidence = files changed, commands run, test output). If you cannot finish it, call task_update with the same taskId, status "failed" and a result {reason}. Do not complete it unless "it is done when" is true. Keep this transcript to decisions and verified results.`,
   ].join('\n')
@@ -211,12 +217,12 @@ const ADOPT_SAYS: Record<AdoptResult, [string, boolean, string]> = {
   failed: ['not adopted', false, 'the store refused the write; the mission is still in the old shared ledger'],
 }
 
-const wired = new WeakMap<State, { host: Host; actions: MissionActions; research: () => void | Promise<void> }>()
+const wired = new WeakMap<State, { host: Host; actions: Omit<MissionActions, 'verify' | 'loop' | 'advisor'>; research: () => void | Promise<void> }>()
 
 /** The host, actions and research start Mission Control was wired with, for the palette and the headless commands. */
 export const missionWired = (state: State) => wired.get(state)
 
-export function missionActions(state: State, host: Host, runner: Runner): MissionActions {
+export function missionActions(state: State, host: Host, runner: Runner, refresh?: () => Promise<void>): Omit<MissionActions, 'verify' | 'loop' | 'advisor'> {
   const mc = mcOf(state)
   const say = (label: string, ok: boolean, detail: string) => {
     mc.last = { label, ok, detail }
@@ -291,7 +297,7 @@ export function missionActions(state: State, host: Host, runner: Runner): Missio
     })
   }
 
-  const actions: MissionActions = {
+  const actions: Omit<MissionActions, 'verify' | 'loop' | 'advisor'> = {
     goal: text => {
       if (refusedLong(state, say, 'goal not planned', 'the goal', text)) return
 
@@ -335,8 +341,17 @@ export function missionActions(state: State, host: Host, runner: Runner): Missio
       mc.tab = tab
       host.invalidate()
     },
-    create: () => runner.ask(blocksCreate(mc.screen) ? null : createSpec(state, host, () => { const made = activeMission(state); if (made !== null) checkpointPlan(state, host, made) }), blocksCreate(mc.screen) ? 'AIDefence flagged the goal: change it first' : (createWhy(state) ?? 'type a goal first: the plan is made from it')),
+    create: () => runner.ask(blocksCreate(mc.screen) ? null : createSpec(state, host, () => { const made = activeMission(state); if (made !== null) checkpointPlan(state, host, made); if (state.options.sharedMcp) void refresh?.().catch(() => undefined) }), blocksCreate(mc.screen) ? 'AIDefence flagged the goal: change it first' : (createWhy(state) ?? 'type a goal first: the plan is made from it')),
     select: id => {
+      if (state.options.sharedMcp && !mc.missions.has(id)) {
+        void openSharedMission(state, host, id).then(mission => {
+          mc.missions.set(id, mission)
+          mc.active = id
+          mc.tab = 'tasks'
+          say('shared mission opened', true, id)
+        }, error => say('shared mission unavailable', false, plain(error instanceof Error ? error.message : String(error), 200)))
+        return
+      }
       if (mc.missions.has(id)) mc.active = id
       saveLedger(state, host)
       host.invalidate()
