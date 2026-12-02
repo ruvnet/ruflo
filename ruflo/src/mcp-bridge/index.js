@@ -298,6 +298,18 @@ const BACKEND_DEFS = [
 const mcpBackends = new Map();
 let allBackendTools = []; // all tools from all backends (pre-filter)
 
+// Backends start after the port opens, so a request that arrives first would
+// see only the built-in tools, and MCP clients cache that short list. Tool
+// listing and execution wait for start-up, capped so one hung backend cannot
+// hold requests forever.
+let backendsReady = Promise.resolve();
+const BACKEND_READY_WAIT_MS = Number(process.env.MCP_BACKEND_READY_WAIT_MS) || 120000;
+function waitForBackends() {
+  let timer;
+  const cap = new Promise((resolve) => { timer = setTimeout(resolve, BACKEND_READY_WAIT_MS); });
+  return Promise.race([backendsReady, cap]).finally(() => clearTimeout(timer));
+}
+
 function isBackendNeeded(backendDef) {
   return backendDef.groups.some(g => TOOL_GROUPS[g]?.enabled);
 }
@@ -812,6 +824,7 @@ function isToolPermitted(name) {
 }
 
 async function executeTool(name, args) {
+  await waitForBackends();
   // Deny every tool the capability policy does not allow, on every path.
   // Root cause of ADR-166 V2/V3; the policy replaced a name-pattern check.
   if (!isToolPermitted(name)) {
@@ -1011,6 +1024,7 @@ function createMcpHandler(groupName) {
             },
           });
         case "tools/list": {
+          await waitForBackends();
           const tools = getToolsForGroup(groupName);
           return res.json({ jsonrpc: "2.0", id, result: { tools } });
         }
@@ -1069,6 +1083,7 @@ app.post("/mcp", asyncRoute(async (req, res) => {
           },
         });
       case "tools/list": {
+        await waitForBackends();
         const activeTools = getActiveTools();
         return res.json({ jsonrpc: "2.0", id, result: { tools: [...BUILTIN_TOOLS, ...activeTools] } });
       }
@@ -1852,7 +1867,8 @@ async function main() {
   const anyBackendNeeded = BACKEND_DEFS.some(isBackendNeeded);
   if (anyBackendNeeded) {
     console.log("Initializing MCP backends...");
-    await initBackends();
+    backendsReady = initBackends();
+    await backendsReady;
   }
 }
 

@@ -27,6 +27,9 @@ createInterface({ input: process.stdin, terminal: false }).on("line", (line) => 
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   if (msg.method === "initialize") {
+    // STUB_INIT_DELAY_MS simulates a backend that is slow to start.
+    const delay = Number(process.env.STUB_INIT_DELAY_MS) || 0;
+    if (delay) return void setTimeout(() => reply(msg.id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: `stub-${backend}`, version: "0" } }), delay);
     reply(msg.id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: `stub-${backend}`, version: "0" } });
   } else if (msg.method === "tools/list") {
     reply(msg.id, { tools: TOOLS[backend].map((name) => ({ name, description: `stub ${name}`, inputSchema: { type: "object", properties: {} } })) });
