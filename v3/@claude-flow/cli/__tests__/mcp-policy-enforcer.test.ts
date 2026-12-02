@@ -331,6 +331,66 @@ describe('checkCapabilityAllowed — github_* tools (dream-cycle 2026-12-01)', (
   });
 });
 
+describe('checkCapabilityAllowed — browser_* tools (dream-cycle 2026-12-02)', () => {
+  // 22 of the 23 browser-tools.ts handlers + browser_act in
+  // browser-intent-tools.ts (23 tools total) route through browser-tools.ts's
+  // own execBrowserCommand() (execFileSync against the agent-browser CLI) —
+  // the same traced shell capability terminal_execute/github_* already
+  // cover, confirmed via file:line read. browser_session-list is
+  // DELIBERATELY excluded below — an independent adversarial critique caught
+  // that its handler only reads an in-memory Map and never shells out.
+  const BROWSER_SHELL_TOOLS = [
+    'browser_open',
+    'browser_close',
+    'browser_click',
+    'browser_type',
+    'browser_fill',
+    'browser_select',
+    'browser_check',
+    'browser_uncheck',
+    'browser_hover',
+    'browser_press',
+    'browser_scroll',
+    'browser_eval',
+    'browser_get-text',
+    'browser_get-value',
+    'browser_get-url',
+    'browser_get-title',
+    'browser_screenshot',
+    'browser_snapshot',
+    'browser_wait',
+    'browser_back',
+    'browser_forward',
+    'browser_reload',
+    'browser_act',
+  ];
+
+  it('covers all 23 traced browser_* shell tool names (regression guard against an incomplete list)', () => {
+    expect(BROWSER_SHELL_TOOLS).toHaveLength(23);
+  });
+
+  it.each(BROWSER_SHELL_TOOLS)('denies %s when allowShell is explicitly false', (toolName) => {
+    const result = checkCapabilityAllowed({ allowShell: false }, toolName);
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('allowShell');
+    expect(result.reason).toContain(toolName);
+  });
+
+  it.each(BROWSER_SHELL_TOOLS)('allows %s when allowShell is left undefined (no behavior change)', (toolName) => {
+    expect(checkCapabilityAllowed({}, toolName).allowed).toBe(true);
+  });
+
+  it('does not cross-wire: denying allowNetwork/allowFileWrite does not deny a browser_* tool', () => {
+    for (const toolName of BROWSER_SHELL_TOOLS) {
+      expect(checkCapabilityAllowed({ allowNetwork: false, allowFileWrite: false }, toolName).allowed).toBe(true);
+    }
+  });
+
+  it('does NOT classify browser_session-list as shell (its handler only reads an in-memory Map, no execFileSync)', () => {
+    expect(checkCapabilityAllowed({ allowShell: false }, 'browser_session-list').allowed).toBe(true);
+  });
+});
+
 describe('evaluateToolCall — capability denial (dream-cycle 2026-11-26)', () => {
   let logFile: string;
   beforeEach(() => {
