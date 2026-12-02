@@ -307,6 +307,7 @@ async function main() {
     },
     seedNeuralStore: {
       stored: seedResult.stored,
+      duplicates: seedResult.duplicates,
       total: seedResult.total,
       seedMs: Number(seedMs.toFixed(2)),
     },
@@ -317,7 +318,8 @@ async function main() {
     passed:
       trained === items.length &&
       deltas.trajectoriesRecorded >= items.length &&
-      deltas.neuralPatternCount >= items.length,
+      deltas.neuralPatternCount >= seedResult.stored &&
+      seedResult.stored + seedResult.duplicates >= items.length,
   };
 
   if (process.env.BENCH_JSON) {

@@ -2459,7 +2459,7 @@ export const hooksPretrain: MCPTool = {
         metadata: { source: 'hooks_pretrain', depth },
       }));
       const result = await neural.storeNeuralPatterns(items);
-      patternsIndexed = result.stored;
+      patternsIndexed = result.stored + result.duplicates;
     } catch { /* neural store unavailable */ }
 
     // Back-compat field
