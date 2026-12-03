@@ -62,3 +62,7 @@ Verifier procedure: (1) fetch this file as committed before this witness block e
 4. Consider budgeting an EWC++/SONA benchmark against LoCoMo or LongMemEval — every competitor comparison above is confidence-limited by the same gap: no independent third-party evaluation exists for Ruflo's own memory-quality claims either.
 
 **Human review requested. Not merged. Not self-promoted.**
+
+## Addendum (2026-12-03)
+
+A follow-up commit (72669a3) pushed directly to this PR's branch found a 3rd `browser_*` source file — `browser-session-tools.ts` (pre-existing, 424 lines, not introduced by either commit) — with 5 more handlers (`browser_session_record`/`browser_session_end`/`browser_session_replay`/`browser_template_apply`/`browser_cookie_use`) that genuinely shell out via that file's own `shell()`/`ruvector()` helpers. Independently re-verified by reading all 5 handler bodies directly before accepting. **Total classified is 28 `browser_*` tools, not 23** — this gist's body above, written before that commit, undercounts and is left as the original record; this addendum is the correction. Full test suite: 144/147 pass (same 3 pre-existing env failures) once `@claude-flow/cli-core` is built locally — its missing `dist/` (gitignored, a local partial-install artifact) had caused the new regression-guard test to fail with a module-resolution error, not a logic issue in the commit.
