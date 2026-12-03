@@ -310,8 +310,11 @@ describe('TokenGenerator', () => {
       // This test verifies the comparison takes consistent time
       // regardless of where the mismatch occurs
       const token = generator.generate();
-      const mismatchEarly = 'X' + token.slice(1);
-      const mismatchLate = token.slice(0, -1) + 'X';
+      // Pick a replacement character that is guaranteed to differ from the
+      // original; a fixed 'X' collides with base64url output ~1 time in 64.
+      const flip = (c: string) => (c === 'X' ? 'Y' : 'X');
+      const mismatchEarly = flip(token[0]) + token.slice(1);
+      const mismatchLate = token.slice(0, -1) + flip(token[token.length - 1]);
 
       // Both comparisons should work (timing consistency is internal)
       expect(generator.compare(token, mismatchEarly)).toBe(false);
