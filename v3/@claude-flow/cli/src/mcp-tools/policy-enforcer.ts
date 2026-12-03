@@ -185,8 +185,8 @@ export type McpToolCapability = 'shell' | 'network' | 'fileWrite';
  * `browser_session_record` (`agent-browser open <url>` plus the `ruvector`
  * CLI), `browser_session_end` and `browser_session_replay` (the `ruvector`
  * CLI), and `browser_template_apply`/`browser_cookie_use`
- * (`npx @claude-flow/cli memory retrieve`). For the first 23:
- * (`execFileSync` against the `agent-browser` CLI, global path or npx
+ * (`npx @claude-flow/cli memory retrieve`). `execBrowserCommand()` runs
+ * `execFileSync` against the `agent-browser` CLI (global path or npx
  * fallback) — the same directly-inside-the-handler shell capability
  * `terminal_execute` and the `github_*` tools already cover, not a different
  * kind of risk (confirmed: the argv is never built with `shell:true` and
