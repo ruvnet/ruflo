@@ -175,11 +175,17 @@ export type McpToolCapability = 'shell' | 'network' | 'fileWrite';
  * (`github_repo_analyze`/`github_pr_manage`/`github_issue_track`/
  * `github_workflow`/`github_metrics`, 2026-12-01) — every one of them calls
  * `github-tools.ts`'s own `run()` (`execSync`) or `runArgv()`/`runArgvResult()`
- * (`execFileSync`) to shell out to `gh`/`git` — and, since 2026-12-02, 23 of
- * 23 `browser_*` tools (22 of the 23 handlers in `browser-tools.ts` — all but
- * `browser_session-list`, which has zero shell capability — plus
- * `browser_act` in `browser-intent-tools.ts`), all of which route through
- * `browser-tools.ts`'s own `execBrowserCommand()`
+ * (`execFileSync`) to shell out to `gh`/`git` — and, since 2026-12-02, 28
+ * `browser_*` tools. 23 of them (22 of the 23 handlers in `browser-tools.ts` —
+ * all but `browser_session-list`, which has zero shell capability — plus
+ * `browser_act` in `browser-intent-tools.ts`) route through
+ * `browser-tools.ts`'s own `execBrowserCommand()`. The other 5 are the
+ * handlers in `browser-session-tools.ts`, which run commands through that
+ * file's own `shell()`/`ruvector()` helpers (`execFile`):
+ * `browser_session_record` (`agent-browser open <url>` plus the `ruvector`
+ * CLI), `browser_session_end` and `browser_session_replay` (the `ruvector`
+ * CLI), and `browser_template_apply`/`browser_cookie_use`
+ * (`npx @claude-flow/cli memory retrieve`). For the first 23:
  * (`execFileSync` against the `agent-browser` CLI, global path or npx
  * fallback) — the same directly-inside-the-handler shell capability
  * `terminal_execute` and the `github_*` tools already cover, not a different
@@ -235,6 +241,11 @@ export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = 
   browser_forward: 'shell',
   browser_reload: 'shell',
   browser_act: 'shell',
+  browser_session_record: 'shell',
+  browser_session_end: 'shell',
+  browser_session_replay: 'shell',
+  browser_template_apply: 'shell',
+  browser_cookie_use: 'shell',
 });
 
 const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' | 'allowNetwork' | 'allowFileWrite'>> =

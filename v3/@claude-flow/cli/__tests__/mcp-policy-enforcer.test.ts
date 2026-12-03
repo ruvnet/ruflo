@@ -339,6 +339,9 @@ describe('checkCapabilityAllowed — browser_* tools (dream-cycle 2026-12-02)', 
   // cover, confirmed via file:line read. browser_session-list is
   // DELIBERATELY excluded below — an independent adversarial critique caught
   // that its handler only reads an in-memory Map and never shells out.
+  // The last 5 are browser-session-tools.ts handlers, which shell out through
+  // that file's own shell()/ruvector() helpers (agent-browser, the ruvector
+  // CLI, npx @claude-flow/cli).
   const BROWSER_SHELL_TOOLS = [
     'browser_open',
     'browser_close',
@@ -363,10 +366,24 @@ describe('checkCapabilityAllowed — browser_* tools (dream-cycle 2026-12-02)', 
     'browser_forward',
     'browser_reload',
     'browser_act',
+    'browser_session_record',
+    'browser_session_end',
+    'browser_session_replay',
+    'browser_template_apply',
+    'browser_cookie_use',
   ];
 
-  it('covers all 23 traced browser_* shell tool names (regression guard against an incomplete list)', () => {
-    expect(BROWSER_SHELL_TOOLS).toHaveLength(23);
+  it('covers all 28 traced browser_* shell tool names (regression guard against an incomplete list)', () => {
+    expect(BROWSER_SHELL_TOOLS).toHaveLength(28);
+  });
+
+  it('classifies every tool browser-session-tools.ts registers (none can slip past allowShell:false)', async () => {
+    const { browserSessionTools } = await import('../src/mcp-tools/browser-session-tools.js');
+    const names = browserSessionTools.map((t: { name: string }) => t.name);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      expect(checkCapabilityAllowed({ allowShell: false }, name).allowed, name).toBe(false);
+    }
   });
 
   it.each(BROWSER_SHELL_TOOLS)('denies %s when allowShell is explicitly false', (toolName) => {

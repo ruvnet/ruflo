@@ -12,7 +12,7 @@
     "claude-code"
   ],
   "files": {
-    ".harness/mcp-policy.json": "aad78c28c05d34f4be7e96b1a601872ba21927890c6608e704d75946ca4c26f9",
+    ".harness/mcp-policy.json": "c67ec5089cade164ef2365a1186544c08c9892f4b07705273f3ab2a3cb9a3a8c",
     ".claude/settings.json": "ba278b1f9ccf8e170e4cef3748a6bcb4efc0850b7ec66d34690fec328fdabeb1"
   },
   "generated_at": "2026-11-26T07:19:52.780Z",
