@@ -34,8 +34,18 @@
  *     helpers, which call `execSync`/`execFileSync` on `gh`/`git` — the
  *     same directly-inside-the-handler shell capability `terminal_execute`
  *     already covers, not a different kind of risk. Added as `'shell'`.
- *     `browser_*` and the remaining `fetch(`/`writeFileSync` sites are
- *     still untraced and not implied safe by omission. A tool not in
+ *     2026-12-02 traced the next disclosed item: 22 of the 23 `browser_*`
+ *     handlers in `browser-tools.ts`, plus `browser_act` in
+ *     `browser-intent-tools.ts` (23 tools total), call `execBrowserCommand()`,
+ *     which runs `execFileSync` against the `agent-browser` CLI directly
+ *     inside its own MCP handler — same shape, added as `'shell'`.
+ *     `browser_session-list` was independently caught (adversarial critique)
+ *     as the one `browser-tools.ts` handler that does NOT shell out (it only
+ *     reads an in-memory Map) and was deliberately excluded. The remaining
+ *     `fetch(`/`writeFileSync` sites, `runArgv()`'s callers for
+ *     argv-injection, and `browser_act`'s own separate LLM-provider network
+ *     egress (not gated by this `'shell'`-only classification) are still
+ *     untraced/unaddressed and not implied safe by omission. A tool not in
  *     `MCP_TOOL_CAPABILITY` is unaffected by these three flags, same as
  *     before.
  *
@@ -161,15 +171,42 @@ export type McpToolCapability = 'shell' | 'network' | 'fileWrite';
  * exercise directly inside its own MCP handler: `terminal_execute`
  * (`execSync` on caller-supplied input, dream-cycle 2026-11-26), `http_fetch`
  * (raw outbound HTTP/S, 2026-11-26), `hooks_fast-apply`/`hooks_codemod`
- * (direct `writeFileSync`, 2026-11-26), and the five `github_*` tools
+ * (direct `writeFileSync`, 2026-11-26), the five `github_*` tools
  * (`github_repo_analyze`/`github_pr_manage`/`github_issue_track`/
  * `github_workflow`/`github_metrics`, 2026-12-01) — every one of them calls
  * `github-tools.ts`'s own `run()` (`execSync`) or `runArgv()`/`runArgvResult()`
- * (`execFileSync`) to shell out to `gh`/`git`, the same shell capability
- * `terminal_execute` already covers. This is deliberately the narrow, traced
- * subset, not every tool the broader scan also turned up (browser_*, several
- * more exec/fetch/writeFileSync call sites) — those remain a disclosed,
- * not-yet-audited follow-up, not implied safe by omission from this table.
+ * (`execFileSync`) to shell out to `gh`/`git` — and, since 2026-12-02, 28
+ * `browser_*` tools. 23 of them (22 of the 23 handlers in `browser-tools.ts` —
+ * all but `browser_session-list`, which has zero shell capability — plus
+ * `browser_act` in `browser-intent-tools.ts`) route through
+ * `browser-tools.ts`'s own `execBrowserCommand()`. The other 5 are the
+ * handlers in `browser-session-tools.ts`, which run commands through that
+ * file's own `shell()`/`ruvector()` helpers (`execFile`):
+ * `browser_session_record` (`agent-browser open <url>` plus the `ruvector`
+ * CLI), `browser_session_end` and `browser_session_replay` (the `ruvector`
+ * CLI), and `browser_template_apply`/`browser_cookie_use`
+ * (`npx @claude-flow/cli memory retrieve`). `execBrowserCommand()` runs
+ * `execFileSync` against the `agent-browser` CLI (global path or npx
+ * fallback) — the same directly-inside-the-handler shell capability
+ * `terminal_execute` and the `github_*` tools already cover, not a different
+ * kind of risk (confirmed: the argv is never built with `shell:true` and
+ * goes through `execBrowserCommand`'s own argv-validation, so this is a
+ * missing-classification/policy-bypass finding, not a separate argv-
+ * injection vulnerability). `browser_session-list` is deliberately NOT in
+ * this table — its handler only reads an in-memory `browserSessions` Map
+ * (`browser-tools.ts`, "Session Management" section), zero shell capability,
+ * confirmed by an independent adversarial critique that caught an
+ * over-classification in this same candidate before it was committed.
+ * `browser_act` is classified `'shell'` for its traced `execBrowserCommand`
+ * path, but ALSO drives real outbound network egress to an LLM provider via
+ * its own loopback proxy (`startLocalLLMProxy` in `browser-intent-tools.ts`)
+ * that `allowNetwork: false` does not gate — disclosed, not fixed here, to
+ * avoid scope creep on a single-conceptual-change patch. This is
+ * deliberately the narrow, traced subset, not every tool the broader
+ * 2026-11-26 scan also turned up (several more `fetch(`/`writeFileSync` call
+ * sites, and `runArgv()`'s callers for argv-injection) — those remain a
+ * disclosed, not-yet-audited follow-up, not implied safe by omission from
+ * this table.
  */
 export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = Object.freeze({
   terminal_execute: 'shell',
@@ -181,6 +218,34 @@ export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = 
   github_issue_track: 'shell',
   github_workflow: 'shell',
   github_metrics: 'shell',
+  browser_open: 'shell',
+  browser_close: 'shell',
+  browser_click: 'shell',
+  browser_type: 'shell',
+  browser_fill: 'shell',
+  browser_select: 'shell',
+  browser_check: 'shell',
+  browser_uncheck: 'shell',
+  browser_hover: 'shell',
+  browser_press: 'shell',
+  browser_scroll: 'shell',
+  browser_eval: 'shell',
+  'browser_get-text': 'shell',
+  'browser_get-value': 'shell',
+  'browser_get-url': 'shell',
+  'browser_get-title': 'shell',
+  browser_screenshot: 'shell',
+  browser_snapshot: 'shell',
+  browser_wait: 'shell',
+  browser_back: 'shell',
+  browser_forward: 'shell',
+  browser_reload: 'shell',
+  browser_act: 'shell',
+  browser_session_record: 'shell',
+  browser_session_end: 'shell',
+  browser_session_replay: 'shell',
+  browser_template_apply: 'shell',
+  browser_cookie_use: 'shell',
 });
 
 const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' | 'allowNetwork' | 'allowFileWrite'>> =
