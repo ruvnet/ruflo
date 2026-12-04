@@ -446,21 +446,68 @@ export class RaftConsensus extends EventEmitter {
       }
     }
 
-    // Legacy in-process path.
+    // Legacy in-process path — the only path real swarms exercise (no
+    // production call site ever wires a ConsensusTransport; see the
+    // requestVote() comment above). Previously did a bare `peer.log.push(
+    // ...entries)` with no Raft §5.3 Log Matching Property check at all:
+    // no prevLogIndex/prevLogTerm consistency check, no conflict detection,
+    // no idempotency guard. A peer whose log had diverged (e.g. a stale
+    // entry left over from a different term) would get new entries pushed
+    // on top of it, producing a corrupted log with duplicate/conflicting
+    // indices, rather than the Figure 2 AppendEntries receiver rule
+    // (reject until the logs match at prevLogIndex, then delete the
+    // conflicting suffix before appending) — a real Leader Completeness/
+    // Log Matching violation, not just a test-mode shortcut. Disclosed
+    // 2026-11-10, confirmed unchanged 2026-11-25.
     const peer = this.peers.get(peerId);
     if (!peer) return false;
-    if (this.node.currentTerm >= peer.currentTerm) {
-      peer.currentTerm = this.node.currentTerm;
-      peer.state = 'follower';
-      peer.log.push(...entries);
+    if (this.node.currentTerm < peer.currentTerm) return false;
+    peer.currentTerm = this.node.currentTerm;
+    peer.state = 'follower';
+
+    if (entries.length === 0) {
+      // Heartbeat: nothing to append, nothing that can conflict, so this
+      // intentionally skips the log-matching check below. Safe today only
+      // because sendHeartbeats() discards this return value — it is never
+      // used to infer peer health or count toward majority. If a future
+      // caller ever consumes it for that, a diverged peer's heartbeat would
+      // report "success" without that caller detecting the divergence.
       return true;
     }
-    return false;
+
+    // prevLogIndex is the entry immediately preceding the first new one.
+    // The peer's log must already agree with the leader's at that index
+    // (same term) before we touch it — otherwise the peer has diverged and
+    // must be rejected rather than corrupted.
+    const prevIndex = entries[0].index - 1;
+    if (prevIndex > 0) {
+      const leaderPrev = this.node.log.find(e => e.index === prevIndex);
+      const peerPrev = peer.log.find(e => e.index === prevIndex);
+      if (!leaderPrev || !peerPrev || peerPrev.term !== leaderPrev.term) {
+        return false;
+      }
+    }
+
+    for (const e of entries) {
+      const existingIdx = peer.log.findIndex(x => x.index === e.index);
+      if (existingIdx === -1) {
+        peer.log.push(e);
+      } else if (peer.log[existingIdx].term !== e.term) {
+        // Conflicting entry at this index (a stale leftover from a
+        // different term): delete it and everything after, then append
+        // the leader's entry — Figure 2's delete-conflicting-suffix rule.
+        peer.log.splice(existingIdx);
+        peer.log.push(e);
+      }
+      // else: identical entry already present at this index — idempotent
+      // no-op, guards against duplication if appendEntries is ever retried.
+    }
+    return true;
   }
 
   private async replicateToFollowers(entry: RaftLogEntry): Promise<void> {
     const replicationPromises = Array.from(this.peers.keys()).map(
-      peerId => this.appendEntries(peerId, [entry])
+      peerId => this.replicateToPeer(peerId, entry)
     );
 
     const results = await Promise.allSettled(replicationPromises);
@@ -474,6 +521,35 @@ export class RaftConsensus extends EventEmitter {
       this.node.commitIndex = entry.index;
       this.emit('log.committed', { index: entry.index });
     }
+  }
+
+  /**
+   * Send one new entry to a peer. On the legacy in-process path, a refusal
+   * because the peer's log does not match at prevLogIndex is followed by one
+   * resend of every entry after the last index both logs agree on (Raft's
+   * nextIndex back-off, done in one step because the leader can read the
+   * peer's log directly). Without it, a peer added after the first proposal
+   * — UnifiedSwarmCoordinator adds every agent it registers — starts with an
+   * empty log, refuses every later entry and never catches up, and enough
+   * such peers stop the cluster from committing.
+   */
+  private async replicateToPeer(peerId: string, entry: RaftLogEntry): Promise<boolean> {
+    if (await this.appendEntries(peerId, [entry])) return true;
+    if (this.transport) return false;
+
+    const peer = this.peers.get(peerId);
+    if (!peer || this.node.currentTerm < peer.currentTerm) return false;
+
+    let matchIndex = 0;
+    for (const e of this.node.log) {
+      if (e.index >= entry.index) break;
+      const theirs = peer.log.find(x => x.index === e.index);
+      if (!theirs || theirs.term !== e.term) break;
+      matchIndex = e.index;
+    }
+    const missing = this.node.log.filter(e => e.index > matchIndex && e.index <= entry.index);
+    if (missing.length === 0) return false;
+    return this.appendEntries(peerId, missing);
   }
 
   // Dream Cycle 2026-08-24 (swarm): per-voter weight for weighted consensus.
