@@ -904,7 +904,7 @@ const listCommand: Command = {
     },
     {
       name: 'embeddings',
-      description: `ADR-472: with --format json, add each entry's stored embedding as int8+scale (embeddingQ8: {dims, scale, b64}); read-only, at most ${MAX_LIST_EMBEDDINGS} entries per call`,
+      description: `ADR-472: with --format json, add each entry's stored embedding as int8+scale (embeddingQ8: {dims, scale, b64}) and its content; read-only, at most ${MAX_LIST_EMBEDDINGS} entries per call`,
       type: 'boolean',
       default: false
     },
@@ -924,7 +924,7 @@ const listCommand: Command = {
     try {
       const { listEntries, resolveDbPath: _rdbList } = await import('../memory/memory-initializer.js');
       const dbPathList = _rdbList(ctx.flags.path as string | undefined);
-      const listResult = await listEntries({ namespace, limit, offset: 0, dbPath: dbPathList, tags, ...(includeEmbedding && { includeEmbedding: true }) });
+      const listResult = await listEntries({ namespace, limit, offset: 0, dbPath: dbPathList, tags, ...(includeEmbedding && { includeEmbedding: true, includeContent: true }) });
 
       if (!listResult.success) {
         output.printError(`Failed to list: ${listResult.error}`);
