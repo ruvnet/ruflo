@@ -507,7 +507,7 @@ export class RaftConsensus extends EventEmitter {
 
   private async replicateToFollowers(entry: RaftLogEntry): Promise<void> {
     const replicationPromises = Array.from(this.peers.keys()).map(
-      peerId => this.appendEntries(peerId, [entry])
+      peerId => this.replicateToPeer(peerId, entry)
     );
 
     const results = await Promise.allSettled(replicationPromises);
@@ -521,6 +521,35 @@ export class RaftConsensus extends EventEmitter {
       this.node.commitIndex = entry.index;
       this.emit('log.committed', { index: entry.index });
     }
+  }
+
+  /**
+   * Send one new entry to a peer. On the legacy in-process path, a refusal
+   * because the peer's log does not match at prevLogIndex is followed by one
+   * resend of every entry after the last index both logs agree on (Raft's
+   * nextIndex back-off, done in one step because the leader can read the
+   * peer's log directly). Without it, a peer added after the first proposal
+   * — UnifiedSwarmCoordinator adds every agent it registers — starts with an
+   * empty log, refuses every later entry and never catches up, and enough
+   * such peers stop the cluster from committing.
+   */
+  private async replicateToPeer(peerId: string, entry: RaftLogEntry): Promise<boolean> {
+    if (await this.appendEntries(peerId, [entry])) return true;
+    if (this.transport) return false;
+
+    const peer = this.peers.get(peerId);
+    if (!peer || this.node.currentTerm < peer.currentTerm) return false;
+
+    let matchIndex = 0;
+    for (const e of this.node.log) {
+      if (e.index >= entry.index) break;
+      const theirs = peer.log.find(x => x.index === e.index);
+      if (!theirs || theirs.term !== e.term) break;
+      matchIndex = e.index;
+    }
+    const missing = this.node.log.filter(e => e.index > matchIndex && e.index <= entry.index);
+    if (missing.length === 0) return false;
+    return this.appendEntries(peerId, missing);
   }
 
   // Dream Cycle 2026-08-24 (swarm): per-voter weight for weighted consensus.

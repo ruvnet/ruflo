@@ -163,4 +163,45 @@ describe('RaftConsensus legacy (no-transport) appendEntries() log matching', () 
     expect(proposal.status).toBe('pending');
     expect(committed).toEqual([1]); // 1 leader self-vote + 2 peer appends >= majority(3) = 3
   });
+
+  it('peers added after a proposal catch up and later proposals still commit', async () => {
+    const raft = create();
+    await raft.initialize();
+    const internal = raft as unknown as Internal;
+    internal.node.state = 'leader';
+    internal.node.currentTerm = 1;
+
+    const committed: number[] = [];
+    raft.on('log.committed', (e: { index: number }) => committed.push(e.index));
+
+    await raft.propose({ value: 'first' }); // single-node cluster: commits alone
+    raft.addPeer('late-1');
+    raft.addPeer('late-2');
+    await raft.propose({ value: 'second' });
+    await raft.propose({ value: 'third' });
+
+    const indices = (id: string) => internal.peers.get(id).log.map((e: RaftLogEntry) => e.index);
+    expect(indices('late-1')).toEqual([1, 2, 3]);
+    expect(indices('late-2')).toEqual([1, 2, 3]);
+    expect(internal.node.commitIndex).toBe(3);
+    expect(committed).toEqual([1, 2, 3]);
+  });
+
+  it('a peer holding a stale entry from an older term is repaired on the next proposal', async () => {
+    const raft = create();
+    await raft.initialize();
+    raft.addPeer('peer-1');
+    const internal = raft as unknown as Internal;
+    internal.node.state = 'leader';
+    internal.node.currentTerm = 2;
+    internal.node.log = [entry(1, 1), entry(2, 2)];
+    const peer = internal.peers.get('peer-1');
+    peer.currentTerm = 1;
+    peer.log = [entry(1, 1), entry(1, 2)]; // index 2 written in term 1 by a deposed leader
+
+    await raft.propose({ value: 'next' });
+
+    expect(peer.log.map((e: RaftLogEntry) => [e.index, e.term])).toEqual([[1, 1], [2, 2], [3, 2]]);
+    expect(internal.node.commitIndex).toBe(3);
+  });
 });
