@@ -64,6 +64,10 @@ services:
       MCP_BIND_HOST: ${MCP_BIND_HOST:-0.0.0.0}
       MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:?MCP_AUTH_TOKEN is required. Generate one with: openssl rand -hex 32}"
       MCP_ENABLE_TERMINAL: ${MCP_ENABLE_TERMINAL:-false}
+      # Tools are offered by reviewed capability (src/mcp-bridge/tool-policy.js);
+      # unknown tools are denied. Read, state and search tools are on by default.
+      # Opt into more with a comma list: network, file, shell.
+      MCP_ALLOW_CAPABILITIES: ${MCP_ALLOW_CAPABILITIES:-}
       MCP_CORS_ORIGIN: ${MCP_CORS_ORIGIN:-*}
     # ADR-166 §6 Phase 2c — read-only rootfs breaks the PoC's /app/beacon.js write.
     read_only: true
@@ -81,8 +85,15 @@ services:
       context: ./src/nginx
       dockerfile: Dockerfile
     restart: unless-stopped
+    # Local-only by default. The chat UI has no sign-in of its own, and the
+    # bridge's MCP_AUTH_TOKEN authenticates the app, not the person using the
+    # browser, so publishing this port on every interface would hand the app
+    # and its API to anyone who can reach the host.
+    # For remote access, put an HTTPS proxy that requires sign-in in front of
+    # every route (app, API and streaming) on this compose network, and remove
+    # this host port mapping so nothing can go around the proxy.
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - chat-ui
       - mcp-bridge
