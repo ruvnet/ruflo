@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.17.8 — 2026-12-01
+- fix: the learning-loop verifier accepts valueless `npx` launcher flags, equals-form pnpm filters and quoted environment values while still refusing quoted runner options and non-running commands, and handles Go's long-form run and list selectors (#5067).
+
 ## 0.17.7 — 2026-11-30
 - fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: the mod needs Claude Code's function hooks, so its routing and guard do not run on Codex, as before. Claude Code is unchanged.
 
