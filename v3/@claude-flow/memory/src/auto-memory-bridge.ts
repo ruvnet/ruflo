@@ -304,6 +304,13 @@ export class AutoMemoryBridge extends EventEmitter {
       // ADR-049: Consolidate learning trajectories before syncing
       if (this.learningBridge) {
         await this.learningBridge.consolidate();
+        // Age down confidence on insights nothing has touched in a while —
+        // decayConfidences() itself has existed since the bridge was added,
+        // but nothing called it, so the "-0.005/hour decay" this package's
+        // generated project docs promise never actually happened. 'learnings'
+        // matches the hardcoded namespace storeInsightInAgentDB() below writes
+        // every insight under.
+        await this.learningBridge.decayConfidences('learnings');
       }
 
       // Ensure directory exists
