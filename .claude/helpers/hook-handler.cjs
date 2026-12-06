@@ -16,6 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 
 const helpersDir = __dirname;
 // The helper's own install root: the project for a project-local helper,
@@ -822,6 +823,299 @@ function blockPreBash(reason) {
   process.exit(2);
 }
 
+const SUBAGENT_ID_MAX_LENGTH = 128;
+const SUBAGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const SWARM_LOCK_STALE_MS = 10_000;
+const STORE_LOCK_WAIT_MS = 2_000;
+const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000;
+const LOCK_MAX_BYTES = 1_024;
+const PID_NAMESPACE = (() => {
+  try { return fs.readlinkSync('/proc/self/ns/pid'); } catch (e) { return undefined; }
+})();
+const BOOT_ID = (() => {
+  try { return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch (e) { return undefined; }
+})();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function subagentProjectRoot(payload) {
+  return path.resolve(process.env.CLAUDE_FLOW_CWD || process.env.CLAUDE_PROJECT_DIR ||
+    (payload && payload.cwd) || process.cwd());
+}
+
+function subagentRegistryId(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > SUBAGENT_ID_MAX_LENGTH ||
+      !SUBAGENT_ID_RE.test(value) || FORBIDDEN_RECORD_KEYS.has(value)) {
+    throw new Error(`invalid Claude Code agent_id (expected 1-${SUBAGENT_ID_MAX_LENGTH} safe identifier characters)`);
+  }
+  return `claude-code-${value}`;
+}
+
+function readJsonStore(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) {
+    if (error && error.code === 'ENOENT') return fallback();
+    throw error;
+  }
+}
+
+function latestRunningSwarm(store) {
+  const swarms = store && store.swarms;
+  if (!swarms || typeof swarms !== 'object' || Array.isArray(swarms)) return undefined;
+  return Object.values(swarms)
+    .filter((swarm) => {
+      if (!swarm || swarm.status !== 'running') return false;
+      if (typeof swarm.pid === 'number') return processIsAlive(swarm.pid);
+      const updatedAt = Date.parse(swarm.updatedAt);
+      return Number.isFinite(updatedAt) && Date.now() - updatedAt <= ORPHAN_TTL_MS;
+    })
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))[0];
+}
+
+function withSwarmStoreLock(root, operation) {
+  const dir = path.join(root, '.claude-flow', 'swarm');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lockPath = path.join(dir, 'swarm-state.lock');
+  let descriptor;
+  const waiter = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      descriptor = fs.openSync(lockPath, 'wx', 0o600);
+      break;
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+      try {
+        if (Date.now() - fs.statSync(lockPath).mtimeMs > SWARM_LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch (e) { /* another writer released it */ }
+      Atomics.wait(waiter, 0, 0, 10);
+    }
+  }
+  if (descriptor === undefined) throw new Error('swarm state is busy; retry the subagent update');
+  try { return operation(); }
+  finally {
+    try { fs.closeSync(descriptor); } catch (e) { /* best effort */ }
+    try { fs.unlinkSync(lockPath); } catch (e) { /* best effort */ }
+  }
+}
+
+function saveSwarmStore(root, store) {
+  const target = path.join(root, '.claude-flow', 'swarm', 'swarm-state.json');
+  const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch (e) { /* already renamed or never created */ }
+    throw error;
+  }
+}
+
+function processIsAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return !!error && error.code === 'EPERM'; }
+}
+
+function readStoreLock(lockPath) {
+  if (!fs.lstatSync(lockPath).isFile()) return undefined;
+  const fd = fs.openSync(lockPath, fs.constants.O_RDONLY |
+    (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > LOCK_MAX_BYTES) return undefined;
+    const buffer = Buffer.alloc(LOCK_MAX_BYTES);
+    return buffer.toString('utf8', 0, fs.readSync(fd, buffer, 0, LOCK_MAX_BYTES, 0));
+  } finally { fs.closeSync(fd); }
+}
+
+function storeLockOwnerIsDead(lockPath) {
+  try {
+    const raw = readStoreLock(lockPath);
+    if (raw === undefined) return false;
+    const owner = JSON.parse(raw);
+    if (!owner || owner.host !== os.hostname() || owner.platform !== process.platform ||
+        owner.pidns !== PID_NAMESPACE || owner.boot !== BOOT_ID) return false;
+    if (process.platform === 'linux' && (PID_NAMESPACE === undefined || BOOT_ID === undefined)) return false;
+    const pid = owner.pid;
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff || processIsAlive(pid)) return false;
+    return readStoreLock(lockPath) === raw;
+  } catch (e) { return false; }
+}
+
+function createStoreLock(lockPath, ownership, flags) {
+  if (process.platform !== 'win32') {
+    const temporary = `${lockPath}.${process.pid}.${crypto.randomUUID()}.acquire`;
+    const fd = fs.openSync(temporary, flags, 0o600);
+    try { fs.writeFileSync(fd, ownership); } finally { fs.closeSync(fd); }
+    try {
+      fs.linkSync(temporary, lockPath);
+      return;
+    } catch (error) {
+      if (!error || !['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(error.code)) throw error;
+    } finally {
+      try { fs.unlinkSync(temporary); } catch (e) { /* already gone */ }
+    }
+  }
+  const fd = fs.openSync(lockPath, flags, 0o600);
+  try { fs.writeFileSync(fd, ownership); }
+  catch (error) {
+    try { fs.unlinkSync(lockPath); } catch (e) { /* already gone */ }
+    throw error;
+  } finally { fs.closeSync(fd); }
+}
+
+function reclaimDeadStoreLock(lockPath) {
+  const guard = `${lockPath}.reclaim`;
+  let fd;
+  try { fd = fs.openSync(guard, 'wx', 0o600); } catch (e) { return; }
+  const ownership = JSON.stringify({ pid: process.pid, nonce: crypto.randomUUID(), host: os.hostname(), platform: process.platform, pidns: PID_NAMESPACE, boot: BOOT_ID });
+  try {
+    fs.writeFileSync(fd, ownership);
+    if (storeLockOwnerIsDead(lockPath)) fs.unlinkSync(lockPath);
+  } catch (e) { /* lock changed or cannot be reclaimed safely */ }
+  finally {
+    fs.closeSync(fd);
+    try { if (readStoreLock(guard) === ownership) fs.unlinkSync(guard); } catch (e) { /* preserve unknown guard */ }
+  }
+}
+
+async function acquireAgentStoreLock(lockPath) {
+  const started = Date.now();
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL |
+    (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW || 0));
+  while (Date.now() - started < STORE_LOCK_WAIT_MS) {
+    const ownership = JSON.stringify({
+      pid: process.pid, acquiredAt: Date.now(), host: os.hostname(), platform: process.platform,
+      pidns: PID_NAMESPACE, boot: BOOT_ID, nonce: crypto.randomUUID(),
+    });
+    try {
+      createStoreLock(lockPath, ownership, flags);
+      return () => {
+        try { if (readStoreLock(lockPath) === ownership) fs.unlinkSync(lockPath); } catch (e) { /* released */ }
+      };
+    } catch (error) {
+      if (error && error.code === 'ELOOP') throw new Error('agents store lock path is not a regular file');
+      if (!error || error.code !== 'EEXIST') throw error;
+      try {
+        if (!fs.lstatSync(lockPath).isFile()) throw new Error('agents store lock path is not a regular file');
+      } catch (statError) {
+        if (statError && statError.message === 'agents store lock path is not a regular file') throw statError;
+      }
+      reclaimDeadStoreLock(lockPath);
+      await sleep(10);
+    }
+  }
+  throw new Error('agents store is busy; retry the subagent update');
+}
+
+function syncDirectory(dir) {
+  if (process.platform === 'win32') return;
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0));
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function writeAgentStoreAtomic(file, store) {
+  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try { fs.writeFileSync(fd, `${JSON.stringify(store, null, 2)}\n`); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    const delays = [25, 50, 100, 150, 250, 300, 400];
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(temporary, file); renamed = true; break; }
+      catch (error) {
+        if (!error || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= delays.length) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[attempt]);
+      }
+    }
+    syncDirectory(path.dirname(file));
+  } finally {
+    if (!renamed) try { fs.unlinkSync(temporary); } catch (e) { /* never created */ }
+  }
+}
+
+async function registerClaudeSubagent(payload) {
+  const root = subagentProjectRoot(payload);
+  const swarmPath = path.join(root, '.claude-flow', 'swarm', 'swarm-state.json');
+  if (!fs.existsSync(swarmPath)) return { registered: false, reason: 'no running swarm' };
+  const initial = withSwarmStoreLock(root, () => latestRunningSwarm(readJsonStore(swarmPath, () => ({ swarms: {} }))));
+  if (!initial) return { registered: false, reason: 'no running swarm' };
+
+  const agentId = subagentRegistryId(payload && payload.agent_id);
+  const agentType = typeof payload.agent_type === 'string' && payload.agent_type.length <= SUBAGENT_ID_MAX_LENGTH
+    ? payload.agent_type : 'subagent';
+  const agentDir = path.join(root, '.claude-flow', 'agents');
+  fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+  const agentPath = path.join(agentDir, 'store.json');
+  const releaseAgent = await acquireAgentStoreLock(`${agentPath}.lock`);
+  try {
+    return withSwarmStoreLock(root, () => {
+      const swarmStore = readJsonStore(swarmPath, () => ({ swarms: {}, version: '3.0.0' }));
+      const swarm = latestRunningSwarm(swarmStore);
+      if (!swarm) return { registered: false, reason: 'no running swarm' };
+      if (!Array.isArray(swarm.agents)) swarm.agents = [];
+      const agentStore = readJsonStore(agentPath, () => ({ agents: {}, version: '3.0.0' }));
+      if (!agentStore.agents || typeof agentStore.agents !== 'object' || Array.isArray(agentStore.agents)) {
+        throw new Error('agents store has invalid agents record');
+      }
+      if (swarm.agents.includes(agentId) && agentStore.agents[agentId]) {
+        const record = agentStore.agents[agentId];
+        if (record.status !== 'terminated') {
+          return { registered: true, agentId, swarmId: swarm.swarmId, idempotent: true };
+        }
+        const live = swarm.agents.filter((id) => id !== agentId && agentStore.agents[id] &&
+          agentStore.agents[id].status !== 'terminated').length;
+        if (live >= swarm.maxAgents) return { registered: false, full: true, swarmId: swarm.swarmId, live, maxAgents: swarm.maxAgents };
+        record.status = 'idle';
+        writeAgentStoreAtomic(agentPath, agentStore);
+        return { registered: true, agentId, swarmId: swarm.swarmId, restarted: true };
+      }
+      const live = swarm.agents.filter((id) => agentStore.agents[id] && agentStore.agents[id].status !== 'terminated').length;
+      if (live >= swarm.maxAgents) return { registered: false, full: true, swarmId: swarm.swarmId, live, maxAgents: swarm.maxAgents };
+      const createdAt = new Date().toISOString();
+      agentStore.agents[agentId] = {
+        agentId, agentType, status: 'idle', health: 1, taskCount: 0,
+        config: {
+          source: 'claude-code-subagent', claudeCodeAgentId: payload.agent_id,
+          ...(typeof payload.session_id === 'string' ? { sessionId: payload.session_id } : {}),
+        },
+        createdAt,
+      };
+      writeAgentStoreAtomic(agentPath, agentStore);
+      if (!swarm.agents.includes(agentId)) swarm.agents.push(agentId);
+      saveSwarmStore(root, swarmStore);
+      return { registered: true, agentId, swarmId: swarm.swarmId };
+    });
+  } finally { releaseAgent(); }
+}
+
+async function completeClaudeSubagent(payload) {
+  const agentId = subagentRegistryId(payload && payload.agent_id);
+  const root = subagentProjectRoot(payload);
+  const agentPath = path.join(root, '.claude-flow', 'agents', 'store.json');
+  if (!fs.existsSync(agentPath)) return { completed: false, reason: 'agent not registered' };
+  const release = await acquireAgentStoreLock(`${agentPath}.lock`);
+  try {
+    const store = readJsonStore(agentPath, () => ({ agents: {}, version: '3.0.0' }));
+    const record = store.agents && store.agents[agentId];
+    if (!record) return { completed: false, reason: 'agent not registered' };
+    record.status = 'terminated';
+    record.lastResult = {
+      source: 'claude-code-subagent', outcome: 'completed', completedAt: new Date().toISOString(),
+      ...(typeof payload.agent_transcript_path === 'string' ? { agentTranscriptPath: payload.agent_transcript_path } : {}),
+      ...(typeof payload.stop_hook_active === 'boolean' ? { stopHookActive: payload.stop_hook_active } : {}),
+    };
+    writeAgentStoreAtomic(agentPath, store);
+    return { completed: true, agentId };
+  } finally { release(); }
+}
+
 async function main() {
   if (ownedByMod(command)) return;
 
@@ -1443,6 +1737,31 @@ const handlers = {
     }
   },
 
+  'subagent-start': async () => {
+    const result = await registerClaudeSubagent(hookInput);
+    if (result.full) {
+      console.log(`[WARN] Swarm ${result.swarmId} is full: ${result.live}/${result.maxAgents} live agents`);
+    } else if (result.registered) {
+      console.log(`[OK] Subagent ${result.agentId} registered in swarm ${result.swarmId}`);
+    } else {
+      console.log(`[OK] Subagent not registered: ${result.reason}`);
+    }
+  },
+
+  'subagent-stop': async () => {
+    // Preserve SubagentStop's existing post-task learning feedback even if the
+    // registry update contends on its lock until the hook safety deadline.
+    if (intelligence && intelligence.feedback) {
+      try { intelligence.feedback(!toolFailed); } catch (e) { /* non-fatal */ }
+    }
+    try {
+      await completeClaudeSubagent(hookInput);
+    } catch (e) {
+      console.log(`[WARN] Subagent completion update failed: ${e && e.message}`);
+    }
+    console.log(toolFailed ? '[LEARN] Task FAILURE recorded' : '[OK] Task completed');
+  },
+
   'post-task': () => {
     // ADR-174: feed the REAL outcome (feedback() boosts confidence on success,
     // decays it on failure) instead of a hardcoded true — no more all-positive
@@ -1477,7 +1796,7 @@ const handlers = {
     // Unknown command - pass through without error
     console.log(`[OK] Hook: ${command}`);
   } else {
-    console.log('Usage: hook-handler.cjs <route|pre-bash|post-edit|session-restore|session-end|pre-task|post-task|stats>');
+    console.log('Usage: hook-handler.cjs <route|pre-bash|post-edit|session-restore|session-end|pre-task|post-task|subagent-start|subagent-stop|stats>');
   }
 }
 
@@ -1506,4 +1825,4 @@ const loadedHelpers = { router: !!router, session: !!session, memory: !!memory, 
 // resolveGlobalCliBin/npmGlobalPrefix are exported for
 // hook-handler-global-cli.test.ts; resolveCliBinForHook for anyone checking
 // what a given machine resolves to without running a hook (#3368).
-module.exports = { isCodexPayload, CODEX_CONTEXT_EVENTS, runWithTimeout, INTELLIGENCE_TIMEOUT_MS, loadedHelpers, ownedByMod, MOD_OWNABLE_EVENTS, resolveCliBinForHook, resolveGlobalCliBin, npmGlobalPrefix, cliSpawnArgs, helperRoot, scanSessionStartSettingsForRisk, srFormatRiskFindingsForAutomaticBoot, srScanSettingsForRisk, srScanCommandStringForRisk, srScanAllowRuleForRisk, SR_DANGEROUS_COMMAND_WORDS, SR_SHELL_EXEC_WORDS, SR_DOWNLOADER_WORDS, SR_STANDALONE_RISK_PATTERNS };
+module.exports = { isCodexPayload, CODEX_CONTEXT_EVENTS, runWithTimeout, INTELLIGENCE_TIMEOUT_MS, loadedHelpers, ownedByMod, MOD_OWNABLE_EVENTS, resolveCliBinForHook, resolveGlobalCliBin, npmGlobalPrefix, cliSpawnArgs, helperRoot, scanSessionStartSettingsForRisk, srFormatRiskFindingsForAutomaticBoot, srScanSettingsForRisk, srScanCommandStringForRisk, srScanAllowRuleForRisk, SR_DANGEROUS_COMMAND_WORDS, SR_SHELL_EXEC_WORDS, SR_DOWNLOADER_WORDS, SR_STANDALONE_RISK_PATTERNS, subagentProjectRoot, subagentRegistryId, latestRunningSwarm, registerClaudeSubagent, completeClaudeSubagent };
