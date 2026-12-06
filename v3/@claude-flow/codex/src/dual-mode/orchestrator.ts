@@ -15,6 +15,7 @@ import {
   encodeTokenEnvelope,
   type CallerIdentityKey,
 } from '@claude-flow/security';
+import { resolveNpxInvocation } from './npx-invocation.js';
 
 export interface WorkerCapabilityEnvelope {
   actions?: string[];
@@ -506,7 +507,11 @@ Remember: Other agents depend on your results in shared memory. Be concise and s
    */
   private runCommand(command: string, args: string[], cwd: string): Promise<string> {
     return new Promise((resolve, reject) => {
-      const proc = spawn(command, args, {
+      // #5257: bare `npx` is a .cmd wrapper on Windows and spawn without a
+      // shell reports ENOENT. Resolve npm's npx-cli.js once, here, so every
+      // memory/policy call goes through the working invocation.
+      const invocation = command === 'npx' ? resolveNpxInvocation(args) : { command, args };
+      const proc = spawn(invocation.command, invocation.args, {
         cwd,
         env: this.sharedEnvironment(),
         stdio: ['pipe', 'pipe', 'pipe'],
