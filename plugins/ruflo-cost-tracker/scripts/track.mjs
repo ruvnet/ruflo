@@ -23,7 +23,7 @@ import { homedir } from 'node:os';
 import { spawnNpxSync } from './_npx.mjs';
 import { logFailure } from './_diagnostic-log.cjs';
 // iter 68 — shared PRICING table (was duplicated in counterfactual.mjs too).
-import { modelTier, costForUsage } from './_prices.mjs';
+import { modelTier, costForModel } from './_prices.mjs';
 import { mergeCall } from './_claude-calls.mjs';
 import { encodeProjectPath } from './_encode-project-path.mjs';
 
@@ -46,7 +46,7 @@ function summarizeSession(jsonlPath) {
   const text = readFileSync(jsonlPath, 'utf-8');
   const lines = text.split('\n').filter(Boolean);
   const byModel = {};
-  const byTier = { haiku: 0, sonnet: 0, opus: 0, unknown: 0 };
+  const byTier = { haiku: 0, sonnet: 0, opus: 0, fable: 0, unknown: 0 };
   let messageCount = 0, totalCost = 0;
   let firstTs = null, lastTs = null;
   let sessionId = null, cwd = null;
@@ -73,7 +73,7 @@ function summarizeSession(jsonlPath) {
   for (const { model, usage: u } of calls.values()) {
     messageCount++;
     const tier = modelTier(model);
-    const cost = costForUsage(tier, u);
+    const cost = costForModel(model, u);
     const slot = byModel[model] || {
       tier,
       input_tokens: 0, output_tokens: 0,

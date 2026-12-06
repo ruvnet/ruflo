@@ -13,6 +13,9 @@ import { X_PROBES } from './data/xruv'
 import { diffEvents, record } from './data/events'
 import { agentName, announceChanges, factsOf, segmentOf, TOASTED_KEYS } from './notices'
 import { plain } from './data/parse'
+import { isSharedMemoryProbe, sharedMemoryProbe } from './data/shared-probes'
+import { type SharedRecords } from './data/shared-records'
+import { refreshSharedConsole } from './shared-console'
 import { readSnapshot } from './data/snapshot'
 import { sayGroundingHint } from './grounding'
 import { markPicture } from './gfx/pictures'
@@ -42,9 +45,11 @@ const ALL_PROBES = [...PROBES, ...X_PROBES, ...COST_PROBES, memmapProbe, memoryH
 const BAR_FRESH_MS = 10_000
 const IDLE_REFRESH_MS = 30_000
 const TOOLS_RECOUNT_MS = 30_000
+const SHARED_READ_MS = 30_000
 
 export type Controller = {
   refresh: () => Promise<void>
+  freshRead: () => Promise<void>
   probe: (force?: boolean) => Promise<void>
   start: () => void
   /** Restarts the pane's watch after a reload left the pane up and the timers gone. */
@@ -63,9 +68,7 @@ export type Controller = {
   actions: Actions
   runner: Runner
   host: Host
-  /** The command catalog, once `/ruflo commands` has read it. */
   catalog?: Promise<Catalog>
-  /** Blits the band's mark while Claude works; the band calls it with its requestId. */
   markFrame: (requestId: string, isWorking: boolean) => void
 }
 
@@ -77,6 +80,8 @@ export function createController(state: State, host: Host): Controller {
   let hasDrawn = false
   let toolsCountedAt = 0
   let inflight: Promise<void> | null = null
+  let shared: SharedRecords | undefined
+  let sharedReadAt = -Infinity
   const lastAttempt = new Map<string, number>()
 
   const persist = () => void host.storeSet(storeKeyOf(state.cwd), { view: state.view === 'agent' ? state.back : state.view, isClosedByPerson: state.pane.isClosedByPerson }).catch(() => undefined)
@@ -90,15 +95,14 @@ export function createController(state: State, host: Host): Controller {
     return inflight
   }
 
-  /** A read that starts after this call: what an action checks, since a read already running may predate its write. */
   async function freshRead(): Promise<void> {
     await inflight?.catch(() => undefined)
 
-    // A file the action just created must not wait out the missing-file backoff.
     for (const [path, held] of state.cache) {
       if ('missingUntilMs' in held) state.cache.delete(path)
     }
 
+    sharedReadAt = -Infinity
     await refresh()
   }
 
@@ -108,7 +112,6 @@ export function createController(state: State, host: Host): Controller {
     const started = Date.now()
 
     try {
-      // Claude Code connects MCP servers after the session starts: count the ruflo tools again now and then.
       if (Date.now() - toolsCountedAt >= TOOLS_RECOUNT_MS) {
         toolsCountedAt = Date.now()
         void host.rufloTools().then(counted => void (state.rufloTools = counted), () => undefined)
@@ -126,9 +129,12 @@ export function createController(state: State, host: Host): Controller {
       ])
       const previous = state.snapshot
       const now = Date.now()
-      const snapshot = await readSnapshot(host.fs, state.cache, state.cwd, state.home, settings, now, state.configDir, state.options.federationNetwork)
+      if (state.options.sharedMcp && (now - sharedReadAt >= SHARED_READ_MS || (state.view === 'automate' && shared?.health?.workflow_list === undefined))) {
+        sharedReadAt = now
+        shared = await refreshSharedConsole(state, host)
+      }
+      const snapshot = await readSnapshot(host.fs, state.cache, state.cwd, state.home, settings, now, state.configDir, state.options.federationNetwork, state.options.sharedMcp ? shared ?? {} : undefined)
       if (snapshot.hasNostrKey === false) state.nostrKeyVerifiedAtMs = null
-      // What changed since the last read is announced on the band (the first read announces nothing).
       const before = previous === null ? null : factsOf(state, now)
 
       state.snapshot = snapshot
@@ -137,7 +143,6 @@ export function createController(state: State, host: Host): Controller {
       sayGroundingHint(state, host)
       record(state.events, diffEvents(previous, snapshot, now))
 
-      // A mission that finished or lost a task is said in a toast too: the band's notice row reaches only a person looking at the console.
       if (before !== null) for (const draft of announceChanges(state, before, now)) if (TOASTED_KEYS.has(draft.key)) host.toast(draft.text.slice(0, 120), 8000, draft.level === 'bad' ? 'error' : draft.level)
 
       if (route !== null && route.agent !== state.ruflo.route?.agent) record(state.events, [{ atMs: now, kind: 'learning', text: `router picked ${route.agent} (${Math.round(route.confidence * 100)}%)` }])
@@ -175,7 +180,6 @@ export function createController(state: State, host: Host): Controller {
       state.isRefreshing = false
       push(state.stats.refreshes, Date.now() - started, 200)
 
-      // Redraw only for something new while the pane is closed: the band need not repaint an unchanged line.
       const spend = state.usage?.costUsd
 
       if (state.pane.isOpen || (state.snapshot?.changed ?? 0) > 0 || spend !== lastSpend || !hasDrawn) {
@@ -188,7 +192,6 @@ export function createController(state: State, host: Host): Controller {
 
   const probesInFlight = new Map<string, Promise<void>>()
 
-  /** One probe run at a time per probe: a second ask while it runs joins it. */
   function runProbe(probe: (typeof ALL_PROBES)[number]): Promise<void> {
     const held = probesInFlight.get(probe.id)
 
@@ -208,8 +211,9 @@ export function createController(state: State, host: Host): Controller {
     lastAttempt.set(probe.id, Date.now())
 
     try {
-      const argv = probeArgv(probe, state.options.cli, state)
-      const result = await host.run(argv, probe.timeoutMs)
+      const useSharedMemory = state.options.sharedMcp && isSharedMemoryProbe(probe.id)
+      const argv = useSharedMemory ? ['Shared Ruflo MCP'] : probeArgv(probe, state.options.cli, state)
+      const result = useSharedMemory ? await sharedMemoryProbe(host.sharedRuflo, probe.id) : await host.run(argv, probe.timeoutMs)
       const value = result.exitCode === 0 ? (probe.parse(result.stdout) as unknown) : null
       state.probes.set(
         probe.id,
@@ -217,9 +221,10 @@ export function createController(state: State, host: Host): Controller {
           ? { value, okAtMs: Date.now(), error: null, errorAtMs: held.errorAtMs, isRunning: false }
           : {
               ...held,
+              ...(useSharedMemory && { value: null }),
               isRunning: false,
               errorAtMs: Date.now(),
-              error: probeError(argv, result),
+              error: useSharedMemory ? result.stderr : probeError(argv, result),
             },
       )
     } catch (error) {
@@ -229,7 +234,6 @@ export function createController(state: State, host: Host): Controller {
     }
   }
 
-  /** Runs the probes the view in front draws, each no more often than its cadence; `force` ignores the cadence. */
   async function probe(force = false): Promise<void> {
     const now = Date.now()
     const due = ALL_PROBES.filter(
@@ -316,7 +320,6 @@ export function createController(state: State, host: Host): Controller {
   function start(): void {
     let lastIdleMs = 0
 
-    // The AI terminal's saved model and budget apply from the first turn, not only once Settings was opened.
     loadSaved(state, host)
     void host.storeGet(NAV_KEY).then(saved => {
       const style = NAV_STYLES.find(candidate => candidate === saved)
@@ -328,7 +331,6 @@ export function createController(state: State, host: Host): Controller {
       const now = Date.now()
       const isSeen = state.pane.isOpen || now - state.barDrawnAtMs < BAR_FRESH_MS
 
-      // Nothing on screen reads the disk: re-read only on the idle cadence, so a closed console costs nearly nothing.
       if (isSeen || now - lastIdleMs >= IDLE_REFRESH_MS) {
         lastIdleMs = now
         void refresh().then(() => {
@@ -398,7 +400,6 @@ export function createController(state: State, host: Host): Controller {
     state.pane.isShown = false
     state.pane.isClosedByPerson = true
     persist()
-    // A waiting card's expiry timer does not outlive the pane either: past its window it is cleared at the next ask or tool call instead.
     for (const name of ['frames', 'watch', EXPIRY_TIMER]) cancel(name)
     await host.closePane(PANE_ID).catch(() => undefined)
   }
@@ -410,7 +411,6 @@ export function createController(state: State, host: Host): Controller {
     if (view !== state.view) {
       if (view === 'agent' || state.view !== 'agent') state.back = state.view === 'agent' ? state.back : state.view
       state.view = view
-      // A group picked on one page (the menu's pages row) does not follow you to the next, or back to this one.
       state.navPick = null
       state.pane.viewAtMs = Date.now()
       state.select.item = 0
@@ -495,5 +495,5 @@ export function createController(state: State, host: Host): Controller {
     persist()
   }
 
-  return { refresh, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, drill, animate, noteToolCall, actions, runner, markFrame, host }
+  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, drill, animate, noteToolCall, actions, runner, markFrame, host }
 }

@@ -72,8 +72,8 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "tutorial_context" "important decisions" --namespace tutorial
+npx @claude-flow/cli@latest memory store --key "tutorial_context" --value "important decisions" --namespace tutorial
 
 # Query previous work
-npx @claude-flow/cli@latest memory query "tutorial" --limit 5
+npx @claude-flow/cli@latest memory search --query "tutorial" --limit 5
 ```

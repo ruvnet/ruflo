@@ -76,8 +76,8 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "refinement-optimization-mode_context" "important decisions" --namespace refinement-optimization-mode
+npx @claude-flow/cli@latest memory store --key "refinement-optimization-mode_context" --value "important decisions" --namespace refinement-optimization-mode
 
 # Query previous work
-npx @claude-flow/cli@latest memory query "refinement-optimization-mode" --limit 5
+npx @claude-flow/cli@latest memory search --query "refinement-optimization-mode" --limit 5
 ```

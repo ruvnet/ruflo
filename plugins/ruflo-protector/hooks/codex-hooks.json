@@ -1,0 +1,4 @@
+{
+  "description": "Project Anatole (the watchdog rules, the baseline, /protector and its status files) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin has nothing else to load on this host. See plugins/ruflo-protector/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
+}

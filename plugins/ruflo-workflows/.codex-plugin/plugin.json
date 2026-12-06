@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-workflows",
+  "description": "Persisted workflows, native orchestration and discovery of the optional managed cloud runtime. On this host the workflows mod (the secret guard on workflow definitions and GAIA records, the delete check, /wf-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.7.3",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

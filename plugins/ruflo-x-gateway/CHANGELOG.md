@@ -2,6 +2,12 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.2 — 2026-12-06
+- fix: the lockfile moves `minimatch` to 11.0.10 (GHSA-3924-r96c-gp9w, low). No code change.
+
+## 0.11.1 — 2026-12-01
+- fix: the lockfile moves `cross-spawn` to 7.1.2 (GHSA-ghv9-86vm-4v8m, critical) and `ws` to 8.23.1 (GHSA-37g9-w4hg-h9qr, high). No code change.
+
 ## 0.11.0 — 2026-11-20
 - feat: `federation_sync` returns an opaque `next_cursor` and accepts `since_cursor`; repeated calls deliver each message exactly once, oldest first by `(created_at, id)`, including messages that share a second and late arrivals up to 300 s older than what was already delivered. The relay has no receive-order sequence, so the cursor carries a window floor plus the ids delivered inside it, and a full relay page is narrowed by `until` bisection so a backlog never leaves a gap. Calls without a cursor read the same time window as before (#5030, gateway 0.10.0)
 - fix: `federation_invite_mint` defaults to a single use (was 25) and rejects non-positive `maxUses`/`ttlSecs` (#5029)
