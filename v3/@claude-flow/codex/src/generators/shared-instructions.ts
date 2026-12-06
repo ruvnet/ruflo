@@ -151,6 +151,28 @@ ${cli} performance benchmark    # Benchmarks
 }
 
 /**
+ * Phone pairing (`ruflo phone`, `phone_*` MCP tools) through the opt-in
+ * @claude-flow/phone-host package. Agents may pair phones; the section tells
+ * them what the pairing secrets and full access mean.
+ */
+export function sharedPhonePairing(cli: string = DEFAULT_CLI): string {
+  return `## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+${cli} phone setup                  # install the phone host (opt-in)
+${cli} phone daemon start [--full]  # run the host in the background
+${cli} phone pair [--full]          # pair a phone
+${cli} phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.`;
+}
+
+/**
  * Every shared section, in order. AGENTS.md (dual mode) writes all of them;
  * a CLAUDE.md that imports AGENTS.md must not repeat any of them.
  */
@@ -162,6 +184,7 @@ export function generateSharedInstructions(cli: string = DEFAULT_CLI): string[] 
     sharedAgentTypes(),
     sharedBuildAndTest(),
     sharedCliQuickRef(cli),
+    sharedPhonePairing(cli),
   ];
 }
 

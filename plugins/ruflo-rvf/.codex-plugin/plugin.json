@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-rvf",
+  "description": "RVF format for portable agent memory, session persistence, and cross-platform transfer. As a mod (ADR-445): a write guard that keeps secrets out of memory, sessions and transfers, /rvf-mod, and a status file the console shows. On this host the RVF mod (the secret guard on its write tools, /rvf-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.3.8",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

@@ -88,7 +88,7 @@ export function cliAnswer(argv: readonly string[]): Answer {
  * Seats an in-memory world beneath the plugin: files under CWD and HOME, a process table, the store, the panes, and
  * records of what the mod asked for. `refuseAll` refuses every one of those affordances, as an administrator may.
  */
-export function worldOf(on: On, files: Readonly<Record<string, string>>, options: { refuseAll?: boolean; commands?: readonly string[]; home?: Readonly<Record<string, string>>; env?: Readonly<Record<string, string>> } = {}): World {
+export function worldOf(on: On, files: Readonly<Record<string, string>>, options: { refuseAll?: boolean; commands?: readonly string[]; home?: Readonly<Record<string, string>>; env?: Readonly<Record<string, string>>; toolNames?: () => readonly string[] } = {}): World {
   let tick = 1_000
   const all = new Map<string, string>([...Object.entries(files).map(([path, text]) => [normalizeFixturePath(`${CWD}/${path}`), text] as const), ...Object.entries(options.home ?? {}).map(([path, text]) => [normalizeFixturePath(`${HOME}/${path}`), text] as const)])
   const mtimes = new Map<string, number>([...all.keys()].map(path => [path, tick]))
@@ -162,7 +162,7 @@ export function worldOf(on: On, files: Readonly<Record<string, string>>, options
   on('env.get', ($, e) => (refuse ? { deny: 'env withheld' } : { value: e.name === 'HOME' ? HOME : options.env?.[e.name] }))
   on('settings.read', () => (refuse ? { deny: 'settings withheld' } : { value: { enabledPlugins: { 'ruflo-core@ruflo': true } } as never }))
   on('session.usage', () => (refuse ? { deny: 'usage withheld' } : { value: { context: { tokens: 50_000, window: 200_000, percent: 25 }, rateLimits: [], cost: { usd: 0.4213 } } as never }))
-  on('tool.list', () => (refuse ? { deny: 'tools withheld' } : { value: [{ name: 'mcp__plugin_ruflo-core_ruflo__swarm_init' }, { name: 'mcp__plugin_ruflo-core_ruflo__claims_board' }, { name: 'Read' }] as never }))
+  on('tool.list', () => (refuse ? { deny: 'tools withheld' } : { value: (options.toolNames?.() ?? ['mcp__plugin_ruflo-core_ruflo__swarm_init', 'mcp__plugin_ruflo-core_ruflo__claims_board', 'Read']).map(name => ({ name })) as never }))
   on('store.get', ($, e) => (refuse ? { deny: 'store withheld' } : { value: world.stored.get(e.key) }))
   on('store.set', ($, e) => {
     if (refuse) return { deny: 'store withheld' }

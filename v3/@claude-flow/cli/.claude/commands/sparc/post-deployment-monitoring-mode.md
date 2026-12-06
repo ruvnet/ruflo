@@ -76,7 +76,7 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "post-deployment-monitoring-mode_context" "important decisions" --namespace post-deployment-monitoring-mode
+npx @claude-flow/cli@latest memory store --key "post-deployment-monitoring-mode_context" --value "important decisions" --namespace post-deployment-monitoring-mode
 
 # Query previous work
 npx @claude-flow/cli@latest memory search --query "post-deployment-monitoring-mode" --limit 5

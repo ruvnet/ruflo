@@ -470,13 +470,13 @@ export const agentTools: MCPTool[] = [
       // #2085 — the agent is also pushed to the swarm store's agents array so
       // that swarm_status reports it. Resolve that swarm first: #4572 — an
       // active swarm already holding maxAgents live agents refuses the spawn.
-      // Resolved before the agents lock, so the lock covers only sync work.
+      // Resolve only the default target before the lock; reload its members
+      // under the agents lock so the capacity decision uses fresh state.
       let swarmTools: typeof import('./swarm-tools.js') | undefined;
-      let swarmStore: ReturnType<typeof loadSwarmStore> | undefined;
       let targetSwarmId = (input.swarmId as string) || '';
       try {
         swarmTools = await import('./swarm-tools.js');
-        swarmStore = swarmTools.loadSwarmStore();
+        const swarmStore = swarmTools.loadSwarmStore();
         if (!targetSwarmId) {
           // Default to the most-recently-created swarm.
           const all = Object.values(swarmStore.swarms);
@@ -486,10 +486,15 @@ export const agentTools: MCPTool[] = [
           targetSwarmId = latest?.swarmId || '';
         }
       } catch { /* swarm store unavailable — agent still registered globally */ }
-      const swarm = targetSwarmId ? swarmStore?.swarms[targetSwarmId] : undefined;
-      const members = Array.isArray(swarm?.agents) ? swarm.agents : [];
 
       const refused = await updateAgentStore((store) => {
+        let swarm: ReturnType<typeof loadSwarmStore>['swarms'][string] | undefined;
+        try {
+          swarm = targetSwarmId && swarmTools
+            ? swarmTools.loadSwarmStore().swarms[targetSwarmId]
+            : undefined;
+        } catch { /* swarm store unavailable — agent still registered globally */ }
+        const members = Array.isArray(swarm?.agents) ? swarm.agents : [];
         if (swarm && swarm.status !== 'terminated' && !members.includes(agentId)) {
           // Terminated agents stay listed in swarm.agents; they no longer hold a slot.
           const live = members.filter(
@@ -507,20 +512,14 @@ export const agentTools: MCPTool[] = [
         }
 
         store.agents[agentId] = agent;
+        if (targetSwarmId && swarmTools) {
+          try {
+            swarmTools.addAgentToSwarm(targetSwarmId, agentId);
+          } catch { /* swarm store unwritable — agent still registered globally */ }
+        }
         return saved(undefined);
       });
       if (refused) return refused;
-
-      if (swarm && swarmTools && swarmStore) {
-        try {
-          if (!Array.isArray(swarm.agents)) swarm.agents = [];
-          // Idempotent — don't duplicate if agent_spawn is retried.
-          if (!swarm.agents.includes(agentId)) {
-            swarm.agents.push(agentId);
-            swarmTools.saveSwarmStore(swarmStore);
-          }
-        } catch { /* swarm store unwritable — agent still registered globally */ }
-      }
 
       // Record agent in graph database (ADR-087, best-effort)
       try {

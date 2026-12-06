@@ -347,14 +347,25 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
     ];
   }
 
-  // SubagentStop — track agent completion for metrics
-  // NOTE: The valid event is "SubagentStop" (not "SubagentEnd")
+  // Claude Code subagents join the current swarm and release their slot on stop.
+  hooks.SubagentStart = [
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: hookHandlerCmd('subagent-start', scope),
+          timeout: 5000,
+        },
+      ],
+    },
+  ];
+
   hooks.SubagentStop = [
     {
       hooks: [
         {
           type: 'command',
-          command: hookHandlerCmd('post-task', scope),
+          command: hookHandlerCmd('subagent-stop', scope),
           timeout: 5000,
         },
       ],

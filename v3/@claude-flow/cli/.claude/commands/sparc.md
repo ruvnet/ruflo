@@ -121,16 +121,16 @@ mcp__claude-flow__memory_usage {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store specifications
-npx @claude-flow/cli@latest memory store "spec_auth" "OAuth2 + JWT requirements" --namespace spec
+npx @claude-flow/cli@latest memory store --key "spec_auth" --value "OAuth2 + JWT requirements" --namespace spec
 
 # Store architectural decisions
-./claude-flow memory store "arch_api" "RESTful microservices design" --namespace arch
+./claude-flow memory store --key "arch_api" --value "RESTful microservices design" --namespace arch
 
 # Query previous work
 ./claude-flow memory search --query "authentication" --limit 10
 
 # Export project memory
-./claude-flow memory export sparc-project-backup.json
+./claude-flow memory export --output sparc-project-backup.json
 ```
 
 ## Advanced Swarm Mode
