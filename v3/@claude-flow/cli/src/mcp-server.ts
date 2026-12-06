@@ -1015,7 +1015,7 @@ export class MCPServerManager extends EventEmitter {
             trackRequest(toolName, !isError);
             let text = JSON.stringify(result, null, 2);
             if (policy) {
-              const scan = scanToolOutput(policy, text);
+              const scan = await scanToolOutput(policy, text);
               if (scan) {
                 if (scan.action === 'reject') {
                   return {

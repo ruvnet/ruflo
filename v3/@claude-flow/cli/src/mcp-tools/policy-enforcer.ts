@@ -105,7 +105,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { createToolOutputGuardrail, type GuardrailAction, type InjectionSeverity } from '@claude-flow/security';
+import type { GuardrailAction, InjectionSeverity } from '@claude-flow/security';
 
 export interface McpPolicy {
   schema?: number;
@@ -319,9 +319,21 @@ export interface OutputScanResult {
  * (low->allow, medium->flag, high->redact, critical->reject) — this wires
  * the existing, already-tested class into live dispatch; it does not add
  * or tune detection patterns.
+ *
+ * Imports `@claude-flow/security` dynamically, inside the function, rather
+ * than as a static top-of-file import: `test-mcp-policy-stdio.mjs` ships
+ * this file as a standalone `ts.transpileModule()` output with no
+ * `node_modules` in its sandbox, on the (previously true) assumption that
+ * `policy-enforcer.ts` has zero external package dependencies. A static
+ * import breaks that smoke test even though it never sets
+ * `scanToolOutput: true`, since ESM resolves static imports eagerly at
+ * module load. The dynamic import only resolves when a caller actually
+ * opts in, which the real shipped package (where `@claude-flow/security`
+ * is a genuine declared dependency) always satisfies.
  */
-export function scanToolOutput(policy: McpPolicy, content: string): OutputScanResult | null {
+export async function scanToolOutput(policy: McpPolicy, content: string): Promise<OutputScanResult | null> {
   if (policy.scanToolOutput !== true) return null;
+  const { createToolOutputGuardrail } = await import('@claude-flow/security');
   const { content: outgoing, result, action } = createToolOutputGuardrail().scanAndEnforce(content);
   return { content: outgoing, action, highest: result.highest };
 }
