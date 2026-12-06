@@ -1,6 +1,6 @@
 {
   "name": "claude-flow",
-  "version": "3.82.1",
+  "version": "3.83.0",
   "workspaces": [
     "v3/@claude-flow/codex",
     "v3/@claude-flow/mcp",
