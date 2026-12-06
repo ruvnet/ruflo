@@ -188,10 +188,17 @@ export interface LLMResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
-    /** Anthropic prompt-cache write tokens (billed at a premium). */
+    /** Anthropic prompt-cache write tokens (additive on top of input_tokens, billed at a premium). */
     cacheCreationInputTokens?: number;
-    /** Anthropic prompt-cache read tokens (billed at a discount). */
+    /** Anthropic prompt-cache read tokens (additive on top of input_tokens, billed at a discount). */
     cacheReadInputTokens?: number;
+    /**
+     * OpenAI-style cached prompt tokens: unlike Anthropic's cache fields above,
+     * this is a SUBSET already included in promptTokens (OpenAI's automatic
+     * prompt caching reports cached tokens as part of prompt_tokens, not
+     * additive), billed at a per-model discount.
+     */
+    cachedPromptTokens?: number;
   };
 
   // Cost tracking
@@ -252,6 +259,13 @@ export interface ProviderCapabilities {
     promptCostPer1k: number;
     completionCostPer1k: number;
     currency: string;
+    /**
+     * Discounted per-1k rate for the cached-token subset of promptCostPer1k
+     * (OpenAI-style automatic prompt caching). Only set for models with an
+     * independently verified official rate; omitted means cached tokens are
+     * billed at the full promptCostPer1k rate (today's existing behavior).
+     */
+    cachedPromptCostPer1k?: number;
   }>;
 }
 
