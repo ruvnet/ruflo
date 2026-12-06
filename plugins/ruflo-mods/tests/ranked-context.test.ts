@@ -27,5 +27,7 @@ describe('ranked context', () => {
 
   test('non-Latin words are kept, not stripped to nothing', () => {
     expect(tokenize('Правила РАЗМЕТКИ, птицы!')).toEqual(['правила', 'разметки', 'птицы'])
+    // Combining marks (Devanagari vowel signs, virama) stay inside the word.
+    expect(tokenize('हिन्दी नियम')).toEqual(['हिन्दी', 'नियम'])
   })
 })

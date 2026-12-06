@@ -215,7 +215,7 @@ function writeStoreMerged(filePath, next, loadedIds) {
 function tokenize(text) {
   if (!text) return [];
   return text.toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, ' ')
     .split(/\s+/)
     .filter(w => w.length > 2 && !STOP_WORDS.has(w));
 }
