@@ -168,7 +168,7 @@ export async function dispatch(control: Controller, state: State, args: string, 
       const who = intent.who.toLowerCase()
       const agent = state.snapshot?.agents.find(entry => entry.id.toLowerCase() === who || entry.name?.toLowerCase() === who) ?? state.snapshot?.agents.find(entry => entry.id.toLowerCase().endsWith(who))
 
-      if (agent === undefined) return { text: `No agent "${plain(intent.who, 40)}" in .claude-flow/agents/store.json.` }
+      if (agent === undefined) return { text: `No agent "${plain(intent.who, 40)}" in ${state.options.sharedMcp ? 'the connected Ruflo MCP' : '.claude-flow/agents/store.json'}.` }
 
       control.drill(agent.id)
 

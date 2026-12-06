@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-docs",
+  "description": "Documentation generation, API docs (JSDoc/TSDoc/OpenAPI), and drift detection — drives the `document` background worker via hooks_worker-dispatch; uses Haiku model for cost-efficient docs work. On this host the docs mod (the secret guard on docs memory writes and the document worker, /docs-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.3.5",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

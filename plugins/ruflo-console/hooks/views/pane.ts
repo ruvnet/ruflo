@@ -54,6 +54,7 @@ import { perfResult, perfView } from './perf'
 import { pluginsView } from './plugins'
 import { secureResult, secureView } from './secure'
 import { skillsView } from './skills'
+import { withSource } from './source'
 import { swarmView } from './swarm'
 import { workflowsPage } from './wf-page'
 import { terminalView } from './terminal'
@@ -73,28 +74,28 @@ export const BODIES: Record<ViewId, (ctx: Ctx) => RenderElement> = {
   // Read at call time: views/menu reaches this module through mission-control > model-tools, so loading menu first (a test does) would otherwise
   // find `menuView` not yet defined when this table is built.
   menu: ctx => menuView(ctx),
-  overview: overviewView,
-  swarm: swarmView,
-  workflows: workflowsPage,
-  hive: hiveView,
-  claims: claimsView,
+  overview: withSource('overview', overviewView),
+  swarm: withSource('swarm', swarmView),
+  workflows: withSource('workflows', workflowsPage),
+  hive: withSource('hive', hiveView),
+  claims: withSource('claims', claimsView),
   federation: federationView,
   plugins: pluginsView,
   learning: learningView,
   metaharness: metaharnessView,
-  memory: memoryView,
+  memory: withSource('memory', memoryView),
   cost: costView,
   timeline: timelineView,
   approvals: approvalsView,
   events: eventsView,
   room: roomView,
-  missions: missionControlView,
+  missions: withSource('missions', missionControlView),
   xruv: xruvView,
-  terminal: terminalView,
+  terminal: withSource('terminal', terminalView),
   skills: skillsView,
   secure: secureView,
   perf: perfView,
-  automate: automateView,
+  automate: withSource('automate', automateView),
   neural: neuralView,
   vector: vectorView,
   evolve: evolveView,
@@ -103,8 +104,8 @@ export const BODIES: Record<ViewId, (ctx: Ctx) => RenderElement> = {
   market: catalogView,
   themes: themesView,
   settings: settingsView,
-  whatsnew: whatsnewView, adrs: adrsView, rure: rureView,
-  agent: agentView,
+  whatsnew: whatsnewView, adrs: withSource('adrs', adrsView), rure: withSource('rure', rureView),
+  agent: withSource('agent', agentView),
 }
 
 function tabs(ctx: Ctx): RenderElement {

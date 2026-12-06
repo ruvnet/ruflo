@@ -332,7 +332,8 @@ export function automateEntries(state: State): AutoEntry[] {
     for (const verb of ['restore', 'export', 'delete'] as const) out.push({ id: `auto-ses-${verb}-${session.id}`, group: 'sessions', label: `${verb} session ${session.name}`, spec: sessionSpec(verb, session.id), why: 'that session id cannot be passed to ruflo' })
   }
 
-  for (const task of (state.snapshot?.tasks ?? []).slice(0, 24)) {
+  for (const task of (state.snapshot?.tasks ?? []).slice(0, state.options.sharedMcp ? 100 : 24)) {
+    if (state.options.sharedMcp) out.push({ id: `auto-task-status-${task.id}`, group: 'tasks', label: `status of task ${task.id}`, spec: autoSpec(`auto-task-status-${task.id}`, `status of task ${task.id}`, 'read', tool('task_status', { taskId: task.id })) })
     for (const verb of taskVerbs(task.status)) out.push({ id: `auto-task-${verb}-${task.id}`, group: 'tasks', label: `${verb} task ${task.id}`, spec: taskSpec(verb, task, agent), why: verb === 'assign' ? 'no agent to assign it to: spawn one (Swarm)' : 'that task id cannot be passed to ruflo' })
   }
 

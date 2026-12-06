@@ -40,6 +40,8 @@ import {
   isPolicyEnforcementEnabled,
   loadMcpPolicy,
   evaluateToolCall,
+  scanToolOutput,
+  type McpPolicy,
 } from './mcp-tools/policy-enforcer.js';
 
 /** A failed task can be valid data; only an explicit error denotes tool failure. */
@@ -993,8 +995,10 @@ export class MCPServerManager extends EventEmitter {
             };
           }
 
+          let policy: McpPolicy | null = null;
           if (isPolicyEnforcementEnabled()) {
-            const check = evaluateToolCall(loadMcpPolicy(), sessionId, toolName);
+            policy = loadMcpPolicy();
+            const check = evaluateToolCall(policy, sessionId, toolName);
             if (!check.allowed) {
               trackRequest(toolName, false);
               return {
@@ -1009,10 +1013,27 @@ export class MCPServerManager extends EventEmitter {
             const result = await callMCPTool(toolName, toolParams, { sessionId, transport: 'stdio', ...traceContextFields(protocol) });
             const isError = hasToolError(result);
             trackRequest(toolName, !isError);
+            let text = JSON.stringify(result, null, 2);
+            if (policy) {
+              const scan = await scanToolOutput(policy, text);
+              if (scan) {
+                if (scan.action === 'reject') {
+                  return {
+                    jsonrpc: '2.0',
+                    id: message.id,
+                    error: {
+                      code: -32001,
+                      message: `Policy denied: tool output rejected — ${scan.highest}-severity injection pattern detected (ADR-131 P2)`,
+                    },
+                  };
+                }
+                text = scan.content;
+              }
+            }
             return {
               jsonrpc: '2.0',
               id: message.id,
-              result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError },
+              result: { content: [{ type: 'text', text }], isError },
             };
           } catch (error) {
             trackRequest(toolName, false);

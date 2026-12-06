@@ -29,6 +29,16 @@
 
 </div>
 
+<div align="center">
+
+### ruOS Desktop
+
+<a href="https://ruos.cognitum.one/dashboard/?signup=1&utm_source=github&utm_medium=readme&utm_campaign=ruflo-readme-ruos-banner"><img src="ruflo/assets/ruos-animated.svg" alt="ruOS — A desktop that runs itself. Get ruOS free" width="100%"></a>
+
+**[Get ruOS free →](https://ruos.cognitum.one/dashboard/?signup=1&utm_source=github&utm_medium=readme&utm_campaign=ruflo-readme-ruos-cta)** · Connect it to ChatGPT or Claude via MCP: `https://ruos.cognitum.one/mcp`
+
+</div>
+
 <a id="start-here"></a>
 <a id="quick-start"></a>
 <a id="get-started-in-one-command"></a>
@@ -184,6 +194,26 @@ The default is **read + ask**. Available levels are `read`, `write`, `manage`, a
 4. Select **Take back control**, then ask Claude to take another console action. The console should refuse it until you restore access.
 
 [Watch the recorded Claude Haiku session](docs/assets/ruflo-console-claude-control.gif) to see mission creation, page navigation, a refused swarm stop, and control being taken back. The recording uses `write + auto`. Step 1 uses `ask` so you can approve creation yourself. [Recorded test findings](v3/docs/adr/ADR-444-claude-controls-the-console.md) · [Reproduction script](plugins/ruflo-console/scripts/e2e-control.sh)
+
+<a id="phone-connector"></a>
+
+## Phone connector
+
+<p align="center"><img src="docs/assets/readme/phone.svg" alt="Pair a phone with the ruflo CLI: terminals, Claude and Codex tabs on the phone, end-to-end encrypted" width="100%"></p>
+
+Pair the RuFlo or Orca phone app with this computer over your LAN or Tailscale. The link is end-to-end encrypted and needs no desktop app, relay or account. The connector is an opt-in add-on (`@claude-flow/phone-host`) that is installed only when you run setup:
+
+```bash
+ruflo phone setup                 # installs the add-on into ~/.ruflo/phone-host
+ruflo phone daemon start --full   # leave out --full for a read-only phone
+ruflo phone pair --full           # shows a QR code for one phone
+```
+
+- **Read-only by default.** A phone sees the shared workspaces and their status, and changes nothing.
+- **With `--full`**, it opens terminals and Claude, Codex and other agent tabs that run as you, with a chat view for Claude and Codex.
+- **A pairing code is a password.** Check `ruflo phone devices` and remove a phone with `ruflo phone revoke <id>`.
+
+[Setup, access levels and security](phone-host/README.md)
 
 <a id="what-you-get"></a>
 

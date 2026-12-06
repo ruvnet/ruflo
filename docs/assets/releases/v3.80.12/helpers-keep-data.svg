@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="250" viewBox="0 0 720 250" role="img" aria-labelledby="t d">
+<title id="t">Hook helpers no longer drop edits or wipe a damaged memory file</title>
+<desc id="d">Before 3.80.12, the generated helpers recorded only the first edit in a session, overwrote a corrupt store with an empty one, and on Windows ran sqlite3 or npx from the project folder. Now every edit is recorded, a damaged file is kept as .corrupt, and tools are only taken from your system PATH.</desc>
+<style>
+text{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
+.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.bg{fill:#0d1117}.card{fill:#161b22;stroke:#30363d}
+.t1{font-size:15px;font-weight:600;fill:#e6edf3}
+.lb{font-size:11px;font-weight:700;fill:#8b949e;letter-spacing:.08em}
+.tx{font-size:13px;fill:#c9d1d9}
+.mu{fill:#8b949e}.r{fill:#f85149}.g{fill:#3fb950}.b{fill:#58a6ff}
+.old{animation:old 8s infinite both}.now{animation:now 8s infinite both}
+@keyframes old{0%,46%{opacity:1}50%,96%{opacity:0}100%{opacity:1}}
+@keyframes now{0%,46%{opacity:0}50%,96%{opacity:1}100%{opacity:0}}
+.rv{animation:rv 4s infinite both}
+@keyframes rv{0%{opacity:0}8%,100%{opacity:1}}
+.flow{stroke-dasharray:6 6;animation:dash 1s linear infinite}
+@keyframes dash{to{stroke-dashoffset:-12}}
+
+@media (prefers-reduced-motion:reduce){.old{animation:none;opacity:0}.now,.rv,.flow,.fly,.beam,.dot{animation:none;opacity:1}}
+</style>
+<rect class="bg" width="720" height="250" rx="12"/>
+<g class="old"><rect x="568" y="14" width="128" height="24" rx="12" fill="#f8514922" stroke="#f85149"/><text x="632" y="30" text-anchor="middle" class="lb r">BEFORE</text></g>
+<g class="now"><rect x="568" y="14" width="128" height="24" rx="12" fill="#3fb95022" stroke="#3fb950"/><text x="632" y="30" text-anchor="middle" class="lb g">NOW · 3.80.12</text></g>
+<text x="24" y="34" class="t1">What the helpers in .claude/helpers do</text>
+<rect class="card" x="24" y="62" width="672" height="26" rx="6"/><text x="36" y="80" class="tx">Edits recorded in a session</text><rect class="card" x="24" y="94" width="672" height="26" rx="6"/><text x="36" y="112" class="tx">Corrupt patterns.json</text><rect class="card" x="24" y="126" width="672" height="26" rx="6"/><text x="36" y="144" class="tx">"Updated error handling"</text><rect class="card" x="24" y="158" width="672" height="26" rx="6"/><text x="36" y="176" class="tx">Windows statusline runs</text>
+<g class="old"><g class="rv" style="animation-delay:0.3s"><text x="684" y="80" text-anchor="end" class="m tx r">✗ 1 of 5</text></g><g class="rv" style="animation-delay:0.6499999999999999s"><text x="684" y="112" text-anchor="end" class="m tx r">✗ replaced, data lost</text></g><g class="rv" style="animation-delay:1s"><text x="684" y="144" text-anchor="end" class="m tx r">✗ logged as a failed edit</text></g><g class="rv" style="animation-delay:1.3499999999999999s"><text x="684" y="176" text-anchor="end" class="m tx r">✗ .\sqlite3.exe from the repo</text></g>
+<text x="24" y="226" class="tx r">Before: small helper bugs quietly lost data or ran files you didn't choose.</text></g>
+<g class="now"><g class="rv" style="animation-delay:0.3s"><text x="684" y="80" text-anchor="end" class="m tx g">✓ 5 of 5</text></g><g class="rv" style="animation-delay:0.6499999999999999s"><text x="684" y="112" text-anchor="end" class="m tx g">✓ kept as patterns.json.corrupt</text></g><g class="rv" style="animation-delay:1s"><text x="684" y="144" text-anchor="end" class="m tx g">✓ logged as a success</text></g><g class="rv" style="animation-delay:1.3499999999999999s"><text x="684" y="176" text-anchor="end" class="m tx g">✓ sqlite3 from system PATH</text></g>
+<text x="24" y="226" class="tx g">Now: writes are atomic, damaged files are kept, and only trusted tools run.</text></g>
+</svg>

@@ -75,6 +75,8 @@ interface OpenAIResponse {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+    /** Subset of prompt_tokens that hit OpenAI's automatic prompt cache. */
+    prompt_tokens_details?: { cached_tokens?: number };
   };
 }
 
@@ -129,11 +131,17 @@ export class OpenAIProvider extends BaseProvider {
         promptCostPer1k: 0.0025,
         completionCostPer1k: 0.01,
         currency: 'USD',
+        // 50% cached-input discount, confirmed on OpenAI's official pricing
+        // page 2026-12-05 (developers.openai.com/api/docs/pricing).
+        cachedPromptCostPer1k: 0.00125,
       },
       'gpt-4o-mini': {
         promptCostPer1k: 0.00015,
         completionCostPer1k: 0.0006,
         currency: 'USD',
+        // 50% cached-input discount, confirmed on OpenAI's official pricing
+        // page 2026-12-05 (developers.openai.com/api/docs/pricing).
+        cachedPromptCostPer1k: 0.000075,
       },
       'gpt-4-turbo': {
         promptCostPer1k: 0.01,
@@ -427,7 +435,21 @@ export class OpenAIProvider extends BaseProvider {
     const promptCostPer1k = pricing?.promptCostPer1k ?? 0;
     const completionCostPer1k = pricing?.completionCostPer1k ?? 0;
 
-    const promptCost = (data.usage.prompt_tokens / 1000) * promptCostPer1k;
+    // OpenAI reports cached tokens as a SUBSET of prompt_tokens (not additive,
+    // unlike Anthropic's cache_creation/cache_read fields), billed at a
+    // per-model discount when the model's discount rate is on file; falls
+    // back to the full promptCostPer1k rate otherwise (today's behavior).
+    const rawCachedTokens = data.usage.prompt_tokens_details?.cached_tokens;
+    // Clamp defensively for cost math: a malformed/future response reporting
+    // cached_tokens outside [0, prompt_tokens] must never drive the uncached
+    // term negative or bill more than prompt_tokens total. The raw value is
+    // still reported as-is in `usage.cachedPromptTokens` below for visibility.
+    const cachedTokens = Math.min(Math.max(0, rawCachedTokens ?? 0), data.usage.prompt_tokens);
+    const cachedPromptCostPer1k = pricing?.cachedPromptCostPer1k ?? promptCostPer1k;
+    const uncachedPromptTokens = data.usage.prompt_tokens - cachedTokens;
+    const promptCost =
+      (uncachedPromptTokens / 1000) * promptCostPer1k +
+      (cachedTokens / 1000) * cachedPromptCostPer1k;
     const completionCost = (data.usage.completion_tokens / 1000) * completionCostPer1k;
 
     return {
@@ -440,6 +462,7 @@ export class OpenAIProvider extends BaseProvider {
         promptTokens: data.usage.prompt_tokens,
         completionTokens: data.usage.completion_tokens,
         totalTokens: data.usage.total_tokens,
+        ...(rawCachedTokens !== undefined ? { cachedPromptTokens: rawCachedTokens } : {}),
       },
       cost: {
         promptCost,
