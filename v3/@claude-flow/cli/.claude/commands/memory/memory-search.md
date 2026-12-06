@@ -4,7 +4,7 @@ Search through stored memory.
 
 ## Usage
 ```bash
-npx @claude-flow/cli@latest memory search [options]
+npx @claude-flow/cli@latest memory search --query <text> [options]
 ```
 
 ## Options

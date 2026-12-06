@@ -2,8 +2,14 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
-## 0.17.7 — 2026-11-29
-- chore: the guidance screen gains a Russian instruction-override rule (hooks/guidance/screen.ts)
+## 0.17.9 — 2026-12-07
+- chore: the shared injection screen gains a Russian instruction-override rule (hooks/screen.ts, synced copy)
+
+## 0.17.8 — 2026-12-06
+- fix: recall keeps non-Latin words (#5192, from #5175 by @dskarasev). The ranked-memory tokenizer kept only `a-z0-9`, so a Russian, Hindi or Thai prompt reduced to nothing and recalled no lessons. Letters, numbers and combining marks in any script are now kept; entries stored before this change match once they are re-learned.
+
+## 0.17.7 — 2026-11-30
+- fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: the mod needs Claude Code's function hooks, so its routing and guard do not run on Codex, as before. Claude Code is unchanged.
 
 ## 0.17.6 — 2026-11-28
 - fix: the dangerous-command guard reads a home-wide operand as a root (#5176): a recursive force delete of `~`, `~/`, `~user`, `$HOME`, `${HOME}` or `"$HOME"/*` is refused, as `/` and `/*` already were. A path below home (`~/build`) is still allowed. Same change in both classic `hook-handler.cjs` copies and the generated fallback.

@@ -82,10 +82,29 @@ describe('ruvector flags (#4720)', () => {
   it('keeps the legacy import source key and respects explicit false', async () => {
     expect(await run(['import'], [], { 'from-memory': true })).toMatchObject({
       message: 'Use explicit JSON export first',
+      exitCode: 1,
     });
     expect(await run(['import'], [], { fromMemory: false, 'from-memory': true })).toMatchObject({
       message: 'Missing input source',
     });
+  });
+
+  it('imports the memory-list shape: content plus int8+scale embeddingQ8 (#5159)', async () => {
+    const b64 = Buffer.from(new Int8Array([2, -1, 0]).buffer).toString('base64');
+    files.set('vectors.json', JSON.stringify([
+      { key: 'q8', content: 'vector text', embeddingQ8: { dims: 3, scale: 0.5, b64 } },
+      { key: 'q8-object', value: { nested: true }, embeddingQ8: { dims: 3, scale: 0.5, b64 } },
+      { key: 'missing-text' },
+    ]));
+
+    const result = await run(['import'], ['--input', 'vectors.json', '--output', 'vectors.sql']);
+    expect(result).toMatchObject({ success: true });
+    const sql = files.get('vectors.sql')!;
+    expect(sql).toContain("'vector text'");
+    expect(sql).toContain('{"nested":true}');
+    expect(sql).toContain("'[1,-0.5,0,0");
+    expect((sql.match(/::ruvector\(384\)/g) ?? [])).toHaveLength(2);
+    expect(sql).not.toContain("'missing-text'");
   });
 
   it.each([

@@ -1,6 +1,6 @@
 {
   "name": "ruflo-sparc",
-  "description": "SPARC methodology — Specification, Pseudocode, Architecture, Refinement, Completion phases with gate checks",
+  "description": "SPARC methodology \u2014 Specification, Pseudocode, Architecture, Refinement, Completion phases with gate checks",
   "version": "0.3.8",
   "author": {
     "name": "ruvnet",

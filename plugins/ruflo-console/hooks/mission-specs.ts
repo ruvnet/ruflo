@@ -1,6 +1,7 @@
+import { readMission, readTask, sharedMutation, SharedError } from './data/shared-actions'
 /** The confirm-gated writes of Mission Control: create the mission and its tasks, hand a task to Claude, cancel. */
 import type { ActionSpec } from './actions'
-import { plain, type TaskRecord } from './data/parse'
+import { plain, recordOf, type TaskRecord } from './data/parse'
 import { resultOf } from './data/mcp-run'
 import { taskStatusOf } from './data/automate'
 import type { Host } from './host'
@@ -35,7 +36,7 @@ export function dispatchSpec(state: State, host: Host, mission: MissionRecord, t
     label: `hand task ${task.id} to Claude: ${task.title}`,
     scope: 'controls',
     args: [],
-    shows: `task_update ${task.rufloTaskId ?? ''} in_progress, then this prompt to the Claude Code session: “${plain(text, 140)}…”`,
+    shows: `task_update ${task.rufloTaskId ?? ''} in_progress, then this prompt to the Claude Code session${mission.remote === true ? ' (the mission text came from the connected server and is sent fenced as data)' : ''}: “${plain(text, mission.remote === true ? 4000 : 140)}…”`,
     expect: 'a visible prompt in the transcript; the task in progress',
     note: 'Starts a Claude Code turn on your plan (billed as any turn is); the prompt is visible and Claude records the result with task_complete.',
     run: async () => {
@@ -48,6 +49,40 @@ export function dispatchSpec(state: State, host: Host, mission: MissionRecord, t
       }
 
       inflight.add(task)
+      if (state.options.sharedMcp) {
+        const fail = (error: unknown) => ({ label: `task ${task.id} was not handed over`, ok: false, detail: plain(error instanceof Error ? error.message : String(error), 220) })
+        let updatedId: string | undefined
+        try {
+          task.handouts = (task.handouts ?? 0) + 1
+          const prepare = async () => {
+            const taskId = task.rufloTaskId
+            if (mission.paused || mission.cancelled || taskId === undefined) throw new SharedError('unconfirmed', 'mission or task changed before dispatch')
+            const before = await readTask(host.sharedRuflo, taskId)
+            if (before.status !== 'pending') throw new SharedError('unconfirmed', `${taskId} is ${before.status}; expected pending`)
+            const complete = host.sharedToolName === undefined ? 'task_complete' : host.sharedToolName('task_complete')
+            if (complete === undefined) throw new SharedError('unsupported', 'task_complete on the connected task registration')
+            await sharedMutation(host.sharedRuflo, 'task_update', { taskId, status: 'in_progress', progress: 5 })
+            updatedId = taskId
+            if (mission.paused || mission.cancelled) throw new SharedError('unconfirmed', 'dispatch paused after the task update')
+            // The recording instruction is the prompt's last line, so the mission text above it cannot take these replacements.
+            const cut = text.lastIndexOf('\n') + 1
+            return text.slice(0, cut) + text.slice(cut).replace('the ruflo MCP tool task_complete', `the connected Ruflo MCP tool ${complete}`).replace('call task_update with', `call ${host.sharedToolName?.('task_update') ?? 'task_update'} with`)
+          }
+          if (host.submitSharedPrompt !== undefined) await host.submitSharedPrompt(prepare)
+          else await send(await prepare())
+          task.dispatchedAtMs = Date.now()
+          record(mission, { type: 'task.dispatched', taskId: task.id, status: 'in_progress', evidenceRef: updatedId })
+          mcOf(state).last = { label: `task ${task.id} handed to Claude`, ok: true, detail: 'Connected Ruflo MCP confirmed in_progress; the pane follows task_status.' }
+        } catch (error) {
+          const report = fail(error)
+          if (updatedId !== undefined) report.detail += ` · ${updatedId} read back as in_progress; check its current status before another handoff`
+          mcOf(state).last = report
+        } finally {
+          inflight.delete(task)
+          host.invalidate()
+        }
+        return mcOf(state).last ?? undefined
+      }
       host.after(15_000, () => inflight.delete(task))
       // Every attempt counts, so a task whose hand-out keeps failing is not retried without end (auto-run pauses at MAX_HANDOUTS).
       task.handouts = (task.handouts ?? 0) + 1
@@ -128,9 +163,32 @@ export function cancelSpec(state: State, host: Host, mission: MissionRecord, tas
     expect: 'every open task cancelled',
     note: 'Cancels this mission’s open tasks in the ruflo task store. A task already finished stays finished.',
     run: async () => {
+      if (state.options.sharedMcp) {
+        try {
+          const row = await readMission(host.sharedRuflo, mission.id)
+          const reply = await sharedMutation(host.sharedRuflo, 'mission_request_action', {
+            requestId: `console-cancel-${Date.now().toString(36)}`, missionId: mission.id, expectedRevision: row.revision,
+            action: 'cancel', reason: 'cancelled from the console',
+          })
+          mission.sharedState = plain(recordOf(reply.data)?.state, 30)
+          mission.cancelled = ['cancelRequested', 'cancelled'].includes(mission.sharedState)
+          if (!mission.cancelled) throw new SharedError('unconfirmed', 'mission_get did not confirm cancellation')
+          for (const task of open) {
+            const id = task.rufloTaskId!
+            const current = await readTask(host.sharedRuflo, id)
+            if (current.status !== 'completed' && current.status !== 'cancelled') await sharedMutation(host.sharedRuflo, 'task_cancel', { taskId: id, reason: 'mission cancelled from the console' })
+          }
+          mcOf(state).last = { label: `mission ${mission.id}: cancel recorded`, ok: true, detail: `Connected Ruflo MCP · ${plain(recordOf(reply.data)?.state, 60) || 'cancel request confirmed'}` }
+        } catch (error) {
+          mcOf(state).last = { label: `mission ${mission.id}: cancel not fully confirmed`, ok: false, detail: plain(error instanceof Error ? error.message : String(error), 220) }
+        }
+        host.invalidate()
+        return mcOf(state).last ?? undefined
+      }
       for (const task of open) await host.run(argvOf(state, 'task_cancel', { taskId: task.rufloTaskId, reason: 'mission cancelled from the console' }), 60_000)
 
-      const refused = resultOf((await host.run(argvOf(state, 'mission_request_action', { requestId: `console-cancel-${Date.now().toString(36)}`, missionId: mission.id, expectedRevision: 2, action: 'cancel', reason: 'cancelled from the console' }), 60_000)).stdout)
+      const revision = state.snapshot?.missions?.missions.find(row => row.id === mission.id)?.revision ?? mission.revision
+      const refused = revision === undefined ? null : resultOf((await host.run(argvOf(state, 'mission_request_action', { requestId: `console-cancel-${Date.now().toString(36)}`, missionId: mission.id, expectedRevision: revision, action: 'cancel', reason: 'cancelled from the console' }), 60_000)).stdout)
 
       mission.cancelled = true
       record(mission, { type: 'mission.cancelled', status: 'cancelled', note: refused?.ok === true ? 'record cancelled' : `record: ${plain(String(refused?.message ?? 'not asked'), 100)}` })

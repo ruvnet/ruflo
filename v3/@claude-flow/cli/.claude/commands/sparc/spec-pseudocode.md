@@ -73,7 +73,7 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "spec-pseudocode_context" "important decisions" --namespace spec-pseudocode
+npx @claude-flow/cli@latest memory store --key "spec-pseudocode_context" --value "important decisions" --namespace spec-pseudocode
 
 # Query previous work
 npx @claude-flow/cli@latest memory search --query "spec-pseudocode" --limit 5

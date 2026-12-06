@@ -1,7 +1,7 @@
 {
   "name": "ruflo-protector",
   "description": "Project Anatole: an optional, learning watchdog for unattended agents. Deterministic OWASP-mapped rules, a per-project behavioural baseline, four modes (off, learn, notify, enforce), alerts you can read later.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "repository": "https://github.com/ruvnet/ruflo",
   "author": {
     "name": "ruvnet",
@@ -28,12 +28,7 @@
       "description": "off: do nothing. learn (default): record the baseline and say nothing. notify: alert, never block. enforce: rules marked block deny. A mode set with /protector mode overrides this.",
       "required": false,
       "default": "learn",
-      "options": [
-        "off",
-        "learn",
-        "notify",
-        "enforce"
-      ]
+      "options": ["off", "learn", "notify", "enforce"]
     },
     "autoGraduate": {
       "type": "string",
@@ -41,10 +36,7 @@
       "description": "When the baseline is mature (200 events, 3 sessions, 24 hours), move learn to notify. Never moves to enforce.",
       "required": false,
       "default": "on",
-      "options": [
-        "on",
-        "off"
-      ]
+      "options": ["on", "off"]
     }
   }
 }

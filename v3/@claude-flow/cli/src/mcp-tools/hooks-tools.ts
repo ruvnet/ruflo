@@ -407,13 +407,22 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
       // Native VectorDb otherwise creates ruvector.db in process.cwd().
       const memoryRoot = resolveMemoryRoot(getProjectRoot());
       mkdirSync(memoryRoot, { recursive: true });
+      const storagePath = join(memoryRoot, 'ruvector.db');
+      // The store's contents are rebuilt from the patterns below on every
+      // start, so begin from a new file. Reopening an existing store and
+      // re-inserting its ids corrupts the id→vector mapping in
+      // @ruvector/router 0.1.34 (whole patterns stop matching), and emptying
+      // it with delete() hangs in 0.1.30. See #5240. If the file can't be
+      // removed (another process holds it on Windows), the open below fails
+      // on the lock and we fall back to the JS router, as before.
+      try { unlinkSync(storagePath); } catch { /* missing or in use */ }
       const db = new router.VectorDb({
         dimensions: 384,
         distanceMetric: router.DistanceMetric.Cosine,
         hnswM: 16,
         hnswEfConstruction: 200,
         hnswEfSearch: 100,
-        storagePath: join(memoryRoot, 'ruvector.db'),
+        storagePath,
       });
 
       // Initialize with static + runtime-learned task patterns
@@ -2459,7 +2468,7 @@ export const hooksPretrain: MCPTool = {
         metadata: { source: 'hooks_pretrain', depth },
       }));
       const result = await neural.storeNeuralPatterns(items);
-      patternsIndexed = result.stored;
+      patternsIndexed = result.stored + result.duplicates;
     } catch { /* neural store unavailable */ }
 
     // Back-compat field

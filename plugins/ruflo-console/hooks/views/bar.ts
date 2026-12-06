@@ -148,7 +148,7 @@ export function barParts(state: State, nowMs: number = Date.now()): BarPart[] {
     const { listed, found } = swarmStatusOf(snap.swarm, nowMs, snap.agents)
     const note = listed === found ? '' : ` (${listed} listed, ${found} found)`
 
-    parts.push({ text: found > 0 ? `idle · ${found} agent${found === 1 ? '' : 's'} ready${note}` : listed > 0 ? `swarm, ${listed} listed, none found` : 'swarm, no agents', tone: 'plain', go: 'swarm' })
+    parts.push({ text: snap.swarm.reportedAgentCount !== undefined ? `swarm · ${snap.swarm.reportedAgentCount} active (MCP)` : found > 0 ? `idle · ${found} agent${found === 1 ? '' : 's'} ready${note}` : listed > 0 ? `swarm, ${listed} listed, none found` : 'swarm, no agents', tone: 'plain', go: 'swarm' })
   }
 
   // Standing context, on its own row: the last tool call or event with how long ago (it used to vanish after a minute, taking what Claude

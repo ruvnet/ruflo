@@ -19,7 +19,7 @@ import { dirname, join } from 'path';
 import type { Command, CommandContext, CommandResult, V3Config, CLIError } from './types.js';
 import { CommandParser, commandParser } from './parser.js';
 import { OutputFormatter, output } from './output.js';
-import { resolveTargetCommand } from './command-resolution.js';
+import { findUnknownSubcommand, resolveTargetCommand } from './command-resolution.js';
 import { commands, commandsByCategory, getCommandsByCategory, commandRegistry, getCommand, getCommandAsync, getCommandNames, getLazyCommandNames, hasCommand } from './commands/index.js';
 import { suggestCommand } from './suggest.js';
 import { runStartupUpdateCheck } from './update/index.js';
@@ -119,7 +119,10 @@ export class CLI {
         this.output.setColorEnabled(false);
       }
 
-      if (flags.version || flags.V) {
+      // A subcommand may declare its own string --version (`plugins install --version 1.2.3`,
+      // `phone setup --version 1.0.0`); only a bare --version asks for the CLI version.
+      const commandVersionValue = typeof flags.version === 'string' && commandPath.length > 0;
+      if ((flags.version || flags.V) && !commandVersionValue) {
         this.showVersion();
         return;
       }
@@ -302,6 +305,24 @@ export class CLI {
       const resolved = resolveTargetCommand(command, commandPath, positional);
       const targetCommand = resolved.target;
       const subcommandArgs = resolved.args;
+
+      const unknownSubcommand = findUnknownSubcommand(targetCommand, subcommandArgs, Boolean(flags.start));
+      if (unknownSubcommand) {
+        const resolvedPath = commandPath.length > 1
+          ? commandPath
+          : [...commandPath, ...positional.slice(0, positional.length - subcommandArgs.length)];
+        const typedPath = [...resolvedPath, ...unknownSubcommand.path];
+        this.output.printError(`Unknown subcommand: ${typedPath.join(' ')} ${unknownSubcommand.word}`);
+        const availableSubcommands = unknownSubcommand.target.subcommands!
+          .filter((subcommand) => !subcommand.hidden)
+          .map((subcommand) => subcommand.name);
+        const { message, suggestions } = suggestCommand(unknownSubcommand.word, availableSubcommands);
+        if (suggestions.length > 0) {
+          this.output.writeln(this.output.dim(`  ${message}`));
+        }
+        this.output.writeln(this.output.dim(`  Run "${this.name} ${typedPath.join(' ')} --help" for available subcommands.`));
+        process.exit(1);
+      }
 
       // Validate flags
       const validationErrors = this.parser.validateFlags(flags, targetCommand);

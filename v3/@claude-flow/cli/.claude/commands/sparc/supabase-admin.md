@@ -341,7 +341,7 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "supabase-admin_context" "important decisions" --namespace supabase-admin
+npx @claude-flow/cli@latest memory store --key "supabase-admin_context" --value "important decisions" --namespace supabase-admin
 
 # Query previous work
 npx @claude-flow/cli@latest memory search --query "supabase-admin" --limit 5
