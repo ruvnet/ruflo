@@ -367,6 +367,9 @@ sudo apt-get install libsqlite3-dev
 # RHEL/Fedora
 sudo yum install sqlite-devel
 
+# SLES/openSUSE
+sudo zypper install sqlite3-devel
+
 # Then install
 npm install @claude-flow/memory
 ```
