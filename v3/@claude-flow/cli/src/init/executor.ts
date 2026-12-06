@@ -38,7 +38,7 @@ import { recordMemoryPackagePath } from './memory-package-resolver.js';
 import { COMMONJS_COMPANION_HELPERS, ensureCommonJsCompanions } from './helper-companions.js';
 import { scanSettingsForRisk, formatRiskFindingsAsWarnings, RISKY_SETTINGS_HINT, type RiskySettingsMode } from './settings-risk-scanner.js';
 import { applyRiskyMode, checkInitTrust, checkRiskySettings, type RiskySettingsGate } from './risky-settings-gate.js';
-import { AUTO_MEMORY_HOOK_TIMEOUT_S, GIT_ROOT_STATUSLINE_CMD, helperHookCommand, helperScopeFor, helperStatusLineCommand, pinToUserHelpers } from './helper-commands.js';
+import { AUTO_MEMORY_HOOK_TIMEOUT_S, GIT_ROOT_STATUSLINE_CMD, helperHookCommand, helperScopeFor, helperStatusLineCommand, isRufloHelperCommand, pinToUserHelpers } from './helper-commands.js';
 
 /**
  * Skills to copy based on configuration
@@ -547,6 +547,14 @@ export function mergeSettingsForUpgrade(
         if (!Array.isArray(group.hooks)) continue;
         group.hooks = group.hooks.filter((h) => {
           if (typeof h?.command !== 'string') return true;
+          if (eventName === 'SubagentStart' && isRufloHelperCommand(h.command, 'hook-handler.cjs', 'status')) {
+            h.command = localHookCmd('subagent-start');
+            return true;
+          }
+          if (eventName === 'SubagentStop' && isRufloHelperCommand(h.command, 'hook-handler.cjs', 'post-task')) {
+            h.command = localHookCmd('subagent-stop');
+            return true;
+          }
           // A user-level probe ruflo generated earlier is re-pinned to HOME.
           const pinned = scope === 'user' ? pinToUserHelpers(h.command) : null;
           if (pinned) {
@@ -565,6 +573,15 @@ export function mergeSettingsForUpgrade(
           return !BROKEN_NPX_LATEST_RE.test(h.command);
         });
       }
+    }
+    const startGroups = mergedHooks.SubagentStart as Array<{ hooks?: Array<{ command?: string }> }> | undefined;
+    const hasSubagentStart = startGroups?.some(group => group.hooks?.some(h =>
+      typeof h.command === 'string' && isRufloHelperCommand(h.command, 'hook-handler.cjs', 'subagent-start')));
+    const stopGroups = mergedHooks.SubagentStop as unknown[] | undefined;
+    if (hasSubagentStart && (!Array.isArray(stopGroups) || stopGroups.length === 0)) {
+      mergedHooks.SubagentStop = [{ hooks: [{
+        type: 'command', command: localHookCmd('subagent-stop'), timeout: 5000,
+      }] }];
     }
   }
 

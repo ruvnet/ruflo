@@ -1,0 +1,4 @@
+{
+  "description": "The AgentBBS federation mod (the guard on federation_bbs_*, /bbs-mod, the status file) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin's skills are unaffected. See plugins/ruflo-bbs-federation/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
+}

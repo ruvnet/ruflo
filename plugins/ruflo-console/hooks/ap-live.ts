@@ -97,7 +97,11 @@ export const AUTOPILOT_WINDOWS_REFUSAL = 'Autopilot is not yet available on Wind
 export function wireAutopilot(state: State, host: Host, deps: { toolCheck?: ToolCheck } = {}): void {
   hosts.set(state, host)
   active = state
-  checks.set(state, deps.toolCheck)
+  checks.set(state, deps.toolCheck === undefined ? undefined : (tool, input) => {
+    if (!state.options.sharedMcp || tool !== 'mcp__plugin_ruflo-core_ruflo__task_update') return deps.toolCheck!(tool, input)
+    const name = host.sharedToolName?.('task_update')
+    return name === undefined ? Promise.resolve({ decision: 'deny' }) : deps.toolCheck!(name, input)
+  })
 
   const store = storeOf(state)
 

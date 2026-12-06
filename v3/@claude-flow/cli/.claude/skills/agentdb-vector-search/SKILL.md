@@ -74,46 +74,38 @@ npx agentdb@latest stats ./vectors.db
 
 ## Quick Start with API
 
+There is no `createAgentDBAdapter` factory; use the `AgentDB` class and its controllers below.
+
 ```typescript
-import { createAgentDBAdapter, computeEmbedding } from 'agentic-flow/reasoningbank';
+import { AgentDB } from 'agentdb';
 
-// Initialize with vector search optimizations
-const adapter = await createAgentDBAdapter({
+const db = new AgentDB({
   dbPath: '.agentdb/vectors.db',
-  enableLearning: false,       // Vector search only
-  enableReasoning: true,       // Enable semantic matching
-  quantizationType: 'binary',  // 32x memory reduction
-  cacheSize: 1000,             // Fast retrieval
+  vectorDimension: 384,
+});
+await db.initialize();
+
+// ReflexionMemory embeds the episode and stores it in AgentDB's vector backend.
+const reflexion = db.getController('reflexion');
+await reflexion.storeEpisode({
+  sessionId: 'vector-search-demo',
+  task: 'The quantum computer achieved 100 qubits',
+  output: 'A document about quantum-computing progress',
+  critique: 'Relevant to technology searches',
+  reward: 1,
+  success: true,
+  tags: ['technology', 'quantum'],
+  metadata: { category: 'quantum', date: '2025-01-15' },
 });
 
-// Store document with embedding
-const text = "The quantum computer achieved 100 qubits";
-const embedding = await computeEmbedding(text);
-
-await adapter.insertPattern({
-  id: '',
-  type: 'document',
-  domain: 'technology',
-  pattern_data: JSON.stringify({
-    embedding,
-    text,
-    metadata: { category: "quantum", date: "2025-01-15" }
-  }),
-  confidence: 1.0,
-  usage_count: 0,
-  success_count: 0,
-  created_at: Date.now(),
-  last_used: Date.now(),
-});
-
-// Semantic search with MMR (Maximal Marginal Relevance)
-const queryEmbedding = await computeEmbedding("quantum computing advances");
-const results = await adapter.retrieveWithReasoning(queryEmbedding, {
-  domain: 'technology',
+const results = await reflexion.retrieveRelevant({
+  task: 'quantum computing advances',
   k: 10,
-  useMMR: true,              // Diverse results
-  synthesizeContext: true,    // Rich context
+  onlySuccesses: true,
 });
+
+console.log(results);
+await db.close();
 ```
 
 ## Core Features
@@ -211,25 +203,38 @@ npx agentdb@latest benchmark
 
 AgentDB provides multiple quantization strategies for memory efficiency:
 
-### Binary Quantization (32x reduction)
+### Scalar 8-bit
 ```typescript
-const adapter = await createAgentDBAdapter({
-  quantizationType: 'binary',  // 768-dim → 96 bytes
-});
+import { createScalar8BitStore } from 'agentdb';
+
+const scalar8 = createScalar8BitStore(768, 'cosine');
+const vector = Float32Array.from({ length: 768 }, () => Math.random());
+scalar8.insert('document-1', vector, { source: 'docs' });
+const scalar8Results = scalar8.search(vector, 5);
 ```
 
-### Scalar Quantization (4x reduction)
+### Scalar 4-bit
 ```typescript
-const adapter = await createAgentDBAdapter({
-  quantizationType: 'scalar',  // 768-dim → 768 bytes
-});
+import { createScalar4BitStore } from 'agentdb';
+
+const scalar4 = createScalar4BitStore(768, 'cosine');
+const vector = Float32Array.from({ length: 768 }, () => Math.random());
+scalar4.insert('document-1', vector, { source: 'docs' });
+const scalar4Results = scalar4.search(vector, 5);
 ```
 
-### Product Quantization (8-16x reduction)
+### Product Quantization
 ```typescript
-const adapter = await createAgentDBAdapter({
-  quantizationType: 'product',  // 768-dim → 48-96 bytes
-});
+import { createProductQuantizedStore } from 'agentdb';
+
+const product = createProductQuantizedStore(768, 8, 256, 'cosine');
+const trainingVectors = Array.from(
+  { length: 256 },
+  () => Float32Array.from({ length: 768 }, () => Math.random()),
+);
+await product.train(trainingVectors);
+product.insert('document-1', trainingVectors[0], { source: 'docs' });
+const productResults = product.search(trainingVectors[1], 5);
 ```
 
 ## Distance Metrics
@@ -265,7 +270,7 @@ npx agentdb@latest query ./db.sqlite "[...]" -m dot
 ## Performance Tips
 
 1. **Enable HNSW indexing**: Automatic with AgentDB, 10-100x faster
-2. **Use quantization**: Binary (32x), Scalar (4x), Product (8-16x) memory reduction
+2. **Use quantization**: Choose `createScalar8BitStore`, `createScalar4BitStore`, or `createProductQuantizedStore`
 3. **Batch operations**: 500x faster for bulk inserts
 4. **Match dimensions**: 1536 (OpenAI), 768 (sentence-transformers), 384 (MiniLM)
 5. **Similarity threshold**: Start at 0.7 for quality, adjust based on use case
@@ -282,9 +287,10 @@ npx agentdb@latest stats ./vectors.db
 ```
 
 ### Issue: High memory usage
-```bash
-# Enable binary quantization (32x reduction)
-# Use in adapter: quantizationType: 'binary'
+```typescript
+// Use a quantized store; see "Quantization Options" above.
+import { createScalar8BitStore } from 'agentdb';
+const store = createScalar8BitStore(768, 'cosine');
 ```
 
 ### Issue: Poor relevance
@@ -293,7 +299,7 @@ npx agentdb@latest stats ./vectors.db
 npx agentdb@latest query ./db.sqlite "[...]" -t 0.8  # Higher threshold
 
 # Or use MMR for diverse results
-# Use in adapter: useMMR: true
+npx agentdb@latest vector-search <db> "<vector>" -k 10 --mmr 0.5
 ```
 
 ### Issue: Wrong dimensions

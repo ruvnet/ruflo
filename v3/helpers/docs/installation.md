@@ -41,6 +41,10 @@ sudo apt install git jq curl nodejs npm
 
 # For CentOS/RHEL
 sudo yum install git jq curl nodejs npm
+
+# For SLES/openSUSE
+sudo zypper refresh
+sudo zypper install git jq curl nodejs npm
 ```
 
 #### Installation
@@ -280,6 +284,9 @@ export PATH="$PATH:$(pwd)/.claude/helpers"
 # Install missing tools
 ## Ubuntu/Debian
 sudo apt install git jq nodejs npm
+
+## SLES/openSUSE
+sudo zypper install git jq nodejs npm
 
 ## macOS
 brew install git jq node

@@ -1,6 +1,6 @@
 {
   "name": "claude-flow",
-  "version": "3.80.7",
+  "version": "3.83.0",
   "workspaces": [
     "v3/@claude-flow/codex",
     "v3/@claude-flow/mcp",
@@ -73,9 +73,9 @@
     "@claude-flow/codex": "3.0.8",
     "@claude-flow/mcp": "3.1.6",
     "@claude-flow/neural": "3.1.2",
-    "@claude-flow/plugin-agent-federation": "1.0.7",
+    "@claude-flow/plugin-agent-federation": "1.0.8",
     "@claude-flow/security": "3.0.7",
-    "@claude-flow/shared": "3.0.10",
+    "@claude-flow/shared": "3.0.11",
     "@electron/asar": "^4.3.1",
     "@iarna/toml": "^2.2.5",
     "@noble/ed25519": "2.3.0",

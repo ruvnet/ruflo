@@ -1,8 +1,3 @@
-/**
- * Runs what the person asked for: a palette entry, a claims button, an approval. A change waits for a confirm (y, or
- * `/ruflo yes`) and then runs one fixed argv through the ruflo CLI, after which the disk is re-read to say whether it
- * took; a read runs at once and shows what it printed. Nothing reaches `$` but through the Host.
- */
 import { LONG_TEXT_MAX } from './full-text'
 import { textRefusal } from './ops'
 import type { ActionSpec } from './actions'
@@ -17,6 +12,8 @@ import { outputLines } from './ops'
 import { filterPalette, paletteEntries, textOfQuery, type PaletteEntry } from './palette'
 import { COLD_TIMEOUT_MS, explainFailure, FIRST_RUN_LABEL, forgetLauncher, resolveLauncher } from './launcher'
 import type { Pending, State } from './state'
+import { runShared, sharedAction } from './data/shared-actions'
+import { CLI_PREFIXES } from './state'
 import { prettyLines } from './result-lines'
 
 export const PENDING_TTL_MS = 30_000
@@ -85,23 +82,19 @@ export function createRunner(state: State, host: Host, deps: RunnerDeps): Runner
   }
 
   async function execute(spec: ActionSpec): Promise<void> {
-    // A harness run reports into the terminal and may take minutes: it does not hold the other buttons.
     if (spec.run !== undefined) {
       // The outcome slot as this run starts. Every writer replaces the object (never edits it), so "still this object" means no other
       // action reported meanwhile: exact, where comparing millisecond stamps let a same-millisecond result be overwritten.
       const outcomeAtStart = state.outcome
       const running = spec.run()
 
-      // A run that answers how it ended becomes the outcome when it ends, however long after the confirm that is: the page shows it on its
       // own panel, and this is the one place console_state and `/ruflo yes` read (a long mission create used to leave an older result there).
-      // One outcome per action: when another action reported meanwhile, its outcome stays, and this one goes to the Events feed instead.
       background = running.then(report => {
         if (report === undefined || report === null) return
         if (state.outcome === outcomeAtStart) say(report.label, report.ok, report.detail, report.lines)
         else record(state.events, [{ atMs: Date.now(), kind: 'tools', text: `${report.ok ? '✓' : '✗'} ${plain(report.label, 80)}: ${plain(report.detail, 160)} (finished after a newer result)` }])
       }, () => undefined)
 
-      // A read that runs its own command (a skills search) is waited on, so `/ruflo run` answers with what it found.
       if (spec.isReadOnly === true) await running
 
       return
@@ -126,21 +119,22 @@ export function createRunner(state: State, host: Host, deps: RunnerDeps): Runner
       }
       if (prep !== null && prep !== undefined) spec = { ...spec, ...prep }
 
-      // A CLI action picks its launcher once per session; a cold npx download gets a long limit and says it is a first run.
-      const launcher = spec.argv === undefined ? await resolveLauncher(host, state) : null
+      const prefix = CLI_PREFIXES[state.options.cli]
+      const args = spec.argv !== undefined && prefix.every((arg, i) => spec.argv?.[i] === arg) ? spec.argv.slice(prefix.length) : spec.argv ?? spec.args
+      const shared = state.options.sharedMcp ? sharedAction(args, state.snapshot?.swarm?.id) : null
+      const launcher = spec.argv === undefined && shared === null ? await resolveLauncher(host, state) : null
       const argv = spec.argv ?? [...(launcher?.prefix ?? []), ...spec.args]
       const isCold = launcher?.kind === 'cold'
 
       lastArgv = argv
 
       if (isCold) say(spec.label, true, FIRST_RUN_LABEL)
-      const result = spec.write !== undefined
+      const result = shared !== null
+        ? await runShared(host.sharedRuflo, shared, spec.isReadOnly === true)
+        : spec.write !== undefined
         ? await writeVia('host-fs', host, { ...spec.write, timeoutMs: spec.timeoutMs ?? 10_000 })
         : await host.run(argv, isCold ? Math.max(spec.timeoutMs ?? 0, COLD_TIMEOUT_MS) : spec.timeoutMs ?? 90_000, spec.stdin)
 
-      // A verdict command's "found something" exit with its JSON answer is an answer (`spec.findings`): the CLI was
-      // reached, so the launcher is kept, and the run is not a failure. Any other non-zero exit is one.
-      // The answer counts only when it is complete, nothing outside it reports a failure (judgeFindings), and it agrees
       // with the exit: a "found something" exit whose answer found nothing is not consistent, so it stays a failure.
       const judged = judgeFindings(spec.findings, result)
       const verdict = judged.answer
@@ -148,43 +142,41 @@ export function createRunner(state: State, host: Host, deps: RunnerDeps): Runner
       const inconsistent = verdict !== null && !isFinding && spec.findings?.exits.includes(result.exitCode) === true ? `exit ${result.exitCode}, but its answer does not say it found something` : undefined
       const answered = result.exitCode === 0 || isFinding
 
-      if (!answered) forgetLauncher(state)
+      if (!answered && shared === null) forgetLauncher(state)
       const answer = /"success"\s*:\s*(true|false)/.exec(result.stdout)?.[1]
       const error = /"error"\s*:\s*"([^"]{0,160})"/.exec(result.stdout)?.[1] ?? /\[ERROR\]\s*(.{0,160})/.exec(result.stdout)?.[1]
-      // A verdict answer is judged by its own top-level keys: it quotes the hostile text, so a substring search would fail it.
-      // Other output keeps the substring checks; `mcp exec` wraps a tool's failure as `"isError": true` with its message escaped inside.
-      const ok = answered && (verdict !== null ? !answerFailed(verdict) : answer !== 'false' && error === undefined && !/"isError"\s*:\s*true/.test(result.stdout))
-      const why = () => explainFailure(argv, result) ?? ((result.exitCode !== 0 ? judged.reason ?? inconsistent : undefined) || failureReason(result) || `exit ${result.exitCode}`)
-      // A reader sees the answer itself when there is one, so a banner object printed before it is not what it draws.
+      const ok = shared !== null ? answered : answered && (verdict !== null ? !answerFailed(verdict) : answer !== 'false' && error === undefined && !/"isError"\s*:\s*true/.test(result.stdout))
+      const why = () => shared !== null && result.stderr !== '' ? result.stderr : explainFailure(argv, result) ?? ((result.exitCode !== 0 ? judged.reason ?? inconsistent : undefined) || failureReason(result) || `exit ${result.exitCode}`)
       const shown = verdict !== null ? JSON.stringify(verdict) : result.stdout
       let head: string | undefined
 
-      // A lab run's output goes to the lab's result panel, scrolled from its top; the footer keeps the one-line outcome.
       if (spec.lab !== undefined) {
-        const lines = prettyLines(spec.read?.(shown, result.stderr, ok) ?? (spec.lines ?? ((out, err) => labLines(spec.lab ?? '', out, err)))(shown, result.stderr))
+        const lines = prettyLines(shared !== null && !ok ? [why()] : spec.read?.(shown, result.stderr, ok) ?? (spec.lines ?? ((out, err) => labLines(spec.lab ?? '', out, err)))(shown, result.stderr))
 
         panel.result = { id: spec.lab, label: spec.label, ok, exitCode: result.exitCode, ...(spec.note !== undefined && { note: spec.note }), lines, atMs: Date.now() }
         state.select.item = 0
         head = lines[0] === undefined ? undefined : plain(lines[0], 120)
       }
-      // The one-line outcome carries the verdict, so `console_run` and `console_state` answer with it (UNSAFE · 2 threats).
       const said = isFinding ? `answered: ${head ?? 'findings in its JSON'} (exit ${result.exitCode} means it found something)` : head !== undefined ? `answered: ${head}` : null
-      // Keyed on the exit, not on `ok`: relay text in a read may carry an "error" key of its own.
       if (answered) spec.onOutput?.(result.stdout)
 
       if (spec.isReadOnly === true) {
-        say(spec.label, ok, ok ? said ?? 'the ruflo CLI answered:' : why(), spec.lab === undefined ? outputLines(result.stdout) : undefined)
+        say(spec.label, ok, ok ? said ?? (shared !== null ? 'the connected Ruflo MCP answered' : 'the ruflo CLI answered:') : why(), spec.lab === undefined ? outputLines(result.stdout) : undefined)
 
+        return
+      }
+
+      if (shared !== null) {
+        if (ok) await deps.freshRead()
+        say(spec.label, ok, ok ? 'Connected Ruflo MCP · write confirmed by read-back' : why(), ok && spec.lab === undefined ? outputLines(result.stdout) : undefined)
         return
       }
 
       await deps.freshRead()
 
-      const verifiedOnce = () => (spec.verify === undefined || state.snapshot === null ? 'n/a' : spec.verify(state.snapshot) ? 'yes' : 'no')
+      const verifiedOnce = (): 'n/a' | 'yes' | 'no' => (spec.verify === undefined || state.snapshot === null ? 'n/a' : spec.verify(state.snapshot) ? 'yes' : 'no')
       let verified = spec.verifyLocal !== undefined ? (ok && (await spec.verifyLocal(host)) ? 'yes' : 'no') : verifiedOnce()
 
-      // The CLI can return before its state file lands: when the run succeeded but the file is not there yet, look once more a second later.
-      // `n/a` here means the snapshot had not loaded (null) rather than "no verifier"; retry only when the verifier is defined.
       if ((verified === 'no' || (verified === 'n/a' && spec.verify !== undefined)) && ok && spec.verifyLocal === undefined) {
         await new Promise<void>(resolve => void host.after(VERIFY_RETRY_MS, resolve))
         await deps.freshRead()
@@ -299,7 +291,8 @@ export function createRunner(state: State, host: Host, deps: RunnerDeps): Runner
     }
 
     // Withdrawing and asking again is not a loop Claude can run: the same ask waits out a cooldown after its withdrawal.
-    const withdrawn = byModel ? withdrawals.find(entry => entry.label === spec.label && Date.now() - entry.atMs < REASK_COOLDOWN_MS) : undefined
+    const label = spec.label
+    const withdrawn = byModel ? withdrawals.find(entry => entry.label === label && Date.now() - entry.atMs < REASK_COOLDOWN_MS) : undefined
 
     if (withdrawn !== undefined) {
       say('not queued', false, `Claude withdrew this same ask ${Math.round((Date.now() - withdrawn.atMs) / 1000)} s ago: wait ${REASK_COOLDOWN_MS / 1000} s, or leave it to the person`)
@@ -330,6 +323,11 @@ export function createRunner(state: State, host: Host, deps: RunnerDeps): Runner
     const isDirect = isDirectRun && state.control.viaModel && spec.byModel !== true
     // The Claude call that started this ask: named by the spec when the ask landed later, else the call whose synchronous start is running now.
     const byCall = byModel ? (spec.byCall ?? (state.control.viaModel ? (state.control.callTag ?? undefined) : undefined)) : undefined
+    const shared = state.options.sharedMcp ? sharedAction(spec.args, state.snapshot?.swarm?.id) : null
+    if (shared !== null) {
+      spec = { ...spec, shows: `Connected Ruflo MCP · ${shared.tool} ${JSON.stringify(shared.args)}`, expect: 'the connected Ruflo MCP result and read-back' }
+      if (/\.claude-flow\/|claims\.json|store\.json/.test(spec.note ?? '') && !/COSTS MONEY|DELETES/.test(spec.note ?? '')) spec.note = undefined
+    }
     const pending: Pending = { id: asks, view: state.view, ...(isDirect && { origin: 'console_run' as const }), ...(byCall !== undefined && { byCall }), ...(kind !== null && { rememberKey: kind }), ...(spec.scope !== undefined && { scope: spec.scope }), label: spec.label, args: spec.args, expect: spec.expect, askedAtMs: Date.now(), source: byModel ? 'claude' : 'you', ...(spec.shows !== undefined && { shows: spec.shows }), ...(spec.note !== undefined && { note: spec.note }), ...(spec.declared !== undefined && { declared: spec.declared }) }
 
     // Claude's ask that was screened first lands after every tool call of Claude's returned, so no call is left to gate it: the level and Stop are

@@ -8,6 +8,7 @@ import { output } from '../output.js';
 import { select, input } from '../prompt.js';
 import { configManager, parseConfigValue } from '../services/config-file-manager.js';
 import * as path from 'path';
+import { DEFAULT_MEMORY_BACKEND, memoryBackendNotAppliedMessage } from '../memory/memory-root.js';
 
 // Init configuration
 const initCommand: Command = {
@@ -147,7 +148,7 @@ const setCommand: Command = {
   ],
   examples: [
     { command: 'claude-flow config set swarm.maxAgents 20', description: 'Set max agents' },
-    { command: 'claude-flow config set -k memory.backend -v agentdb', description: 'Set memory backend' }
+    { command: 'claude-flow config set -k memory.persistPath -v data/memory', description: 'Set memory store location' }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const key = (ctx.flags.key ?? ctx.args[0]) as string | undefined;
@@ -162,7 +163,12 @@ const setCommand: Command = {
       const parsedValue = parseConfigValue(String(value));
       configManager.set(ctx.cwd, key, parsedValue);
       output.writeln(`Set ${key} = ${value}`);
-      return { success: true };
+      // #5157: the memory store has no backend selector, so a backend other
+      // than what actually runs would be stored and silently ignored.
+      const notApplied = (key === 'memory.backend' || key === 'memory.type')
+        && String(value).trim() !== DEFAULT_MEMORY_BACKEND;
+      if (notApplied) output.printWarning(memoryBackendNotAppliedMessage(String(value)));
+      return { success: true, ...(notApplied ? { data: { key, value, applied: false } } : {}) };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       output.printError(message);
@@ -393,7 +399,7 @@ const importCommand: Command = {
     }
 
     try {
-      configManager.importFrom(ctx.cwd, file);
+      configManager.importFrom(ctx.cwd, file, ctx.flags.merge === true);
       output.writeln(`Configuration imported from: ${path.resolve(ctx.cwd, file)}`);
       return { success: true };
     } catch (err: unknown) {

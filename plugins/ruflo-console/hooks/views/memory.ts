@@ -52,7 +52,7 @@ function namespaceRows(ctx: Ctx, spaces: Namespaces | null): RenderElement[] {
   }
 
   if (spaces.byName.length === 0) {
-    rows.push(text(ctx, 'no entries: store one below (▸ store), or import your Claude memories (IMPORT CLAUDE)', { dimColor: true }))
+    rows.push(text(ctx, (state.options.sharedMcp ? 'empty · memory_list · use Store to add an entry' : 'no entries: store one below (▸ store), or import your Claude memories (IMPORT CLAUDE)'), { dimColor: true }))
 
     return rows
   }
