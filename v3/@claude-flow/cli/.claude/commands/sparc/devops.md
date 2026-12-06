@@ -102,8 +102,8 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "devops_context" "important decisions" --namespace devops
+npx @claude-flow/cli@latest memory store --key "devops_context" --value "important decisions" --namespace devops
 
 # Query previous work
-npx @claude-flow/cli@latest memory query "devops" --limit 5
+npx @claude-flow/cli@latest memory search --query "devops" --limit 5
 ```

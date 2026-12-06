@@ -2,6 +2,12 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.17.7 — 2026-11-30
+- fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: the mod needs Claude Code's function hooks, so its routing and guard do not run on Codex, as before. Claude Code is unchanged.
+
+## 0.17.6 — 2026-11-28
+- fix: the dangerous-command guard reads a home-wide operand as a root (#5176): a recursive force delete of `~`, `~/`, `~user`, `$HOME`, `${HOME}` or `"$HOME"/*` is refused, as `/` and `/*` already were. A path below home (`~/build`) is still allowed. Same change in both classic `hook-handler.cjs` copies and the generated fallback.
+
 ## 0.17.5 — 2026-11-22
 - fix: a test, build or lint command that exits 0 without checking anything is no longer a learning-loop verifier, so the turn is not recorded as verified-success (#5067): help and version (`npm test --help`, `tsc -v`), listings (`npx vitest list`, `npx jest --listTests`, `pytest --collect-only`, `cargo nextest list`, `go test -list`, `dotnet test -t`), dry runs and config dumps (`make -n`, `tsc -b --dry`, `eslint --env-info`), compile-only runs (`cargo test --no-run`, `go test -c`) and `--if-present` scripts. Commands are read as bash splits them, so a real run whose quoted arguments contain those words still verifies, and a command with a shell comment is refused (`npm run build # && npm test` runs only the build).
 - fix: the verifier command kept as evidence is screened for secret shapes, as given and as stored; one that carries a secret keeps its kind and outcome and is stored as `[redacted]`.

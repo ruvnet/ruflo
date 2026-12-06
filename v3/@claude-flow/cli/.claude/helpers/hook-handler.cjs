@@ -793,8 +793,10 @@ function claimSideEffectEvent(family, stdinData, event) {
   if (/^(1|true|yes|on)$/i.test(process.env.RUFLO_DISABLE_HOOK_DEDUP || '')) return true;
   try {
     const crypto = require('crypto');
-    const eventId = event?.tool_use_id || event?.toolUseId ||
-      event?.session_id || event?.sessionId || event?.hook_event_id;
+    // #5176: a session id names one event only for session-end. Keyed on it, every post-edit after
+    // the first in a session (a payload without a tool_use_id) was dropped as a duplicate.
+    const sessionKey = family === 'session-end' ? (event?.session_id || event?.sessionId) : undefined;
+    const eventId = event?.tool_use_id || event?.toolUseId || sessionKey || event?.hook_event_id;
     const payloadIdentity = eventId
       ? `event:${eventId}`
       : `payload:${(stdinData || '').trim()}|bucket:${Math.floor(Date.now() / 2000)}`;
@@ -882,7 +884,8 @@ async function main() {
     if (!hi || typeof hi !== 'object') return false;
     const tr = hi.tool_response != null ? hi.tool_response : (hi.toolResponse != null ? hi.toolResponse : hi.result);
     if (tr == null) return false;
-    if (typeof tr === 'string') return /\b(error|failed|failure|exception|not found|no such|permission denied|traceback)\b/i.test(tr);
+    // #5176: a leading error word, <tool_use_error> or an OS message; "Updated error handling" is a success.
+    if (typeof tr === 'string') return /^\s*(?:error|failed|failure|fatal|exception|traceback)\b|<tool_use_error>|\b(?:command not found|no such file or directory|permission denied)\b/i.test(tr);
     if (typeof tr === 'object') {
       if (tr.is_error === true || tr.isError === true || tr.success === false || tr.error != null) return true;
       const code = tr.exit_code != null ? tr.exit_code : (tr.exitCode != null ? tr.exitCode : tr.code);
@@ -1006,7 +1009,9 @@ const handlers = {
     // Only a non-empty string counts as the command (#2017, #4743): input that
     // arrived late, did not parse, or carried no command blocks instead of passing.
     if (stdinUnparsable) blockPreBash('pre-bash could not parse the hook input');
-    const raw = [hookInput.command, toolInput.command, prompt].find((c) => typeof c === 'string' && c.trim());
+    // Only the stdin payload names the command (#5166): `prompt` falls back to process.env.PROMPT, which
+    // cmd.exe always sets ($P$G), so an empty payload validated that text instead of blocking.
+    const raw = [hookInput.command, toolInput.command, hookInput.prompt].find((c) => typeof c === 'string' && c.trim());
     if (!raw) blockPreBash('pre-bash received no command to validate');
     const cmd = raw.toLowerCase();
     const dangerous = ['rm -rf /', 'format c:', 'del /s /q c:\\', ':(){:|:&};:'];
@@ -1017,7 +1022,10 @@ const handlers = {
       let word = '', mask = '', quote = '', started = false, redirect = false
       let ansiNul = false // a NUL inside $'...' ends that string, as in bash
       let inRm = false, optionsEnded = false, recursive = false, force = false, root = false
-      const isRoot = (operand) => {
+      // A home-wide operand is a root too (#5176): ~, ~user, $home and ${home} name a directory the shell
+      // fills in, so a recursive delete of ~, ~/ or "$HOME"/* reads as one of /, / or /*. A path below it (~/build) is not.
+      const isRoot = (raw) => {
+        const operand = raw.replace(/^(?:~[^/]*|\$home(?![a-z0-9_])|\$\{home\})/, '/')
         if (!operand.startsWith('/')) return false
         const parts = []
         for (const part of operand.split('/')) {
@@ -1307,12 +1315,35 @@ const handlers = {
       }
       return false
     }
+    // Wiping or formatting a whole Windows drive (#5166): cmd's format and rd/rmdir /s, and PowerShell's
+    // Remove-Item (or an alias) with -Recurse, aimed at a drive root: c:\, c:/, c:, "c:\" or c:\*. A path below
+    // the root (c:\temp) is not matched, nor is Format-Table. The command arrives lowercased.
+    function windowsDriveWipe(command) {
+      const start = /(?:^|[\s;&|(])/.source
+      const drive = /["']?[a-z]:[\\/]?\*?["']?(?=\s|$|[;&|)])/.source
+      const flags = /(?:\s+\/[a-z])*/.source
+      if (new RegExp(start + /format(?:\.com)?\s+[a-z]:/.source).test(command)) return 'format <drive>'
+      if (new RegExp(start + /(?:rd|rmdir)/.source + flags + /\s+\/s/.source + flags + /\s+/.source + drive).test(command) ||
+        new RegExp(start + /(?:rd|rmdir)\s+/.source + drive + flags + /\s+\/s\b/.source).test(command)) return 'rd /s <drive>'
+      const remove = new RegExp(start + /(?:remove-item|ri|rm|del|erase|rmdir|rd)\b([^;&|\n]*)/.source, 'g')
+      const recurse = /(?:^|\s)-r(?:e|ec|ecu|ecur|ecurs|ecurse)?\b/
+      const target = new RegExp(/(?:^|\s)/.source + drive)
+      for (let m = remove.exec(command); m; m = remove.exec(command)) {
+        if (recurse.test(m[1]) && target.test(m[1])) return 'Remove-Item -Recurse <drive>'
+      }
+      return ''
+    }
     for (const d of dangerous) {
       if (d === 'rm -rf /' ? hasRootDelete(cmd) : d === ':(){:|:&};:' ? hasForkBomb(cmd) : cmd.includes(d)) {
         console.error(`[BLOCKED] Dangerous command detected: ${d}`);
         // Claude Code PreToolUse: exit 2 blocks execution; exit 1 is non-blocking.
         process.exit(2);
       }
+    }
+    const driveWipe = windowsDriveWipe(cmd);
+    if (driveWipe) {
+      console.error(`[BLOCKED] Dangerous command detected: ${driveWipe}`);
+      process.exit(2);
     }
     console.log('[OK] Command validated');
   },

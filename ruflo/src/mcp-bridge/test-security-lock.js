@@ -9,7 +9,7 @@
  *   2. Public bind without `MCP_AUTH_TOKEN` calls `process.exit(1)` at boot (Phase 1b)
  *   3. `requireAuth` middleware exists and is mounted with `app.use(requireAuth)` (Phase 1c)
  *   4. `requireAuth` uses `timingSafeEqual` (constant-time compare)
- *   5. `executeTool` denies terminal_execute unless `MCP_ENABLE_TERMINAL === "true"` (Phase 1d + 2a)
+ *   5. `executeTool` refuses any tool the capability policy (tool-policy.js) does not allow (Phase 1d + 2a)
  *   6. CORS respects `MCP_CORS_ORIGIN` allowlist (Phase 3b)
  *   9. Both production images use the supported Node 24 LTS line (#2847)
  *
@@ -54,9 +54,9 @@ const CHECKS = [
     hint: "auth compare must use timingSafeEqual (Phase 1c)",
   },
   {
-    id: "5. terminal-gate-server-side",
-    rx: /MCP_ENABLE_TERMINAL[\s\S]*?executeTool[\s\S]*?TOOL_DISABLED|executeTool[\s\S]*?MCP_ENABLE_TERMINAL[\s\S]*?TOOL_DISABLED/,
-    hint: "terminal_execute must be denied at executeTool unless MCP_ENABLE_TERMINAL=true (Phase 1d + 2a)",
+    id: "5. capability-gate-server-side",
+    rx: /import\s*\{\s*createToolPolicy\s*\}\s*from\s*["']\.\/tool-policy\.js["'][\s\S]*?if \(!toolPolicy\.allows\(backendName, t\._originalName\)\) continue;[\s\S]*?async function executeTool\(name, args\) \{\s*(?:await waitForBackends\(\);\s*)?\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*if \(!isToolPermitted\(name\)\) \{[\s\S]*?TOOL_DISABLED/,
+    hint: "executeTool must refuse, as its first step, any tool the capability policy does not allow, and getActiveTools must filter by it (Phase 1d + 2a)",
   },
   {
     id: "6. cors-allowlist-respected",
@@ -123,6 +123,13 @@ for (const dockerfile of DOCKERFILES) {
   const source = fs.readFileSync(dockerfile, "utf-8");
   const rel = path.relative(path.join(HERE, "..", ".."), dockerfile);
   console.log(`\n# ${rel}`);
+  if (/^COPY\s+tool-policy\.js\s/m.test(source)) {
+    console.log("  ✓ 14. image-includes-tool-policy");
+  } else {
+    console.log("  ✗ 14. image-includes-tool-policy");
+    console.log("    hint: the image must COPY tool-policy.js or the bridge fails to start");
+    hardFail = true;
+  }
   if (/^COPY\s+url-guard\.js\s/m.test(source)) {
     console.log("  ✓ 13. image-includes-url-guard");
   } else {

@@ -426,6 +426,18 @@ export const swarmTools: MCPTool[] = [
       }
 
       const { getLiveAgentIds } = await import('./agent-tools.js');
+      const { countSwarmTasks } = await import('./task-tools.js');
+      // #5154: `swarm.tasks` is never written, so taskCount read 0 forever.
+      // Count from the task store task_summary reads: tasks stamped with this
+      // swarmId, plus unstamped tasks assigned to its members (see countSwarmTasks).
+      const taskFields = (swarm: SwarmState) => {
+        const { total, ...byStatus } = countSwarmTasks(
+          swarm.swarmId,
+          Array.isArray(swarm.agents) ? swarm.agents : [],
+          Array.isArray(swarm.tasks) ? swarm.tasks : [],
+        );
+        return { taskCount: total, tasksByStatus: byStatus };
+      };
       if (swarmId) {
         const swarm = store.swarms[swarmId];
         return {
@@ -434,7 +446,7 @@ export const swarmTools: MCPTool[] = [
           topology: swarm.topology,
           maxAgents: swarm.maxAgents,
           agentCount: getLiveAgentIds(swarm.agents).length,
-          taskCount: swarm.tasks.length,
+          ...taskFields(swarm),
           config: swarm.config,
           apsc: apscStateOf(swarm),
           createdAt: swarm.createdAt,
@@ -462,7 +474,7 @@ export const swarmTools: MCPTool[] = [
         topology: latest.topology,
         maxAgents: latest.maxAgents,
         agentCount: getLiveAgentIds(latest.agents).length,
-        taskCount: latest.tasks.length,
+        ...taskFields(latest),
         config: latest.config,
         apsc: apscStateOf(latest),
         createdAt: latest.createdAt,

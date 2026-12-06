@@ -46,6 +46,8 @@ interface TaskRecord {
   startedAt: string | null;
   completedAt: string | null;
   result?: Record<string, unknown>;
+  /** #5154 — the swarm the task was created in, when one existed. */
+  swarmId?: string;
 }
 
 interface TaskStore {
@@ -173,6 +175,58 @@ function agentIsAssignable(id: string, stores: Array<Record<string, AgentRow>>):
   );
 }
 
+/**
+ * #5154 — the swarm a new task belongs to: the swarmId the caller named, else
+ * the most recently created swarm, the same default agent_spawn uses for its
+ * agents. Undefined when no swarm exists (or the named one does not), so a
+ * task made outside any swarm is not attributed to one.
+ */
+async function resolveTaskSwarmId(requested: unknown): Promise<string | undefined> {
+  try {
+    const { loadSwarmStore } = await import('./swarm-tools.js');
+    const swarms = loadSwarmStore().swarms;
+    if (typeof requested === 'string' && requested) {
+      return Object.hasOwn(swarms, requested) ? requested : undefined;
+    }
+    const latest = Object.values(swarms)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+    return latest?.swarmId || undefined;
+  } catch {
+    return undefined; // swarm store unavailable: the task is still created
+  }
+}
+
+export type SwarmTaskCounts = { total: number } & Record<TaskStatus, number>;
+
+/**
+ * #5154 — count one swarm's tasks from the task store, the store task_summary
+ * reads. A task belongs to the swarm when it carries that swarmId. A task with
+ * no swarmId (written before #5154, or before any swarm existed) belongs to it
+ * when its id is in the legacy `swarm.tasks` list or it is assigned to one of
+ * the swarm's member agents — the membership agentCount is computed from.
+ */
+export function countSwarmTasks(
+  swarmId: string,
+  memberIds: readonly string[],
+  listedIds: readonly string[] = [],
+): SwarmTaskCounts {
+  const counts: SwarmTaskCounts = { total: 0, pending: 0, in_progress: 0, completed: 0, failed: 0, cancelled: 0 };
+  const members = new Set(memberIds);
+  const listed = new Set(listedIds);
+  for (const task of Object.values(loadTaskStore().tasks)) {
+    if (!task || typeof task !== 'object') continue;
+    const belongs = task.swarmId
+      ? task.swarmId === swarmId
+      : listed.has(task.taskId)
+        || (Array.isArray(task.assignedTo) && task.assignedTo.some(id => members.has(id)));
+    if (!belongs) continue;
+    counts.total++;
+    const status = statusOf(task.status);
+    if (status) counts[status]++;
+  }
+  return counts;
+}
+
 export const taskTools: MCPTool[] = [
   {
     name: 'task_create',
@@ -186,6 +240,7 @@ export const taskTools: MCPTool[] = [
         priority: { type: 'string', description: 'Task priority (low, normal, high, critical)' },
         assignTo: { type: 'array', items: { type: 'string' }, description: 'Agent IDs to assign' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Task tags' },
+        swarmId: { type: 'string', description: 'Swarm the task belongs to (default: the most recently created swarm)' },
       },
       required: ['type', 'description'],
     },
@@ -199,6 +254,13 @@ export const taskTools: MCPTool[] = [
         || !input.assignTo.every(id => validateIdentifier(id, 'assignTo').valid))) {
         return { success: false, error: 'assignTo must be an array of agent ids' };
       }
+      if (input.swarmId !== undefined) {
+        const vSwarm = validateIdentifier(input.swarmId, 'swarmId');
+        if (!vSwarm.valid) return { success: false, error: vSwarm.error };
+      }
+      const swarmId = await resolveTaskSwarmId(input.swarmId);
+      // An explicit swarmId must name a swarm, as it must for swarm_status.
+      if (input.swarmId && !swarmId) return { success: false, error: `Swarm ${input.swarmId} not found` };
 
       const taskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -214,6 +276,7 @@ export const taskTools: MCPTool[] = [
         createdAt: new Date().toISOString(),
         startedAt: null,
         completedAt: null,
+        ...(swarmId ? { swarmId } : {}),
       };
 
       return updateTasks((store) => {
@@ -229,6 +292,7 @@ export const taskTools: MCPTool[] = [
             createdAt: task.createdAt,
             assignedTo: task.assignedTo,
             tags: task.tags,
+            ...(swarmId ? { swarmId } : {}),
           },
           // Assigning at creation must mark the workers busy, as task_assign and task_update do;
           // otherwise they read idle while holding the task, and task_complete or task_cancel,
@@ -750,6 +814,7 @@ export const taskTools: MCPTool[] = [
           completedAt: null,
         };
         if (retainState && original.result !== undefined) retry.result = original.result;
+        if (original.swarmId) retry.swarmId = original.swarmId; // #5154: a retry stays in its swarm
         store.tasks[newTaskId] = retry;
 
         return saved({

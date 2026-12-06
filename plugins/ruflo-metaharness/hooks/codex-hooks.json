@@ -1,0 +1,4 @@
+{
+  "description": "The MetaHarness mod (the guard on the metaharness tools, /metaharness-mod, the status file) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin's commands, skills and agents are unaffected. The SessionStart hook that passes OPENROUTER_API_KEY works only through Claude Code's CLAUDE_ENV_FILE, so it is left out here. See plugins/ruflo-metaharness/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
+}

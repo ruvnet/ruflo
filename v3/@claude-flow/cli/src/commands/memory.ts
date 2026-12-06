@@ -14,6 +14,11 @@ import { distillCommand } from './memory-distill.js';
 import { backupCommand } from './memory-backup.js';
 import { countSiblingStoreRows } from '../memory/sibling-store.js';
 import { resolveDbPath } from '../memory/memory-initializer.js';
+import {
+  DEFAULT_MEMORY_BACKEND,
+  memoryBackendNotAppliedMessage,
+  resolveConfiguredMemoryBackend,
+} from '../memory/memory-root.js';
 import { MAX_LIST_EMBEDDINGS } from '../memory/embedding-q8.js';
 import { existsSync } from 'node:fs';
 import { siblingAgentDbPath } from '../memory/memory-bridge.js';
@@ -899,7 +904,7 @@ const listCommand: Command = {
     },
     {
       name: 'embeddings',
-      description: `ADR-472: with --format json, add each entry's stored embedding as int8+scale (embeddingQ8: {dims, scale, b64}); read-only, at most ${MAX_LIST_EMBEDDINGS} entries per call`,
+      description: `ADR-472: with --format json, add each entry's stored embedding as int8+scale (embeddingQ8: {dims, scale, b64}) and its content; read-only, at most ${MAX_LIST_EMBEDDINGS} entries per call`,
       type: 'boolean',
       default: false
     },
@@ -919,7 +924,7 @@ const listCommand: Command = {
     try {
       const { listEntries, resolveDbPath: _rdbList } = await import('../memory/memory-initializer.js');
       const dbPathList = _rdbList(ctx.flags.path as string | undefined);
-      const listResult = await listEntries({ namespace, limit, offset: 0, dbPath: dbPathList, tags, ...(includeEmbedding && { includeEmbedding: true }) });
+      const listResult = await listEntries({ namespace, limit, offset: 0, dbPath: dbPathList, tags, ...(includeEmbedding && { includeEmbedding: true, includeContent: true }) });
 
       if (!listResult.success) {
         output.printError(`Failed to list: ${listResult.error}`);
@@ -1219,10 +1224,14 @@ const statsCommand: Command = {
         return { success: false, exitCode: 1 };
       }
       const unreadStore = await countSiblingStoreRows(dbPath);
+      // #5157: show a configured memory.backend beside the effective one —
+      // the runtime has no backend selector, so it is never applied.
+      const configured = resolveConfiguredMemoryBackend(ctx.cwd);
       const stats = {
         ...(unreadStore ? { unreadStore } : {}),
         ...(statsResult.truncated ? { truncated: true } : {}),
         backend: statsResult.backend,
+        ...(configured ? { configuredBackend: { ...configured, applied: false } } : {}),
         entries: {
           total: statsResult.totalEntries,
           vectors: 0, // Would need vector backend support
@@ -1244,6 +1253,9 @@ const statsCommand: Command = {
 
       if (unreadStore) {
         output.printWarning(`${unreadStore.rows} entries are in ${unreadStore.path} and were not read here. Read them with --path ${unreadStore.path}.`);
+      }
+      if (configured && configured.value !== DEFAULT_MEMORY_BACKEND) {
+        output.printWarning(`${memoryBackendNotAppliedMessage(configured.value)} (set by ${configured.source})`);
       }
       output.writeln();
       output.writeln(output.bold('Memory Statistics'));
@@ -1819,7 +1831,7 @@ const exportCommand: Command = {
     {
       name: 'format',
       short: 'f',
-      description: 'Export format (json, csv, binary)',
+      description: 'Export format (json; csv and binary fall back to JSON today)',
       type: 'string',
       choices: ['json', 'csv', 'binary'],
       default: 'json'
@@ -1832,16 +1844,15 @@ const exportCommand: Command = {
     },
     {
       name: 'include-vectors',
-      description: 'Include vector embeddings',
-      type: 'boolean',
-      default: true
+      description: 'Include vector embeddings (advisory — vectors are not exported yet)',
+      type: 'boolean'
     },
     DB_PATH_OPTION
   ],
   examples: [
     { command: 'claude-flow memory export -o ./backup.json', description: 'Export all to JSON' },
     { command: 'claude-flow memory export -o ./agentdb.json --path .swarm/agentdb-memory.db', description: 'Export one specific store' },
-    { command: 'claude-flow memory export -o ./data.csv -f csv', description: 'Export to CSV' }
+    { command: 'claude-flow memory export -o ./data.csv -f csv', description: 'CSV (falls back to JSON today)' }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const outputPath = ctx.flags.output as string;
@@ -1864,6 +1875,8 @@ const exportCommand: Command = {
           patterns: number;
         };
         fileSize: string;
+        note?: string;
+        warnings?: string[];
       }>('memory_export', {
         outputPath,
         format,
@@ -1881,9 +1894,11 @@ const exportCommand: Command = {
       }
 
       output.printSuccess(`Exported to ${result.outputPath}`);
+      if (result.note) output.printWarning(result.note);
+      result.warnings?.forEach(warning => output.printWarning(warning));
       output.printList([
         `Entries: ${result.exported.entries}`,
-        `Vectors: ${result.exported.vectors}`,
+        `Entries with embeddings: ${result.exported.vectors} (vectors are not written to the file yet)`,
         `Patterns: ${result.exported.patterns}`,
         `File size: ${result.fileSize}`
       ]);
