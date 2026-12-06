@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.2 — 2026-12-06
+- fix: the lockfile moves `minimatch` to 11.0.10 (GHSA-3924-r96c-gp9w, low). No code change.
+
 ## 0.11.1 — 2026-12-01
 - fix: the lockfile moves `cross-spawn` to 7.1.2 (GHSA-ghv9-86vm-4v8m, critical) and `ws` to 8.23.1 (GHSA-37g9-w4hg-h9qr, high). No code change.
 
