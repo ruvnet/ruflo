@@ -212,3 +212,14 @@ test('anonymous resources/list exposes only static resources, never tenant data'
   assert.deepEqual(uris,['ruv://team/templates','ui://ruflo-ai-team/board-v4.html']);
   assert.doesNotMatch(JSON.stringify(r.body),/Secret Tenant Team|xyzzy/);
 });
+
+// Stateless transport: no server-initiated SSE stream, so GET /mcp is 405 (stops client reconnect loops).
+test('GET /mcp answers 405 with Allow: POST and is never rate limited; GET / still serves service info', async (t) => {
+  const f=await fixture(); t.after(()=>f.server.close());
+  for(let i=0;i<5;i++){
+    const r=await fetch(`${f.base}/mcp`,{headers:{accept:'text/event-stream'}});
+    assert.equal(r.status,405); assert.match(r.headers.get('allow'),/POST/);
+  }
+  assert.equal((await post(f.base,listBody)).status,200);
+  const info=await fetch(`${f.base}/`); assert.equal(info.status,200); assert.equal((await info.json()).service,'ruflo-ai-team');
+});

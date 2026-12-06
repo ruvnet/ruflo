@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-ai-team`.
 
+## 0.4.2 — 2026-12-06
+- fix: `GET /mcp` answers 405 with `Allow: POST, OPTIONS` instead of a 200 info document, so Claude Code clients stop reconnecting in a loop (the loop made up most of the service's Cloud Run request cost). `GET /` still serves the info page; `POST /mcp`, `/health` and the OAuth metadata are unchanged.
+
 ## 0.4.1 — 2026-11-09
 - fix(deps): zod ^4.6.7 (GHSA-mrhx-c7xc-m3w5: zod < 4.6.6 can exhaust memory validating oversized constrained collections).
 
