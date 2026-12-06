@@ -107,5 +107,5 @@ Returns JSON with:
 
 - `hook post-task` - Post-task cleanup
 - `agent spawn` - Manual agent creation
-- `memory usage` - Memory management
+- `memory` - Memory management
 - `swarm init` - Swarm initialization
