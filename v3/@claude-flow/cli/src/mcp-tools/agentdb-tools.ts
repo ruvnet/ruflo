@@ -1104,9 +1104,94 @@ export const agentdbHierarchicalDelete: MCPTool = {
   },
 };
 
+// ===== #5287: deletes must reach graph_edges, the table graph-query reads =====
+
+async function deleteGraphEdgeRows(sourceId: string, targetId: string, relation?: string): Promise<number> {
+  try {
+    const { deleteGraphEdgesByEndpoints } = await import('../memory/graph-edge-writer.js');
+    const src = ensureDomainPrefix(sourceId).id;
+    const tgt = ensureDomainPrefix(targetId).id;
+    return await deleteGraphEdgesByEndpoints(src, tgt, relation);
+  } catch {
+    return -1;
+  }
+}
+
+async function deleteGraphNodeRows(nodeId: string): Promise<number> {
+  try {
+    const { deleteGraphEdgesForNode } = await import('../memory/graph-edge-writer.js');
+    return await deleteGraphEdgesForNode(ensureDomainPrefix(nodeId).id);
+  } catch {
+    return -1;
+  }
+}
+
+/** The native graph-node store has no delete API; say so when it is in use. */
+async function nativeGraphHolds(): Promise<boolean> {
+  try {
+    const graphBackend = await import('../ruvector/graph-backend.js');
+    return await graphBackend.isGraphBackendAvailable();
+  } catch {
+    return false;
+  }
+}
+
+const NATIVE_RETAINED_NOTE = 'The native graph-node store has no delete API, so a copy recorded there is kept; agentdb_graph-query reads graph_edges and no longer returns the deleted rows.';
+
+function mergeEdgeDelete(
+  result: Record<string, unknown> | null,
+  graphEdgesDeleted: number,
+  sourceId: string,
+  targetId: string,
+  nativeRetained: boolean,
+): Record<string, unknown> {
+  const removedRows = graphEdgesDeleted > 0 ? graphEdgesDeleted : 0;
+  const bridgeDeleted = result?.deleted === true;
+  const deleted = bridgeDeleted || removedRows > 0;
+  const out: Record<string, unknown> = {
+    ...(result ?? { sourceId, targetId }),
+    success: deleted || (result?.success === true),
+    deleted,
+    graphEdgesDeleted: removedRows,
+  };
+  if (!result && removedRows === 0) out.error = 'AgentDB bridge not available and no graph_edges row matched';
+  if (!bridgeDeleted && removedRows > 0) {
+    out.controller = 'graph-edges';
+    delete out.error;
+  }
+  if (deleted && nativeRetained) {
+    out.nativeEdgeRetained = true;
+    out.note = NATIVE_RETAINED_NOTE;
+  }
+  return out;
+}
+
+function mergeNodeDelete(
+  result: Record<string, unknown> | null,
+  graphEdgesDeleted: number,
+  nodeId: string,
+  nativeRetained: boolean,
+): Record<string, unknown> {
+  const removedRows = graphEdgesDeleted > 0 ? graphEdgesDeleted : 0;
+  const bridgeEdges = typeof result?.deletedEdges === 'number' ? result.deletedEdges : 0;
+  const out: Record<string, unknown> = {
+    ...(result ?? { nodeId, deletedNode: false }),
+    success: result?.success === true || removedRows > 0,
+    deletedEdges: bridgeEdges,
+    graphEdgesDeleted: removedRows,
+  };
+  if (!result && removedRows === 0) out.error = 'AgentDB bridge not available and no graph_edges row matched';
+  if (!result && removedRows > 0) out.controller = 'graph-edges';
+  if (removedRows > 0 && nativeRetained) {
+    out.nativeEdgeRetained = true;
+    out.note = NATIVE_RETAINED_NOTE;
+  }
+  return out;
+}
+
 export const agentdbCausalEdgeDelete: MCPTool = {
   name: 'agentdb_causal-edge-delete',
-  description: 'Delete a causal edge between two memory entries. Returns controller="native-unsupported" when the edge lives in graph-node native storage (no public delete API). Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
+  description: 'Delete a causal edge between two memory entries, from graph_edges (what agentdb_graph-query reads) and the bridge fallback. graphEdgesDeleted counts the graph_edges rows removed; deleted is true only when a row was removed. The native graph-node store has no delete API, so when it is in use the response sets nativeEdgeRetained. Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1129,7 +1214,11 @@ export const agentdbCausalEdgeDelete: MCPTool = {
       const relation = validateString(params.relation, 'relation', 200) ?? undefined;
       const bridge = await getBridge();
       const result = await bridge.bridgeDeleteCausalEdge({ sourceId, targetId, relation });
-      return result ?? { success: false, deleted: false, error: 'AgentDB bridge not available' };
+      // #5287: agentdb_causal-edge also writes the edge to graph_edges (under
+      // domain-prefixed IDs), and that table is what agentdb_graph-query reads.
+      // Remove it there too, and report deleted:true only for rows that went.
+      const graphEdgesDeleted = await deleteGraphEdgeRows(sourceId, targetId, relation);
+      return mergeEdgeDelete(result, graphEdgesDeleted, sourceId, targetId, await nativeGraphHolds());
     } catch (error) {
       return { success: false, deleted: false, error: sanitizeError(error) };
     }
@@ -1138,7 +1227,7 @@ export const agentdbCausalEdgeDelete: MCPTool = {
 
 export const agentdbCausalNodeDelete: MCPTool = {
   name: 'agentdb_causal-node-delete',
-  description: 'Cascade-delete a causal node and all its incident edges from the SQL fallback. Native graph-node entries are unaffected (no delete API in the binding). Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
+  description: 'Cascade-delete a causal node and all its incident edges from graph_edges (what agentdb_graph-query reads) and the SQL fallback. Native graph-node entries are unaffected (no delete API in the binding); nativeEdgeRetained says so. Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1154,7 +1243,9 @@ export const agentdbCausalNodeDelete: MCPTool = {
       if (!nodeId) return { success: false, deletedNode: false, deletedEdges: 0, error: 'nodeId is required (non-empty string)' };
       const bridge = await getBridge();
       const result = await bridge.bridgeDeleteCausalNode({ nodeId });
-      return result ?? { success: false, deletedNode: false, deletedEdges: 0, error: 'AgentDB bridge not available' };
+      // #5287: cascade into graph_edges as well, which agentdb_graph-query reads.
+      const graphEdgesDeleted = await deleteGraphNodeRows(nodeId);
+      return mergeNodeDelete(result, graphEdgesDeleted, nodeId, await nativeGraphHolds());
     } catch (error) {
       return { success: false, deletedNode: false, deletedEdges: 0, error: sanitizeError(error) };
     }
