@@ -350,6 +350,19 @@ async function getContentBoundaryGuardrail(): Promise<ContentBoundaryGuardrail |
   return _guardrailPromise;
 }
 
+/**
+ * A JSON-like tool result can nest strings behind `results[].content`
+ * (`memory_search`) or `content[].text` (the MCP envelope). Screen those too;
+ * the previous walk only looked at top-level fields, so an injection inside an
+ * array element passed through even in strict mode.
+ *
+ * The walk is bounded so a pathological or malicious result cannot recurse
+ * forever. Only arrays and plain objects are traversed; other object types
+ * (Date, Buffer, Map, streams) are opaque. Unchanged subtrees are returned by
+ * reference, so a clean result still leaves this function identity-identical.
+ */
+const MAX_GUARDRAIL_DEPTH = 64;
+
 function rejectionMarker(
   toolName: string,
   result: { findings: Array<{ severity: string; category: string }>; highest: string },
@@ -360,6 +373,53 @@ function rejectionMarker(
   return `<rejected-by-guardrail tool=${JSON.stringify(toolName)} category=${worst?.category ?? result.highest}>`;
 }
 
+function screenNestedValue(
+  guardrail: ContentBoundaryGuardrail,
+  toolName: string,
+  value: unknown,
+  depth: number,
+  ancestors: WeakSet<object>,
+): unknown {
+  if (typeof value === 'string') {
+    if (value.length === 0) return value;
+    const decision = guardrail.scanAndEnforce(value);
+    if (decision.action === 'reject') return rejectionMarker(toolName, decision.result);
+    if (decision.action === 'redact') return decision.content;
+    return value;
+  }
+
+  if (depth >= MAX_GUARDRAIL_DEPTH || value === null || typeof value !== 'object') return value;
+  if (ancestors.has(value)) return value; // cycle: the MCP transport would refuse it anyway
+
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      let changed = false;
+      const out = value.map((entry) => {
+        const next = screenNestedValue(guardrail, toolName, entry, depth + 1, ancestors);
+        if (next !== entry) changed = true;
+        return next;
+      });
+      return changed ? out : value;
+    }
+
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+
+    let changed = false;
+    const out = Object.entries(value as Record<string, unknown>).map(([key, entry]) => {
+      const next = screenNestedValue(guardrail, toolName, entry, depth + 1, ancestors);
+      if (next !== entry) changed = true;
+      return [key, next] as const;
+    });
+    // fromEntries creates own data properties, so a crafted `__proto__` key in
+    // a tool result cannot mutate the copy's prototype.
+    return changed ? Object.fromEntries(out) : value;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 async function applyContentBoundaryGuardrail(toolName: string, result: unknown): Promise<unknown> {
   if (process.env.CLAUDE_FLOW_STRICT_GUARDRAIL !== 'true') return result;
   if (typeof result !== 'object' || result === null) return result;
@@ -367,28 +427,7 @@ async function applyContentBoundaryGuardrail(toolName: string, result: unknown):
   const guardrail = await getContentBoundaryGuardrail();
   if (!guardrail) return result;
 
-  // Walk the result object one level deep. We do not deeply traverse because
-  // most tool results are flat record shapes; deep recursion would change the
-  // p99 latency contract. Hot strings tend to live at the top level.
-  const out: Record<string, unknown> = {};
-  let mutated = false;
-  for (const [k, v] of Object.entries(result as Record<string, unknown>)) {
-    if (typeof v === 'string' && v.length > 0) {
-      const decision = guardrail.scanAndEnforce(v);
-      if (decision.action === 'reject') {
-        out[k] = rejectionMarker(toolName, decision.result);
-        mutated = true;
-        continue;
-      }
-      if (decision.action === 'redact') {
-        out[k] = decision.content;
-        mutated = true;
-        continue;
-      }
-    }
-    out[k] = v;
-  }
-  return mutated ? out : result;
+  return screenNestedValue(guardrail, toolName, result, 0, new WeakSet());
 }
 
 /**
