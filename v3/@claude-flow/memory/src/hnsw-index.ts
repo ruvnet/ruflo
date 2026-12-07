@@ -389,7 +389,26 @@ export class HNSWIndex extends EventEmitter {
   }
 
   /**
-   * Search with filters applied post-retrieval
+   * Search with filters applied post-retrieval.
+   *
+   * Over-fetches then filters. A fixed 3x over-fetch is enough when the
+   * filter is unselective, but under-returns (fewer than k results, even
+   * when >= k matching points exist in the index) once filter selectivity
+   * drops — the same "broken connectivity under post-filtering" failure
+   * class dedicated vector DBs document (e.g. Milvus's "Iterative
+   * Filtering", LanceDB's `maximum_nprobes` escalation). This escalates the
+   * over-fetch and retries rather than returning a short result: each retry
+   * re-queries `search()` with a larger candidate pool, capped by the
+   * index's actual size, until either k matches are found or there are no
+   * more points left to fetch. The first attempt is identical to the prior
+   * fixed-3x behavior, so unselective-filter callers see no change.
+   *
+   * `search()` pins its traversal breadth to a caller-supplied `ef`
+   * regardless of the requested count (`searchEf = ef || ...`), so growing
+   * only the over-fetch count would silently stop helping once
+   * `k * overFetchFactor` exceeds a caller-pinned `ef` — the candidate set
+   * search() explores is already capped there. Retries widen `ef` in
+   * lockstep so escalation still has somewhere to go.
    */
   async searchWithFilters(
     query: Float32Array,
@@ -397,13 +416,26 @@ export class HNSWIndex extends EventEmitter {
     filter: (id: string) => boolean,
     ef?: number
   ): Promise<Array<{ id: string; distance: number }>> {
-    // Over-fetch to account for filtered results
-    const overFetchFactor = 3;
-    const candidates = await this.search(query, k * overFetchFactor, ef);
+    const maxAttempts = 4;
+    let overFetchFactor = 3;
+    let searchEf = ef;
+    let filtered: Array<{ id: string; distance: number }> = [];
 
-    return candidates
-      .filter((c) => filter(c.id))
-      .slice(0, k);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const fetchCount = Math.min(k * overFetchFactor, this.nodes.size);
+      const candidates = await this.search(query, fetchCount, searchEf);
+      filtered = candidates.filter((c) => filter(c.id));
+
+      if (filtered.length >= k || fetchCount >= this.nodes.size) {
+        break;
+      }
+      overFetchFactor *= 4;
+      if (searchEf !== undefined) {
+        searchEf = Math.min(searchEf * 4, this.nodes.size);
+      }
+    }
+
+    return filtered.slice(0, k);
   }
 
   /**
