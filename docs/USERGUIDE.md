@@ -1578,32 +1578,26 @@ All configurations support these environment variables:
 | `OPENAI_API_KEY` | OpenAI API key | Optional (for GPT models) |
 | `GOOGLE_API_KEY` | Google AI API key | Optional (for Gemini) |
 | `CLAUDE_FLOW_LOG_LEVEL` | Logging level (debug, info, warn, error) | Optional |
-| `CLAUDE_FLOW_TOOL_GROUPS` | MCP tool groups to enable (comma-separated) | Optional |
-| `CLAUDE_FLOW_TOOL_MODE` | Preset tool mode (develop, pr-review, devops, etc.) | Optional |
+| `CLAUDE_FLOW_MCP_TOOLS` | MCP tools to advertise (comma-separated selectors, or `all`) | Optional |
 
-#### MCP Tool Groups
+#### Limiting MCP Tools
 
-Control which MCP tools are loaded to reduce latency and token usage:
+By default the MCP server advertises every tool. Some MCP clients send every advertised schema with every model request, so a smaller set saves tokens. Set `CLAUDE_FLOW_MCP_TOOLS`, or pass `--tools` to `mcp start`:
 
 ```bash
-# Enable specific tool groups
-export CLAUDE_FLOW_TOOL_GROUPS=implement,test,fix,memory
+# Only memory tools
+export CLAUDE_FLOW_MCP_TOOLS=memory
 
-# Or use a preset mode
-export CLAUDE_FLOW_TOOL_MODE=develop
+# Several categories
+export CLAUDE_FLOW_MCP_TOOLS=memory,swarm,agent,hooks
+
+# Same thing as a flag
+npx ruflo@latest mcp start --tools memory,swarm,agent,hooks
 ```
 
-**Available Groups:** `create`, `issue`, `branch`, `implement`, `test`, `fix`, `optimize`, `monitor`, `security`, `memory`, `all`, `minimal`
+Each selector matches a tool category, a tool-name prefix (`memory` matches `memory_store`), or an exact tool name. `all`, or leaving it unset, advertises everything. Only the advertised list shrinks; the tools stay registered. `ruflo doctor` suggests this variable when schema overhead is high.
 
-**Preset Modes:**
-| Mode | Groups | Use Case |
-|------|--------|----------|
-| `develop` | create, implement, test, fix, memory | Active development |
-| `pr-review` | branch, fix, monitor, security | Code review |
-| `devops` | create, monitor, optimize, security | Infrastructure |
-| `triage` | issue, monitor, fix | Bug triage |
-
-**Precedence:** CLI args (`--tools=X`) > Environment vars > Config file > Default (all)
+> **Planned, not implemented:** workflow-based tool groups (`CLAUDE_FLOW_TOOL_GROUPS`) and preset modes (`CLAUDE_FLOW_TOOL_MODE`, e.g. `develop`, `pr-review`) are a feature request, [#952](https://github.com/ruvnet/ruflo/issues/952). Those variables have no effect today; use `CLAUDE_FLOW_MCP_TOOLS`.
 
 ### Security Best Practices
 
@@ -3121,6 +3115,8 @@ Ruflo eliminates Claude Code's context window ceiling with a real-time memory ma
 <details>
 <summary>♾️ <strong>Context Autopilot</strong> — Never lose context to compaction again</summary>
 
+> **Not installed by `ruflo init`.** This section describes the ruflo repository's own setup. The helper it uses, `.claude/helpers/context-persistence-hook.mjs`, lives in the [ruflo repo](https://github.com/ruvnet/ruflo/tree/main/.claude/helpers) and is not in the npm package, so `init` never writes it and no installed code reads the `CLAUDE_FLOW_CONTEXT_AUTOPILOT` settings below. What `init` does wire is simpler: both `PreCompact` matchers (`manual` and `auto`) run `hook-handler.cjs session-end`, which ends the session before compaction and does not block it. To use the Context Autopilot in your own project, copy that helper from the repo into `.claude/helpers/` and point your `UserPromptSubmit`, `PreCompact` and `SessionStart` hooks at it yourself. (Not to be confused with `ruflo autopilot`, the unrelated swarm-completion command, which does ship.)
+
 ### The Problem
 
 Claude Code has a finite context window (~200K tokens). When full, it **compacts** — summarizing the conversation and discarding details like exact file paths, tool outputs, decision reasoning, and code snippets. This creates a "context cliff" where Claude loses the ability to reference earlier work.
@@ -3780,10 +3776,12 @@ Discover and install community plugins from the **live IPFS registry** with 19 o
 |---------|-------------|
 | `plugins list` | List available plugins with live ratings |
 | `plugins rate` | Rate a plugin (1-5 stars) |
-| `transfer plugin-search` | Search plugins by type or category |
-| `transfer plugin-info` | Get plugin details and dependencies |
-| `transfer plugin-featured` | Browse featured plugins |
-| `transfer plugin-official` | List official/verified plugins |
+| `plugins search` | Search plugins by query, type or category |
+| `plugins info` | Get plugin details and dependencies |
+| `plugins list --featured` | Browse featured plugins |
+| `plugins list --official` | List official/verified plugins |
+
+There is no `ruflo transfer` command. The same lookups are available from Claude Code as the MCP tools `transfer_plugin-search`, `transfer_plugin-info`, `transfer_plugin-featured` and `transfer_plugin-official`.
 
 ```bash
 # List plugins with live ratings from Cloud Function
@@ -3795,14 +3793,14 @@ npx ruflo@latest plugins list --type integration
 # Rate a plugin
 npx ruflo@latest plugins rate --name @claude-flow/embeddings --rating 5
 
-# Search for MCP tool plugins
-npx ruflo@latest transfer plugin-search --type "mcp-tool" --verified
+# Search for verified MCP tool plugins
+npx ruflo@latest plugins search --query "code" --type "mcp-tool" --verified
 
 # Get plugin info
-npx ruflo@latest transfer plugin-info --name "semantic-code-search"
+npx ruflo@latest plugins info --name "@claude-flow/embeddings"
 
 # List official plugins
-npx ruflo@latest transfer plugin-official
+npx ruflo@latest plugins list --official
 ```
 
 #### Live IPFS Plugin Registry
@@ -3833,13 +3831,12 @@ Patterns and models are distributed via IPFS for decentralization and integrity.
 | **Multi-Gateway** | Automatic failover (Pinata, ipfs.io, dweb.link) |
 | **PII Detection** | Automatic scanning before publish |
 
-```bash
-# Resolve IPNS name to CID
-npx ruflo@latest transfer ipfs-resolve --name "/ipns/patterns.ruflo.io"
+IPNS resolution and PII detection are MCP tools, not shell commands (there is no `ruflo transfer` command). Call them from Claude Code:
 
-# Detect PII before publishing
-npx ruflo@latest transfer detect-pii --content "$(cat ./patterns.json)"
-```
+| MCP tool | What it does |
+|----------|--------------|
+| `transfer_ipfs-resolve` | Resolve an IPNS name (e.g. `/ipns/patterns.ruflo.io`) to a CID |
+| `transfer_detect-pii` | Scan content for PII before publishing |
 
 ### Model & Learning Pattern Import/Export
 
@@ -3903,7 +3900,7 @@ Import pre-defined rule-based patterns for common tasks. 40 patterns across 8 ca
 curl -s "https://gateway.pinata.cloud/ipfs/QmNr1yYMKi7YBaL8JSztQyuB5ZUaTdRMLxJC1pBpGbjsTc" | jq '.models[].name'
 
 # Import all models
-npx ruflo@latest transfer import --cid QmNr1yYMKi7YBaL8JSztQyuB5ZUaTdRMLxJC1pBpGbjsTc
+npx ruflo@latest neural import --cid QmNr1yYMKi7YBaL8JSztQyuB5ZUaTdRMLxJC1pBpGbjsTc
 
 # Import specific category
 npx ruflo@latest neural import --model security-review-patterns --source ipfs
@@ -4269,7 +4266,7 @@ Skills are **reusable workflows** that combine agents, hooks, and patterns into 
 |-------|--------------|-------------|
 | `pair-programming` | Driver/navigator modes, TDD, real-time verification | Collaborative coding |
 | `verification-quality` | Truth scoring, automatic rollback (0.95 threshold) | Quality assurance |
-| `stream-chain` | JSON pipeline chaining for multi-agent workflows | Data transformation |
+| `stream-chain` | JSON pipeline chaining for multi-agent workflows (opt-in: `ruflo init skills --legacy`) | Data transformation |
 | `skill-builder` | Create new skills with YAML frontmatter | Extending the system |
 | `hooks-automation` | Pre/post hooks, Git integration, memory coordination | Workflow automation |
 | `sparc-methodology` | Specification, Pseudocode, Architecture, Refinement, Completion | Structured development |
@@ -4302,16 +4299,16 @@ Skills are **reusable workflows** that combine agents, hooks, and patterns into 
 
 ### Running Skills
 
+Skills run inside Claude Code as slash commands. There is no `ruflo skill` shell command.
+
 ```bash
 # In Claude Code - just use the slash command
 /github-code-review
 /pair-programming --mode tdd
 /v3-security-overhaul
 
-# Via CLI
-npx ruflo@latest skill run github-code-review
-npx ruflo@latest skill list
-npx ruflo@latest skill info sparc-methodology
+# From the shell: install skill sets into .claude/skills/
+npx ruflo@latest init skills --help
 ```
 
 ### Creating Custom Skills
@@ -5918,32 +5915,22 @@ Flow Nexus is a **cloud platform** for deploying and scaling Ruflo beyond your l
 | `/flow-nexus-swarm` | Deploy swarms to cloud with event-driven workflows |
 | `/flow-nexus-neural` | Train neural networks on distributed infrastructure |
 
+Flow Nexus is reached through these Claude Code skills and the separate `flow-nexus` MCP server. There is no `ruflo nexus` shell command. The skills are not installed by default: install them with `npx ruflo@latest init skills --all`, or pick "Flow Nexus" in `npx ruflo@latest init --wizard`.
+
 ### Cloud Swarm Deployment
 
 ```bash
-# Deploy swarm to Flow Nexus cloud
+# In Claude Code: deploy a swarm to Flow Nexus cloud
 /flow-nexus-swarm
-
-# Or via CLI
-npx ruflo@latest nexus swarm deploy \
-  --topology hierarchical \
-  --max-agents 50 \
-  --region us-east-1
 ```
 
 ### E2B Sandboxes
 
-Isolated execution environments for running untrusted code:
+Isolated execution environments for running untrusted code. Create, run and destroy sandboxes from Claude Code through the platform skill and the `flow-nexus` MCP server's sandbox tools:
 
 ```bash
-# Create sandbox
-npx ruflo@latest nexus sandbox create --language python
-
-# Execute code safely
-npx ruflo@latest nexus sandbox exec --code "print('Hello')"
-
-# Cleanup
-npx ruflo@latest nexus sandbox destroy
+# In Claude Code
+/flow-nexus-platform
 ```
 
 ### Event-Driven Workflows
@@ -5967,12 +5954,15 @@ steps:
 
 ```bash
 # 1. Sign up at flow-nexus.io
-# 2. Get API key
-# 3. Configure
-npx ruflo@latest nexus configure --api-key <key>
+# 2. Add the Flow Nexus MCP server to Claude Code
+claude mcp add flow-nexus -- npx -y flow-nexus@latest mcp start
 
-# 4. Deploy
-npx ruflo@latest nexus swarm deploy
+# 3. Install the Flow Nexus skills
+npx ruflo@latest init skills --all
+
+# 4. In Claude Code, log in and deploy
+/flow-nexus-platform
+/flow-nexus-swarm
 ```
 
 </details>
@@ -5983,6 +5973,8 @@ npx ruflo@latest nexus swarm deploy
 <summary>🔗 <strong>Stream-Chain</strong> — Multi-Agent Pipelines</summary>
 
 Stream-Chain enables **sequential processing** where the output of one agent becomes the input of the next.
+
+> **Claude Code skill only.** There is no `ruflo stream-chain` shell command (`npx ruflo stream-chain ...` answers `Unknown command`). Stream-Chain is the `/stream-chain` skill, which `init` does not install by default because it documents v2-era verbs; add it with `npx ruflo@latest init skills --legacy`. The pipeline below describes what the skill asks Claude to do.
 
 ### Pipeline Concept
 
@@ -6002,13 +5994,8 @@ Stream-Chain enables **sequential processing** where the output of one agent bec
 ### Creating Pipelines
 
 ```bash
-# Via skill
+# In Claude Code
 /stream-chain
-
-# Define pipeline
-npx ruflo@latest stream-chain create \
-  --name "feature-pipeline" \
-  --stages "researcher,architect,coder,tester,reviewer"
 ```
 
 ### Pipeline Definition (YAML)
@@ -6046,14 +6033,7 @@ stages:
 
 ### Running Pipelines
 
-```bash
-# Run the pipeline
-npx ruflo@latest stream-chain run feature-pipeline \
-  --input '{"requirements": "Add user dashboard with analytics"}'
-
-# Monitor progress
-npx ruflo@latest stream-chain status feature-pipeline
-```
+Give the `/stream-chain` skill the stages and the input in Claude Code, for example: `/stream-chain research → design → implement → test → review: Add user dashboard with analytics`. There is no CLI for creating, running or monitoring pipelines.
 
 ### Use Cases
 
@@ -7100,7 +7080,6 @@ $env:CLAUDE_FLOW_MODE = "integration"
 
 ```bash
 npx @claude-flow/security@latest audit --platform darwin
-export CLAUDE_FLOW_SECURITY_MODE="strict"
 ```
 
 ### Linux (Bash)
@@ -7122,11 +7101,9 @@ export CLAUDE_FLOW_MEMORY_PATH="./data"
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `CLAUDE_FLOW_MODE` | Operation mode (`development`, `production`, `integration`) | `development` |
-| `CLAUDE_FLOW_ENV` | Environment name for test/dev isolation | - |
 | `CLAUDE_FLOW_DATA_DIR` | Root data directory | `./data` |
 | `CLAUDE_FLOW_MEMORY_PATH` | Directory for persistent memory storage | `./data` |
 | `CLAUDE_FLOW_MEMORY_TYPE` | Memory backend type (`json`, `sqlite`, `agentdb`, `hybrid`) | `hybrid` |
-| `CLAUDE_FLOW_SECURITY_MODE` | Security level (`strict`, `standard`, `permissive`) | `standard` |
 | `CLAUDE_FLOW_LOG_LEVEL` | Logging verbosity (`debug`, `info`, `warn`, `error`) | `info` |
 | `CLAUDE_FLOW_CONFIG` | Path to configuration file | `./claude-flow.config.json` |
 | `NODE_ENV` | Node.js environment (`development`, `production`, `test`) | `development` |
@@ -7147,15 +7124,7 @@ export CLAUDE_FLOW_MEMORY_PATH="./data"
 | `CLAUDE_FLOW_MCP_PORT` | MCP server port | `3000` |
 | `CLAUDE_FLOW_MCP_HOST` | MCP server host | `localhost` |
 | `CLAUDE_FLOW_MCP_TRANSPORT` | Transport type (`stdio`, `http`, `websocket`) | `stdio` |
-
-### Vector Search (HNSW)
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `CLAUDE_FLOW_HNSW_M` | HNSW index M parameter (connectivity, higher = more accurate) | `16` |
-| `CLAUDE_FLOW_HNSW_EF` | HNSW search ef parameter (accuracy, higher = slower) | `200` |
-| `CLAUDE_FLOW_EMBEDDING_DIM` | Vector embedding dimensions | `384` |
-| `SQLJS_WASM_PATH` | Custom path to sql.js WASM binary | - |
+| `CLAUDE_FLOW_MCP_TOOLS` | MCP tools to advertise (categories, name prefixes or exact names; see [Limiting MCP Tools](#limiting-mcp-tools)) | `all` |
 
 ### AI Provider API Keys
 
@@ -7165,7 +7134,7 @@ export CLAUDE_FLOW_MEMORY_PATH="./data"
 | `OPENAI_API_KEY` | OpenAI API key for GPT models | Optional |
 | `GOOGLE_GEMINI_API_KEY` | Google Gemini API key | Optional |
 | `OPENROUTER_API_KEY` | OpenRouter API key (multi-provider) | Optional |
-| `OLLAMA_URL` | Ollama server URL for local models | `http://localhost:11434` |
+| `OLLAMA_BASE_URL` | Ollama endpoint, e.g. `http://localhost:11434` for a local daemon. Select Ollama with `RUFLO_PROVIDER=ollama` | Ollama Cloud (`https://ollama.com`) |
 
 ### IPFS/Decentralized Storage
 
@@ -7236,10 +7205,6 @@ CLAUDE_FLOW_MCP_TRANSPORT=stdio
 # Memory
 CLAUDE_FLOW_MEMORY_TYPE=hybrid
 CLAUDE_FLOW_MEMORY_PATH=./data
-
-# Vector Search
-CLAUDE_FLOW_HNSW_M=16
-CLAUDE_FLOW_HNSW_EF=200
 
 # Optional: IPFS Storage
 # PINATA_API_KEY=...
@@ -7564,9 +7529,6 @@ sudo chown -R $(whoami) ~/.npm
 ```bash
 # Enable garbage collection
 node --expose-gc node_modules/.bin/ruflo
-# Reduce HNSW parameters for lower memory
-export CLAUDE_FLOW_HNSW_M=8
-export CLAUDE_FLOW_HNSW_EF=100
 ```
 
 </details>
