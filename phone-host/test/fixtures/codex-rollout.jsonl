@@ -1,0 +1,12 @@
+{"timestamp":"2026-11-30T10:00:00.500Z","type":"session_meta","payload":{"session_id":"SESSION","id":"SESSION","timestamp":"STARTED","cwd":"CWD","originator":"codex-tui","cli_version":"0.172.0","base_instructions":{"text":"You are Codex."}}}
+{"timestamp":"2026-11-30T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<permissions instructions>"}]}}
+{"timestamp":"2026-11-30T10:00:01.100Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"What is 2+2?"}]}}
+{"timestamp":"2026-11-30T10:00:01.200Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}
+{"timestamp":"2026-11-30T10:00:01.300Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"SESSION","turn_id":"turn-1","item":{"type":"UserMessage","id":"user-item-1","content":[{"type":"text","text":"What is 2+2?"}]}}}
+{"timestamp":"2026-11-30T10:00:02.000Z","type":"response_item","payload":{"type":"reasoning","id":"rs_1","summary":[],"content":null}}
+{"timestamp":"2026-11-30T10:00:02.100Z","type":"response_item","payload":{"type":"function_call","id":"fc_1","name":"shell","arguments":"{\"command\":[\"echo\",\"4\"]}","call_id":"call_1"}}
+{"timestamp":"2026-11-30T10:00:02.200Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":{"content":"4\n","success":true}}}
+{"timestamp":"2026-11-30T10:00:03.000Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"msg_a1","content":[{"type":"output_text","text":"2+2 is 4."}]}}
+{"timestamp":"2026-11-30T10:00:03.100Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"SESSION","turn_id":"turn-1","item":{"type":"AgentMessage","id":"msg_a1","content":[{"type":"Text","text":"2+2 is 4."}]}}}
+{"timestamp":"2026-11-30T10:00:03.200Z","type":"event_msg","payload":{"type":"token_count","info":null}}
+{"timestamp":"2026-11-30T10:00:03.300Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}

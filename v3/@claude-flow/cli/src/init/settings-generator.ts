@@ -5,6 +5,7 @@
 
 import type { InitOptions, HooksConfig, PlatformInfo } from './types.js';
 import { detectPlatform } from './types.js';
+import { AUTO_MEMORY_HOOK_TIMEOUT_S, helperHookCommand, helperScopeFor, helperStatusLineCommand, type HelperScope } from './helper-commands.js';
 
 /**
  * Generate the complete settings.json content
@@ -12,9 +13,14 @@ import { detectPlatform } from './types.js';
 export function generateSettings(options: InitOptions): object {
   const settings: Record<string, unknown> = {};
 
-  // Add hooks if enabled
-  if (options.components.settings) {
-    settings.hooks = generateHooksConfig(options.hooks);
+  // Add hooks if enabled. CRITICAL (#1744 #3): only emit the hooks block when
+  // the helpers directory will also be bundled. The hook commands point at
+  // .claude/helpers/hook-handler.cjs; if that file isn't created (as in
+  // --minimal where components.helpers=false), every hook fires and silently
+  // fails to find its handler. Either bundle the helpers OR drop the hooks —
+  // the option this fix takes is the latter (minimal stays minimal).
+  if (options.components.settings && options.components.helpers) {
+    settings.hooks = generateHooksConfig(options.hooks, helperScopeFor(options.targetDir));
   }
 
   // Add statusLine configuration if enabled
@@ -27,8 +33,7 @@ export function generateSettings(options: InitOptions): object {
     allow: [
       'Bash(npx @claude-flow*)',
       'Bash(npx claude-flow*)',
-      'Bash(node .claude/*)',
-      'mcp__claude-flow__:*',
+      'mcp__claude-flow__*',
     ],
     deny: [
       'Read(./.env)',
@@ -36,15 +41,27 @@ export function generateSettings(options: InitOptions): object {
     ],
   };
 
-  // Add claude-flow attribution for git commits and PRs
-  settings.attribution = {
-    commit: 'Co-Authored-By: claude-flow <ruv@ruv.net>',
-    pr: '🤖 Generated with [claude-flow](https://github.com/ruvnet/claude-flow)',
-  };
+  // #1670 — RuFlo attribution (Co-Authored-By trailer + PR footer) is now
+  // OPT-IN. Default behavior no longer injects a third-party Co-Authored-By
+  // line into the user's commits — that pattern silently inflated GitHub
+  // contributor graphs and was hard to undo without rewriting history. Pass
+  // `--attribution` (or `attribution: true` in InitOptions) to enable.
+  //
+  // #2078 — when the user DOES opt in, write a no-reply bot email so GitHub
+  // treats this as a tool, not a personal contribution. Personal emails get
+  // added to user repos' contributor graphs even when the trailer is opt-in.
+  // `ruflo-bot@users.noreply.github.com` is GitHub's no-reply convention and
+  // is excluded from contributor graphs / mapped to a tool identity.
+  if (options.attribution === true) {
+    settings.attribution = {
+      commit: 'Co-Authored-By: ruflo-bot <ruflo-bot@users.noreply.github.com>',
+      pr: '🤖 Generated with [RuFlo](https://github.com/ruvnet/ruflo)',
+    };
+  }
 
-  // Note: Claude Code expects 'model' to be a string, not an object
-  // Model preferences are stored in claudeFlow settings instead
-  // settings.model = 'claude-sonnet-4-5-20250929'; // Uncomment if you want to set a default model
+  // #3527: deliberately no settings.model. Project settings outrank the user's
+  // own settings, so a pin here would silently override the model the user chose.
+  // Ruflo's own routing preferences live in claudeFlow.modelPreferences below.
 
   // Add Agent Teams configuration (experimental feature)
   settings.env = {
@@ -68,7 +85,7 @@ export function generateSettings(options: InitOptions): object {
       shell: platform.shell,
     },
     modelPreferences: {
-      default: 'claude-opus-4-6',
+      default: 'claude-sonnet-5',
       routing: 'claude-haiku-4-5-20251001',
     },
     agentTeams: {
@@ -77,7 +94,11 @@ export function generateSettings(options: InitOptions): object {
       taskListEnabled: true,
       mailboxEnabled: true,
       coordination: {
-        autoAssignOnIdle: true,       // Auto-assign pending tasks when teammate is idle
+        // #3031: Liveness alone is not authority. Keep idle assignment off
+        // until the scheduler can prove task ownership, agent scope, and a
+        // refusal/back-off state. Users may explicitly opt in after supplying
+        // those controls in their host configuration.
+        autoAssignOnIdle: false,
         trainPatternsOnComplete: true, // Train neural patterns when tasks complete
         notifyLeadOnComplete: true,   // Notify team lead when tasks complete
         sharedMemoryNamespace: 'agent-teams', // Memory namespace for team coordination
@@ -85,7 +106,7 @@ export function generateSettings(options: InitOptions): object {
       hooks: {
         teammateIdle: {
           enabled: true,
-          autoAssign: true,
+          autoAssign: false,
           checkTaskList: true,
         },
         taskCompleted: {
@@ -152,53 +173,37 @@ export function generateSettings(options: InitOptions): object {
 }
 
 /**
- * Detect if we're on Windows for platform-aware hook commands.
+ * Build a hook command that resolves to the right helpers dir for where the
+ * settings live (#1943). Project-level settings probe the project's helpers
+ * first and fall back to `$HOME/.claude/helpers`; user-level settings
+ * (`~/.claude/settings.json`) apply to every opened project, so they are
+ * pinned to `$HOME/.claude/helpers`. See helper-commands.ts.
  */
-const IS_WINDOWS = process.platform === 'win32';
-
-/**
- * Build a hook command with reliable $CLAUDE_PROJECT_DIR expansion.
- * Wraps in `sh -c` to guarantee shell expansion on all platforms (macOS zsh,
- * Linux bash). Falls back to "." if CLAUDE_PROJECT_DIR is unset, since
- * Claude Code runs hooks from the project root.
- * On Windows, uses `cmd /c` with %CLAUDE_PROJECT_DIR%.
- */
-function hookCmd(script: string, subcommand: string): string {
-  if (IS_WINDOWS) {
-    return `cmd /c node %CLAUDE_PROJECT_DIR%/${script} ${subcommand}`.trim();
-  }
-  // Use sh -c to ensure $CLAUDE_PROJECT_DIR is expanded by a real shell,
-  // even if Claude Code doesn't invoke hooks through a shell on macOS.
-  // eslint-disable-next-line no-template-curly-in-string
-  const dir = '${CLAUDE_PROJECT_DIR:-.}';
-  return `sh -c 'exec node "${dir}/${script}" ${subcommand}'`;
+function hookCmd(script: string, subcommand: string, scope: HelperScope): string {
+  return helperHookCommand(script, subcommand, scope);
 }
 
 /** Shorthand for CJS hook-handler commands */
-function hookHandlerCmd(subcommand: string): string {
-  return hookCmd('.claude/helpers/hook-handler.cjs', subcommand);
+function hookHandlerCmd(subcommand: string, scope: HelperScope): string {
+  return hookCmd('.claude/helpers/hook-handler.cjs', subcommand, scope);
 }
 
 /** Shorthand for ESM auto-memory-hook commands */
-function autoMemoryCmd(subcommand: string): string {
-  return hookCmd('.claude/helpers/auto-memory-hook.mjs', subcommand);
+function autoMemoryCmd(subcommand: string, scope: HelperScope): string {
+  return hookCmd('.claude/helpers/auto-memory-hook.mjs', subcommand, scope);
 }
 
 /**
  * Generate statusLine configuration for Claude Code
- * Uses local helper script for cross-platform compatibility (no npx cold-start)
+ * Uses local helper script for cross-platform compatibility (no npx cold-start).
+ * Claude Code pipes JSON session data to the script via stdin; valid fields
+ * are type, command and padding. Platform handling (#1948, #1973) lives in
+ * helperStatusLineCommand().
  */
-function generateStatusLineConfig(_options: InitOptions): object {
-  // Claude Code pipes JSON session data to the script via stdin.
-  // Valid fields: type, command, padding (optional).
-  // The script runs after each assistant message (debounced 300ms).
-  // NOTE: statusline must NOT use `cmd /c` — Claude Code manages its stdin
-  // directly for statusline commands, and `cmd /c` blocks stdin forwarding.
-  // eslint-disable-next-line no-template-curly-in-string
-  const dir = '${CLAUDE_PROJECT_DIR:-.}';
+function generateStatusLineConfig(options: InitOptions): object {
   return {
     type: 'command',
-    command: `sh -c 'exec node "${dir}/.claude/helpers/statusline.cjs"'`,
+    command: helperStatusLineCommand(helperScopeFor(options.targetDir)),
   };
 }
 
@@ -208,13 +213,13 @@ function generateStatusLineConfig(_options: InitOptions): object {
  * All hooks invoke scripts directly via `node <script> <subcommand>`,
  * working identically on Windows, macOS, and Linux.
  */
-function generateHooksConfig(config: HooksConfig): object {
+function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
   const hooks: Record<string, unknown[]> = {};
 
   // Node.js scripts handle errors internally via try/catch.
   // No shell-level error suppression needed (2>/dev/null || true breaks Windows).
 
-  // PreToolUse — validate commands and edits before execution
+  // PreToolUse — validate shell commands before execution
   if (config.preToolUse) {
     hooks.PreToolUse = [
       {
@@ -222,25 +227,19 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('pre-bash'),
+            command: hookHandlerCmd('pre-bash', scope),
             timeout: config.timeout,
-          },
-        ],
-      },
-      {
-        matcher: 'Write|Edit|MultiEdit',
-        hooks: [
-          {
-            type: 'command',
-            command: hookHandlerCmd('pre-edit'),
-            timeout: config.timeout,
+            // Claude Code 2.1.295+: if the safety gate can't start, times out or
+            // exits with an unexpected code, block the command instead of letting
+            // it run. Older versions ignore the key.
+            onFailure: 'block',
           },
         ],
       },
     ];
   }
 
-  // PostToolUse — record edits and commands for session metrics / learning
+  // PostToolUse — record edits for session metrics / learning
   if (config.postToolUse) {
     hooks.PostToolUse = [
       {
@@ -248,18 +247,8 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('post-edit'),
+            command: hookHandlerCmd('post-edit', scope),
             timeout: 10000,
-          },
-        ],
-      },
-      {
-        matcher: 'Bash',
-        hooks: [
-          {
-            type: 'command',
-            command: hookHandlerCmd('post-bash'),
-            timeout: config.timeout,
           },
         ],
       },
@@ -273,7 +262,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('route'),
+            command: hookHandlerCmd('route', scope),
             timeout: 10000,
           },
         ],
@@ -288,13 +277,13 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('session-restore'),
+            command: hookHandlerCmd('session-restore', scope),
             timeout: 15000,
           },
           {
             type: 'command',
-            command: autoMemoryCmd('import'),
-            timeout: 8000,
+            command: autoMemoryCmd('import', scope),
+            timeout: AUTO_MEMORY_HOOK_TIMEOUT_S,
           },
         ],
       },
@@ -308,7 +297,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('session-end'),
+            command: hookHandlerCmd('session-end', scope),
             timeout: 10000,
           },
         ],
@@ -323,15 +312,16 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: autoMemoryCmd('sync'),
-            timeout: 10000,
+            command: autoMemoryCmd('sync', scope),
+            timeout: AUTO_MEMORY_HOOK_TIMEOUT_S,
           },
         ],
       },
     ];
   }
 
-  // PreCompact — preserve context before compaction
+  // PreCompact — end the current session before compaction. The handler has no
+  // manual/automatic compaction-specific command, so don't wire no-op hooks.
   if (config.preCompact) {
     hooks.PreCompact = [
       {
@@ -339,11 +329,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('compact-manual'),
-          },
-          {
-            type: 'command',
-            command: hookHandlerCmd('session-end'),
+            command: hookHandlerCmd('session-end', scope),
             timeout: 5000,
           },
         ],
@@ -353,11 +339,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: hookHandlerCmd('compact-auto'),
-          },
-          {
-            type: 'command',
-            command: hookHandlerCmd('session-end'),
+            command: hookHandlerCmd('session-end', scope),
             timeout: 6000,
           },
         ],
@@ -365,47 +347,30 @@ function generateHooksConfig(config: HooksConfig): object {
     ];
   }
 
-  // SubagentStart — status update when a sub-agent is spawned
+  // Claude Code subagents join the current swarm and release their slot on stop.
   hooks.SubagentStart = [
     {
       hooks: [
         {
           type: 'command',
-          command: hookHandlerCmd('status'),
-          timeout: 3000,
-        },
-      ],
-    },
-  ];
-
-  // SubagentStop — track agent completion for metrics
-  // NOTE: The valid event is "SubagentStop" (not "SubagentEnd")
-  hooks.SubagentStop = [
-    {
-      hooks: [
-        {
-          type: 'command',
-          command: hookHandlerCmd('post-task'),
+          command: hookHandlerCmd('subagent-start', scope),
           timeout: 5000,
         },
       ],
     },
   ];
 
-  // Notification — capture Claude Code notifications for logging
-  if (config.notification) {
-    hooks.Notification = [
-      {
-        hooks: [
-          {
-            type: 'command',
-            command: hookHandlerCmd('notify'),
-            timeout: 3000,
-          },
-        ],
-      },
-    ];
-  }
+  hooks.SubagentStop = [
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: hookHandlerCmd('subagent-stop', scope),
+          timeout: 5000,
+        },
+      ],
+    },
+  ];
 
   // NOTE: TeammateIdle, TaskCompleted, and PostCompact are NOT accepted by
   // Claude Code's settings.json validator (rejected as "Invalid key in record").

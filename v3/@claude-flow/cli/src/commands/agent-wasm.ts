@@ -119,7 +119,7 @@ export const wasmCreateCommand: Command = {
     {
       name: 'model',
       short: 'm',
-      description: 'Model identifier (default: anthropic:claude-sonnet-4-20250514)',
+      description: 'Model identifier (default: anthropic:claude-sonnet-4-6)',
       type: 'string',
     },
     {
@@ -138,7 +138,7 @@ export const wasmCreateCommand: Command = {
   examples: [
     { command: 'claude-flow agent wasm-create', description: 'Create a default WASM agent' },
     { command: 'claude-flow agent wasm-create -t coder', description: 'Create from gallery template' },
-    { command: 'claude-flow agent wasm-create -m "anthropic:claude-sonnet-4-20250514" -i "You are a security auditor"', description: 'Create with custom config' },
+    { command: 'claude-flow agent wasm-create -m "anthropic:claude-sonnet-4-6" -i "You are a security auditor"', description: 'Create with custom config' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     try {
@@ -160,7 +160,7 @@ export const wasmCreateCommand: Command = {
         info = await wasm.createWasmAgent({
           model: ctx.flags.model as string | undefined,
           instructions: ctx.flags.instructions as string | undefined,
-          maxTurns: ctx.flags['max-turns'] as number | undefined,
+          maxTurns: ctx.flags.maxTurns as number | undefined,
         });
       }
 
@@ -219,7 +219,7 @@ export const wasmPromptCommand: Command = {
     { command: 'claude-flow agent wasm-prompt -a wasm-agent-1-abc -i "Write a hello world"', description: 'Send prompt to WASM agent' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const agentId = ctx.flags['agent-id'] as string || ctx.args[0];
+    const agentId = ctx.flags.agentId as string || ctx.args[0];
     const promptInput = ctx.flags.input as string || ctx.args[1];
 
     if (!agentId) {

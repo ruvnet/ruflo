@@ -34,11 +34,19 @@ describe('GuidanceProvider', () => {
       expect(context).toContain('Performance Targets');
     });
 
-    it('should include HNSW performance targets', async () => {
+    it('should include honest performance status without retracted multipliers', async () => {
       const context = await provider.generateSessionContext();
 
       expect(context).toContain('HNSW search');
-      expect(context).toContain('150x');
+      expect(context).toContain('measured latency');
+      expect(context).toContain('Flash Attention');
+      expect(context).toContain('pending an in-tree benchmark');
+      // #4381: these were retracted after the May 2026 audit and must not be
+      // re-injected into every SessionStart context.
+      expect(context).not.toContain('150x');
+      expect(context).not.toContain('12,500x');
+      expect(context).not.toContain('2.49x');
+      expect(context).not.toContain('7.47x');
     });
 
     it('should include code quality rules', async () => {
@@ -405,7 +413,12 @@ describe('GuidanceProvider', () => {
       expect(result.shouldStop).toBe(true);
     });
 
-    it('should block stopping when too many unconsolidated patterns', async () => {
+    it('should block stopping when too many unconsolidated patterns', { timeout: 180000 }, async () => {
+      // Bumped 15s → 180s: storing 12 patterns triggers HuggingFace
+      // embedding generation. Cold-cache CI runs spend 30-60s downloading
+      // the model itself, then ~3-5s per pattern inference (12×). 60s
+      // wasn't enough; 180s gives headroom for slow runners. Local warm
+      // runs still finish in <2s.
       // Store more than 10 patterns to trigger the check
       for (let i = 0; i < 12; i++) {
         await reasoningBank.storePattern(`Pattern ${i}`, 'general');

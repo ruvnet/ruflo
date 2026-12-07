@@ -11,6 +11,11 @@
  * Created with love by ruv.io
  */
 
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { enforceNoStub } from '../memory/embedding-policy.js';
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -95,9 +100,22 @@ function cosineSimilarity(a: Float32Array, b: Float32Array): number {
 }
 
 /**
+ * Whether the hash-embedding one-time warning has been emitted
+ */
+let hashEmbeddingWarned = false;
+
+/**
  * Generate a simple hash-based embedding (fallback when ruvector not available)
+ * WARNING: Produces deterministic vectors with NO semantic meaning.
  */
 function generateHashEmbedding(text: string, dimensions: number = 768): Float32Array {
+  if (!hashEmbeddingWarned) {
+    hashEmbeddingWarned = true;
+    console.warn(
+      '[vector-db] Using hash-based pseudo-embeddings (no semantic similarity). ' +
+      'Install ruvector or @claude-flow/embeddings for real ML embeddings.'
+    );
+  }
   const embedding = new Float32Array(dimensions);
   const normalized = text.toLowerCase().trim();
 
@@ -159,7 +177,29 @@ export async function loadRuVector(): Promise<boolean> {
       const VectorDBClass = ruvector.VectorDB || ruvector.VectorDb;
       ruvectorModule = {
         createVectorDB: async (dimensions: number): Promise<VectorDB> => {
-          const db = new VectorDBClass({ dimensions });
+          // Build the HNSW graph with explicit, high-recall parameters instead
+          // of relying on the native layer's undocumented defaults. Measured on
+          // a 384-dim clustered corpus (scripts/benchmark-intelligence.mjs):
+          //   - sparser graphs (e.g. m=16/efConstruction=64) are faster but
+          //     drop recall@10 to ~0.68 at N=20k — unacceptable for a memory
+          //     store, so we use the standard high-recall HNSW setting
+          //     m=32/efConstruction=200, which keeps recall@10 ~0.99 while still
+          //     scaling sub-linearly (log-graph traversal) above the crossover.
+          // These map onto ruvector's DbOptions.hnsw { m, efConstruction }.
+          //
+          // storagePath: the native ruvector DB takes an exclusive file lock on
+          // its storage path. Without an explicit path it defaults to a shared
+          // file in the CWD (e.g. agentdb.rvf), which is frequently already
+          // held by a running daemon/MCP server. When the lock cannot be
+          // acquired the constructor THROWS, and createVectorDB() below
+          // silently degrades to the O(n) brute-force FallbackVectorDB — so the
+          // "HNSW" index is never actually used. Giving each transient index a
+          // unique path avoids that contention so the real HNSW graph is built.
+          const db = new VectorDBClass({
+            dimensions,
+            hnswConfig: { m: 32, efConstruction: 200 },
+            storagePath: path.join(os.tmpdir(), `ruvector-${process.pid}-${randomUUID()}.rvf`),
+          });
           // Wrap ruvector's VectorDB to match our interface
           return {
             insert: (embedding: Float32Array, id: string, metadata?: Record<string, unknown>) => {
@@ -235,8 +275,13 @@ export async function createVectorDB(dimensions: number = 768): Promise<VectorDB
   if (ruvectorModule && typeof ruvectorModule.createVectorDB === 'function') {
     try {
       return await ruvectorModule.createVectorDB(dimensions);
-    } catch {
-      // Fall back to simple implementation
+    } catch (err) {
+      // Fall back to simple implementation, but make the degradation VISIBLE.
+      // A silent fall-through here turns HNSW into O(n) brute force without any
+      // signal — exactly the failure mode that masked the lock-contention bug.
+      console.warn(
+        `[vector-db] ruvector HNSW init failed, falling back to brute-force search: ${(err as Error)?.message ?? err}`
+      );
     }
   }
 
@@ -246,6 +291,10 @@ export async function createVectorDB(dimensions: number = 768): Promise<VectorDB
 /**
  * Generate an embedding for text
  * Uses ruvector if available, falls back to hash-based embedding
+ *
+ * @returns The embedding vector. When using hash fallback, the returned
+ *          Float32Array will have a `_warning` property (non-enumerable)
+ *          indicating it lacks semantic meaning.
  */
 export function generateEmbedding(text: string, dimensions: number = 768): Float32Array {
   if (ruvectorModule && typeof ruvectorModule.generateEmbedding === 'function') {
@@ -256,7 +305,15 @@ export function generateEmbedding(text: string, dimensions: number = 768): Float
     }
   }
 
-  return generateHashEmbedding(text, dimensions);
+  enforceNoStub('vector-db.generateEmbedding'); // "no stubs" strict mode → throw instead of hash
+  const embedding = generateHashEmbedding(text, dimensions);
+  // Tag the result so consumers can detect it came from hash fallback
+  Object.defineProperty(embedding, '_warning', {
+    value: 'hash-based pseudo-embedding — no semantic similarity',
+    enumerable: false,
+    configurable: true,
+  });
+  return embedding;
 }
 
 /**
@@ -280,7 +337,7 @@ export function computeSimilarity(a: Float32Array, b: Float32Array): number {
 export function getStatus(): {
   available: boolean;
   wasmAccelerated: boolean;
-  backend: 'ruvector-wasm' | 'ruvector' | 'fallback';
+  backend: 'ruvector-stub-search-disabled' | 'ruvector-native' | 'fallback';
 } {
   if (!isAvailable) {
     return {
@@ -290,10 +347,17 @@ export function getStatus(): {
     };
   }
 
-  const wasmAccelerated = isWASMAccelerated();
+  // HONESTY (audit docs/reviews/intelligence-system-audit-2026-05-29.md):
+  // ruvector's `isWasm()` does NOT mean "WASM-accelerated" — there is no WASM
+  // HNSW build in this stack. `isWasm()===true` means the do-nothing STUB is
+  // active (search() returns []), i.e. native NAPI failed to load. So
+  // wasmAccelerated===false is the HEALTHY state (native NAPI is the fastest
+  // backend available). We label the stub honestly so a regression into it is
+  // visible instead of being mistaken for a faster mode.
+  const stubActive = isWASMAccelerated();
   return {
     available: true,
-    wasmAccelerated,
-    backend: wasmAccelerated ? 'ruvector-wasm' : 'ruvector',
+    wasmAccelerated: stubActive,
+    backend: stubActive ? 'ruvector-stub-search-disabled' : 'ruvector-native',
   };
 }

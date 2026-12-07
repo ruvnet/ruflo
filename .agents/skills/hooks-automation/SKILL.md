@@ -103,7 +103,7 @@ Options:
   --require-confirmation    Request user confirmation for risky commands
 
 Examples:
-  npx claude-flow hook pre-bash -c "rm -rf $tmp$cache"
+  npx claude-flow hook pre-bash -c "rm -rf /tmp/cache"
   npx claude-flow hook pre-bash --command "docker build ." --estimate-resources
 ```
 
@@ -603,7 +603,7 @@ npx claude-flow hook pre-task --description "Build REST API"
 
 // Internally calls MCP tools:
 mcp__claude-flow__agent_spawn {
-  type: "backend-dev",
+  agentType: "backend-dev",
   capabilities: ["api", "database", "testing"]
 }
 

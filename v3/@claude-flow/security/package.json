@@ -1,28 +1,62 @@
 {
   "name": "@claude-flow/security",
-  "version": "3.0.0-alpha.6",
+  "version": "3.0.8",
   "type": "module",
   "description": "Security module - CVE fixes, input validation, path security",
+  "homepage": "https://ruv.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ruvnet/ruflo.git",
+    "directory": "v3/@claude-flow/security"
+  },
+  "bugs": {
+    "url": "https://github.com/ruvnet/ruflo/issues"
+  },
+  "keywords": [
+    "security",
+    "input-validation",
+    "path-traversal",
+    "command-injection",
+    "password-hashing",
+    "bcrypt",
+    "credential-management",
+    "zod",
+    "ai-agents",
+    "claude-flow",
+    "ruflo",
+    "typescript"
+  ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": "./dist/index.js",
     "./*": "./dist/*.js"
   },
   "scripts": {
     "test": "vitest run",
-    "build": "tsc"
+    "benchmark:policy": "npm run build && node scripts/benchmark-policy-engine.mjs",
+    "benchmark:product-plane": "npm run build && node scripts/benchmark-product-plane.mjs",
+    "test:oauth-surface": "vitest run __tests__/oauth-export-surface.test.ts __tests__/oauth-pkce.test.ts __tests__/oauth-browser.test.ts",
+    "build": "tsc && node scripts/verify-oauth-exports.mjs",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run build && npm run test:oauth-surface"
   },
   "dependencies": {
-    "bcrypt": "^5.1.1",
-    "zod": "^3.22.0"
+    "@noble/ed25519": "^2.1.0",
+    "bcryptjs": "^3.0.3",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "1.3.0"
   },
   "devDependencies": {
-    "@types/bcrypt": "^5.0.2",
-    "vitest": "^4.0.16"
+    "vitest": "^4.1.0"
   },
   "publishConfig": {
-    "access": "public",
-    "tag": "v3alpha"
+    "access": "public"
   }
 }

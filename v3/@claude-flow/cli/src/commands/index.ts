@@ -40,6 +40,7 @@ const commandLoaders: Record<string, CommandLoader> = {
   'hive-mind': () => import('./hive-mind.js'),
   process: () => import('./process.js'),
   daemon: () => import('./daemon.js'),
+  version: () => import('./version.js'),
   // V3 Advanced Commands (less frequently used - lazy load)
   neural: () => import('./neural.js'),
   security: () => import('./security.js'),
@@ -48,10 +49,14 @@ const commandLoaders: Record<string, CommandLoader> = {
   plugins: () => import('./plugins.js'),
   deployment: () => import('./deployment.js'),
   claims: () => import('./claims.js'),
+  policy: () => import('./policy.js'),
   embeddings: () => import('./embeddings.js'),
   // P0 Commands
   completions: () => import('./completions.js'),
   doctor: () => import('./doctor.js'),
+  harness: () => import('./harness.js'),
+  // Verification (ADR-095, signed witness manifest)
+  verify: () => import('./verify.js'),
   // Analysis Commands
   analyze: () => import('./analyze.js'),
   // Q-Learning Routing Commands
@@ -74,6 +79,45 @@ const commandLoaders: Record<string, CommandLoader> = {
   'transfer-store': () => import('./transfer-store.js'),
   cleanup: () => import('./cleanup.js'),
   autopilot: () => import('./autopilot.js'),
+  // Pair programming session state (restores the v2 `pair` command the
+  // bundled pair-programming skill depends on)
+  pair: () => import('./pair.js'),
+  // Phone pairing via the opt-in @claude-flow/phone-host package (never a dependency)
+  phone: () => import('./phone.js'),
+  // GAIA Benchmark Harness (ADR-133)
+  'gaia-bench': () => import('./gaia-bench.js'),
+  // MetaHarness integration (ADR-150) — dispatcher over plugins/ruflo-metaharness/
+  metaharness: () => import('./metaharness.js'),
+  // Eject (ADR-150 Phase 2) — lift ruflo project into a renamed standalone harness
+  eject: () => import('./eject.js'),
+  // Cognitum lifecycle funnel controls (ADR-301/305/309)
+  funnel: () => import('./funnel.js'),
+  // User-facing preferences wrapper (ADR-311 copy discipline — no "funnel" in
+  // the user surface). Forwards to the funnel primitives internally.
+  settings: () => import('./settings.js'),
+  // Cognitum identity — login/logout/status (ADR-306)
+  auth: () => import('./auth.js'),
+  // Meta LLM Proxy — sponsored downtime capacity (ADR-304/307/313)
+  proxy: () => import('./proxy.js'),
+  // Fable co-pilot advisor tip in the statusline insight ticker (ADR-316)
+  advisor: () => import('./advisor.js'),
+  // Ruflo verbs in Claude Code's spinnerVerbs rotation (ADR-318)
+  spinner: () => import('./spinner.js'),
+  // Budget file, gateway budget export and per-agent/tool cost attribution (ADR-508)
+  cost: () => import('./cost.js'),
+  // ruflo as a Claude Code mod: function hooks, early access (ADR-404)
+  mods: () => import('./mods.js'),
+  // ADR-489: the console in a terminal of its own (read-only Overview and Cost); loads a bundle from this CLI's own install.
+  tui: () => import('./tui.js'),
+  // ADR-406 command catalog and mission control (interim homes until mods.ts follow-up)
+  catalog: () => import('./catalog.js'),
+  mission: () => import('./mission.js'),
+  // Ruflo entries in Claude Code's companyAnnouncements startup rotation (ADR-319)
+  announcements: () => import('./announcements.js'),
+  // AGNTCY/Outshift runtime transport selection (ADR-324 §2) — optional,
+  // removable augmentation; no-ops to local transport when AGNTCY/SLIM is
+  // not configured (RUFLO_AGNTCY_SLIM_ENDPOINT unset).
+  transport: () => import('./agntcy/transport.js'),
 };
 
 // Cache for loaded commands
@@ -115,6 +159,8 @@ async function loadCommand(name: string): Promise<Command | undefined> {
 // These are the most commonly used commands that need instant access
 // =============================================================================
 
+// PERF-03: Only import core commands synchronously (~10 most-used).
+// All other commands are lazy-loaded via commandLoaders on demand.
 import { initCommand } from './init.js';
 import { startCommand } from './start.js';
 import { statusCommand } from './status.js';
@@ -123,37 +169,11 @@ import { sessionCommand } from './session.js';
 import { agentCommand } from './agent.js';
 import { swarmCommand } from './swarm.js';
 import { memoryCommand } from './memory.js';
+import { federationCommand } from './federation.js';
 import { mcpCommand } from './mcp.js';
 import { hooksCommand } from './hooks.js';
-import { daemonCommand } from './daemon.js';
-import { doctorCommand } from './doctor.js';
-import { embeddingsCommand } from './embeddings.js';
-import { neuralCommand } from './neural.js';
-import { performanceCommand } from './performance.js';
-import { securityCommand } from './security.js';
-import { ruvectorCommand } from './ruvector/index.js';
-import { hiveMindCommand } from './hive-mind.js';
-// Additional commands for categorized help display
-import { configCommand } from './config.js';
-import { completionsCommand } from './completions.js';
-import { migrateCommand } from './migrate.js';
-import { workflowCommand } from './workflow.js';
-import { analyzeCommand } from './analyze.js';
-import { routeCommand } from './route.js';
-import { progressCommand } from './progress.js';
-import { providersCommand } from './providers.js';
-import { pluginsCommand } from './plugins.js';
-import { deploymentCommand } from './deployment.js';
-import { claimsCommand } from './claims.js';
-import { issuesCommand } from './issues.js';
-import updateCommand from './update.js';
-import { processCommand } from './process.js';
-import { guidanceCommand } from './guidance.js';
-import { applianceCommand } from './appliance.js';
-import { cleanupCommand } from './cleanup.js';
-import { autopilotCommand } from './autopilot.js';
 
-// Pre-populate cache with core commands
+// Pre-populate cache with core commands only
 loadedCommands.set('init', initCommand);
 loadedCommands.set('start', startCommand);
 loadedCommands.set('status', statusCommand);
@@ -162,25 +182,15 @@ loadedCommands.set('session', sessionCommand);
 loadedCommands.set('agent', agentCommand);
 loadedCommands.set('swarm', swarmCommand);
 loadedCommands.set('memory', memoryCommand);
+loadedCommands.set('federation', federationCommand);
 loadedCommands.set('mcp', mcpCommand);
 loadedCommands.set('hooks', hooksCommand);
-loadedCommands.set('daemon', daemonCommand);
-loadedCommands.set('doctor', doctorCommand);
-loadedCommands.set('embeddings', embeddingsCommand);
-loadedCommands.set('neural', neuralCommand);
-loadedCommands.set('performance', performanceCommand);
-loadedCommands.set('security', securityCommand);
-loadedCommands.set('ruvector', ruvectorCommand);
-loadedCommands.set('hive-mind', hiveMindCommand);
-loadedCommands.set('guidance', guidanceCommand);
-loadedCommands.set('cleanup', cleanupCommand);
-loadedCommands.set('autopilot', autopilotCommand);
 
 // =============================================================================
 // Exports (maintain backwards compatibility)
 // =============================================================================
 
-// Export synchronously loaded commands
+// Export core commands (synchronous)
 export { initCommand } from './init.js';
 export { startCommand } from './start.js';
 export { statusCommand } from './status.js';
@@ -189,20 +199,9 @@ export { sessionCommand } from './session.js';
 export { agentCommand } from './agent.js';
 export { swarmCommand } from './swarm.js';
 export { memoryCommand } from './memory.js';
+export { federationCommand } from './federation.js';
 export { mcpCommand } from './mcp.js';
 export { hooksCommand } from './hooks.js';
-export { daemonCommand } from './daemon.js';
-export { doctorCommand } from './doctor.js';
-export { embeddingsCommand } from './embeddings.js';
-export { neuralCommand } from './neural.js';
-export { performanceCommand } from './performance.js';
-export { securityCommand } from './security.js';
-export { ruvectorCommand } from './ruvector/index.js';
-export { hiveMindCommand } from './hive-mind.js';
-export { guidanceCommand } from './guidance.js';
-export { applianceCommand } from './appliance.js';
-export { cleanupCommand } from './cleanup.js';
-export { autopilotCommand } from './autopilot.js';
 
 // Lazy-loaded command re-exports (for backwards compatibility, but async-only)
 export async function getConfigCommand() { return loadCommand('config'); }
@@ -219,6 +218,7 @@ export async function getProvidersCommand() { return loadCommand('providers'); }
 export async function getPluginsCommand() { return loadCommand('plugins'); }
 export async function getDeploymentCommand() { return loadCommand('deployment'); }
 export async function getClaimsCommand() { return loadCommand('claims'); }
+export async function getPolicyCommand() { return loadCommand('policy'); }
 export async function getEmbeddingsCommand() { return loadCommand('embeddings'); }
 export async function getCompletionsCommand() { return loadCommand('completions'); }
 export async function getAnalyzeCommand() { return loadCommand('analyze'); }
@@ -230,13 +230,16 @@ export async function getGuidanceCommand() { return loadCommand('guidance'); }
 export async function getApplianceCommand() { return loadCommand('appliance'); }
 export async function getCleanupCommand() { return loadCommand('cleanup'); }
 export async function getAutopilotCommand() { return loadCommand('autopilot'); }
+export async function getPairCommand() { return loadCommand('pair'); }
+export async function getPhoneCommand() { return loadCommand('phone'); }
+export async function getTransportCommand() { return loadCommand('transport'); }
 
 /**
  * Core commands loaded synchronously (available immediately)
  * Advanced commands loaded on-demand for faster startup
  */
 export const commands: Command[] = [
-  // Core commands (synchronously loaded)
+  // Core commands (synchronously loaded) — PERF-03
   initCommand,
   startCommand,
   statusCommand,
@@ -245,23 +248,14 @@ export const commands: Command[] = [
   agentCommand,
   swarmCommand,
   memoryCommand,
+  federationCommand,
   mcpCommand,
   hooksCommand,
-  daemonCommand,
-  doctorCommand,
-  embeddingsCommand,
-  neuralCommand,
-  performanceCommand,
-  securityCommand,
-  ruvectorCommand,
-  hiveMindCommand,
-  guidanceCommand,
-  cleanupCommand,
-  autopilotCommand,
 ];
 
 /**
- * Commands organized by category for help display
+ * Commands organized by category for help display (synchronous core only).
+ * @deprecated Use getCommandsByCategory() for full categorized listing.
  */
 export const commandsByCategory = {
   primary: [
@@ -276,41 +270,60 @@ export const commandsByCategory = {
     mcpCommand,
     hooksCommand,
   ],
-  advanced: [
-    neuralCommand,
-    securityCommand,
-    performanceCommand,
-    embeddingsCommand,
-    hiveMindCommand,
-    ruvectorCommand,
-    guidanceCommand,
-    autopilotCommand,
-  ],
-  utility: [
-    configCommand,
-    doctorCommand,
-    daemonCommand,
-    completionsCommand,
-    migrateCommand,
-    workflowCommand,
-  ],
-  analysis: [
-    analyzeCommand,
-    routeCommand,
-    progressCommand,
-  ],
-  management: [
-    providersCommand,
-    pluginsCommand,
-    deploymentCommand,
-    claimsCommand,
-    issuesCommand,
-    updateCommand,
-    processCommand,
-    applianceCommand,
-    cleanupCommand,
-  ],
+  advanced: [] as Command[],
+  utility: [] as Command[],
+  analysis: [] as Command[],
+  management: [] as Command[],
 };
+
+/**
+ * Async version that loads all commands by category (PERF-03).
+ * Use this for help display and full command listings.
+ */
+export async function getCommandsByCategory(): Promise<Record<string, Command[]>> {
+  const [
+    daemonCmd, doctorCmd, embeddingsCmd, neuralCmd,
+    performanceCmd, securityCmd, ruvectorCmd, hiveMindCmd,
+    configCmd, completionsCmd, migrateCmd, workflowCmd,
+    analyzeCmd, routeCmd, progressCmd, providersCmd,
+    pluginsCmd, deploymentCmd, claimsCmd, issuesCmd,
+    updateCmd, processCmd, guidanceCmd, applianceCmd,
+    cleanupCmd, autopilotCmd, policyCmd, pairCmd,
+    phoneCmd,
+  ] = await Promise.all([
+    loadCommand('daemon'), loadCommand('doctor'), loadCommand('embeddings'), loadCommand('neural'),
+    loadCommand('performance'), loadCommand('security'), loadCommand('ruvector'), loadCommand('hive-mind'),
+    loadCommand('config'), loadCommand('completions'), loadCommand('migrate'), loadCommand('workflow'),
+    loadCommand('analyze'), loadCommand('route'), loadCommand('progress'), loadCommand('providers'),
+    loadCommand('plugins'), loadCommand('deployment'), loadCommand('claims'), loadCommand('issues'),
+    loadCommand('update'), loadCommand('process'), loadCommand('guidance'), loadCommand('appliance'),
+    loadCommand('cleanup'), loadCommand('autopilot'), loadCommand('policy'), loadCommand('pair'),
+    loadCommand('phone'),
+  ]);
+
+  return {
+    primary: [
+      initCommand, startCommand, statusCommand, agentCommand,
+      swarmCommand, memoryCommand, taskCommand, sessionCommand,
+      mcpCommand, hooksCommand,
+    ],
+    advanced: [
+      neuralCmd, securityCmd, policyCmd, performanceCmd, embeddingsCmd,
+      hiveMindCmd, ruvectorCmd, guidanceCmd, autopilotCmd,
+    ].filter(Boolean) as Command[],
+    utility: [
+      configCmd, doctorCmd, daemonCmd, completionsCmd,
+      migrateCmd, workflowCmd, pairCmd, phoneCmd,
+    ].filter(Boolean) as Command[],
+    analysis: [
+      analyzeCmd, routeCmd, progressCmd,
+    ].filter(Boolean) as Command[],
+    management: [
+      providersCmd, pluginsCmd, deploymentCmd, claimsCmd,
+      issuesCmd, updateCmd, processCmd, applianceCmd, cleanupCmd,
+    ].filter(Boolean) as Command[],
+  };
+}
 
 /**
  * Command registry map for quick lookup
@@ -357,6 +370,16 @@ export async function getCommandAsync(name: string): Promise<Command | undefined
  */
 export function hasCommand(name: string): boolean {
   return loadedCommands.has(name) || commandRegistry.has(name) || name in commandLoaders;
+}
+
+/**
+ * Get the names of all lazy-loadable commands (the commandLoaders keys).
+ * Used by the CLI constructor to register these names with the parser so
+ * the two-pass argument walker can recognize them as commands before their
+ * modules have been imported. Fix for #1596.
+ */
+export function getLazyCommandNames(): string[] {
+  return Object.keys(commandLoaders);
 }
 
 /**

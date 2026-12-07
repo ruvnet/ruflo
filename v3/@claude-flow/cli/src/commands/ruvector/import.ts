@@ -14,16 +14,22 @@ import type { Command, CommandContext, CommandResult } from '../../types.js';
 import { output } from '../../output.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { validateTimestamp } from './pg-utils.js';
+import { MAX_EMBEDDING_DIMS } from '../../memory/embedding-q8.js';
 
 /**
- * Memory entry structure from sql.js/JSON export
+ * Memory entry structure from sql.js/JSON export, plus the vector-carrying
+ * `memory list --embeddings` shape (`content` + `embeddingQ8`).
  */
 interface MemoryEntry {
   key: string;
-  value: string | object;
+  value?: string | object;
+  content?: string;
   namespace?: string;
   metadata?: Record<string, unknown>;
   embedding?: number[];
+  /** ADR-472: `memory list --embeddings` emits int8 + scale instead of a float array. */
+  embeddingQ8?: { dims: number; scale: number; b64: string };
   created_at?: string;
   updated_at?: string;
 }
@@ -42,8 +48,16 @@ interface ImportStats {
 
 /**
  * Format a ruvector embedding array for PostgreSQL
+ * Validates each element is a finite number to prevent SQL injection via crafted arrays.
  */
 function formatEmbedding(embedding: number[], dimensions: number = 384): string {
+  // Validate every element is a finite number (prevents SQL injection via crafted JSON)
+  for (let i = 0; i < embedding.length; i++) {
+    if (typeof embedding[i] !== 'number' || !Number.isFinite(embedding[i])) {
+      throw new Error(`Invalid embedding value at index ${i}: expected finite number, got ${typeof embedding[i]}`);
+    }
+  }
+
   // Ensure correct dimensions by padding or truncating
   const padded = [...embedding];
   while (padded.length < dimensions) {
@@ -63,20 +77,68 @@ function escapeString(str: string): string {
 }
 
 /**
+ * Decode ADR-472's int8+scale vector (`memory list --embeddings`) into floats.
+ * The encoder uses one positive scale (`max|v| / 127`), so the inverse is
+ * `int8 * scale`; dims and byte count must agree exactly.
+ */
+function decodeEmbeddingQ8(q8: MemoryEntry['embeddingQ8']): number[] {
+  if (!q8 || typeof q8 !== 'object') throw new Error('invalid embeddingQ8');
+  const { dims, scale, b64 } = q8;
+  if (!Number.isSafeInteger(dims) || dims < 2 || dims > MAX_EMBEDDING_DIMS) {
+    throw new Error(`invalid embeddingQ8 dims: ${String(dims)}`);
+  }
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    throw new Error(`invalid embeddingQ8 scale: ${String(scale)}`);
+  }
+  if (typeof b64 !== 'string') throw new Error('invalid embeddingQ8 b64');
+  const bytes = Buffer.from(b64, 'base64');
+  if (bytes.length !== dims) {
+    throw new Error(`embeddingQ8 has ${bytes.length} bytes for ${dims} dims`);
+  }
+  const out = new Array<number>(dims);
+  for (let i = 0; i < dims; i++) out[i] = bytes.readInt8(i) * scale;
+  return out;
+}
+
+/** Accept both ruflo shapes: `{value}` exports and `{content, embeddingQ8}` memory-list output. */
+function normalizeEntry(entry: MemoryEntry): MemoryEntry {
+  if (typeof entry.key !== 'string' || entry.key.length === 0) throw new Error('missing key');
+  let value: string;
+  if (typeof entry.value === 'string') value = entry.value;
+  else if (entry.value !== undefined && entry.value !== null) value = JSON.stringify(entry.value);
+  else if (typeof entry.content === 'string') value = entry.content;
+  else throw new Error('missing value/content');
+  if (typeof value !== 'string') throw new Error('value is not JSON-serializable');
+  const embedding = entry.embedding && entry.embedding.length > 0
+    ? entry.embedding
+    : entry.embeddingQ8
+      ? decodeEmbeddingQ8(entry.embeddingQ8)
+      : undefined;
+  return { ...entry, key: entry.key, value, ...(embedding ? { embedding } : {}) };
+}
+
+/**
  * Generate SQL INSERT statement for a memory entry
  */
 function generateInsertSQL(entry: MemoryEntry): string {
   const key = escapeString(entry.key);
-  const value = typeof entry.value === 'string'
-    ? escapeString(entry.value)
-    : escapeString(JSON.stringify(entry.value));
-  const namespace = entry.namespace || 'default';
+  if (typeof entry.value !== 'string') throw new Error('missing value/content');
+  const value = escapeString(entry.value);
+  const namespace = escapeString(entry.namespace || 'default');
   const metadata = entry.metadata ? escapeString(JSON.stringify(entry.metadata)) : '{}';
 
   let embeddingClause = 'NULL';
   if (entry.embedding && Array.isArray(entry.embedding) && entry.embedding.length > 0) {
     embeddingClause = formatEmbedding(entry.embedding);
   }
+
+  // DA-HIGH-3: Validate timestamps to prevent SQL injection via crafted JSON
+  const createdAt = entry.created_at
+    ? `'${escapeString(validateTimestamp(String(entry.created_at)))}'::timestamptz`
+    : 'NOW()';
+  const updatedAt = entry.updated_at
+    ? `'${escapeString(validateTimestamp(String(entry.updated_at)))}'::timestamptz`
+    : 'NOW()';
 
   return `INSERT INTO claude_flow.memory_entries (key, value, embedding, namespace, metadata, created_at, updated_at)
 VALUES (
@@ -85,8 +147,8 @@ VALUES (
   ${embeddingClause},
   '${namespace}',
   '${metadata}'::jsonb,
-  ${entry.created_at ? `'${entry.created_at}'::timestamptz` : 'NOW()'},
-  ${entry.updated_at ? `'${entry.updated_at}'::timestamptz` : 'NOW()'}
+  ${createdAt},
+  ${updatedAt}
 )
 ON CONFLICT (key, namespace) DO UPDATE SET
   value = EXCLUDED.value,
@@ -184,9 +246,10 @@ export const importCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const inputFile = ctx.flags.input as string | undefined;
-    const fromMemory = ctx.flags['from-memory'] as boolean;
+    const fromMemory = (ctx.flags.fromMemory ?? ctx.flags['from-memory']) as boolean;
     const outputFile = ctx.flags.output as string | undefined;
-    const batchSize = (ctx.flags['batch-size'] as number) || 100;
+    const batchSizeFlag = ctx.flags.batchSize ?? ctx.flags['batch-size'] ?? 100;
+    const batchSize = typeof batchSizeFlag === 'string' ? Number(batchSizeFlag) : batchSizeFlag;
     const containerName = (ctx.flags.container as string) || 'ruvector-postgres';
     const verbose = ctx.flags.verbose as boolean;
 
@@ -194,6 +257,12 @@ export const importCommand: Command = {
     output.writeln(output.bold('RuVector PostgreSQL Import'));
     output.writeln(output.dim('=' .repeat(50)));
     output.writeln();
+
+    if (typeof batchSize !== 'number' || !Number.isSafeInteger(batchSize) || batchSize < 1) {
+      const message = '--batch-size must be a positive integer';
+      output.printError(message);
+      return { success: false, message };
+    }
 
     // Validate input
     if (!inputFile && !fromMemory) {
@@ -245,9 +314,9 @@ export const importCommand: Command = {
     // Export from current memory
     if (fromMemory) {
       output.printInfo('Exporting from current Claude-Flow memory...');
-      output.printWarning('Note: Run "npx claude-flow memory list --format json > memory-export.json" first');
+      output.printWarning('Note: Run "npx claude-flow memory list --format json --embeddings > memory-export.json" first');
       output.printInfo('Then use: npx claude-flow ruvector import --input memory-export.json');
-      return { success: false, message: 'Use explicit JSON export first' };
+      return { success: false, message: 'Use explicit JSON export first', exitCode: 1 };
     }
 
     if (entries.length === 0) {
@@ -275,8 +344,10 @@ export const importCommand: Command = {
     sqlStatements.push('BEGIN;');
     sqlStatements.push('');
 
-    for (const entry of entries) {
+    const inserts: string[] = [];
+    for (const rawEntry of entries) {
       try {
+        const entry = normalizeEntry(rawEntry);
         // Track statistics
         const ns = entry.namespace || 'default';
         stats.byNamespace[ns] = (stats.byNamespace[ns] || 0) + 1;
@@ -285,9 +356,7 @@ export const importCommand: Command = {
           stats.withEmbeddings++;
         }
 
-        const sql = generateInsertSQL(entry);
-        sqlStatements.push(sql);
-        sqlStatements.push('');
+        inserts.push(generateInsertSQL(entry));
         stats.imported++;
 
         if (verbose) {
@@ -296,8 +365,17 @@ export const importCommand: Command = {
       } catch (error) {
         stats.errors++;
         const errorMessage = error instanceof Error ? error.message : String(error);
-        output.printWarning(`Skipped entry "${entry.key}": ${errorMessage}`);
+        output.printWarning(`Skipped entry "${rawEntry.key}": ${errorMessage}`);
       }
+    }
+
+    // Send each batch as one statement while keeping ordered upserts in the same transaction.
+    for (let offset = 0; offset < inserts.length; offset += batchSize) {
+      const batch = inserts.slice(offset, offset + batchSize).join('\n\n');
+      let tag = 'ruvector_batch';
+      // A value containing the delimiter must stay inside the block.
+      while (batch.includes(`$${tag}$`)) tag += '_';
+      sqlStatements.push(`DO $${tag}$\nBEGIN\n${batch}\nEND;\n$${tag}$;`, '');
     }
 
     sqlStatements.push('COMMIT;');
@@ -337,12 +415,23 @@ export const importCommand: Command = {
         output.writeln(output.dim(`  docker exec -i ${containerName} psql -U claude -d claude_flow < ${tempFile}`));
         output.writeln();
 
-        // Execute via child_process
-        const { execSync } = await import('child_process');
+        // Execute via child_process (CRIT-02: use execFileSync to prevent command injection)
+        const { execFileSync } = await import('child_process');
+
+        // Validate containerName: alphanumeric, hyphens, underscores, dots only
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(containerName)) {
+          throw new Error(`Invalid container name: ${containerName}`);
+        }
+
         try {
-          const result = execSync(`docker exec -i ${containerName} psql -U claude -d claude_flow < ${tempFile}`, {
+          const sqlContent = fs.readFileSync(tempFile, 'utf-8');
+          const result = execFileSync('docker', [
+            'exec', '-i', containerName,
+            'psql', '-U', 'claude', '-d', 'claude_flow',
+          ], {
             encoding: 'utf-8',
             timeout: 60000,
+            input: sqlContent,
           });
 
           if (verbose) {

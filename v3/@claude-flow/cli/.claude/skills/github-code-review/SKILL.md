@@ -1,21 +1,6 @@
 ---
 name: github-code-review
-version: 1.0.0
 description: Comprehensive GitHub code review with AI-powered swarm coordination
-category: github
-tags: [code-review, github, swarm, pr-management, automation]
-author: Claude Code Flow
-requires:
-  - github-cli
-  - ruv-swarm
-  - claude-flow
-capabilities:
-  - Multi-agent code review
-  - Automated PR management
-  - Security and performance analysis
-  - Swarm-based review orchestration
-  - Intelligent comment generation
-  - Quality gate enforcement
 ---
 
 # GitHub Code Review Skill
@@ -504,7 +489,7 @@ jobs:
   swarm-review:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
@@ -781,7 +766,7 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - run: npm install
       - run: npm test
       - run: npm run build
@@ -1028,9 +1013,9 @@ fi
 [Single Message - Parallel Execution]:
   // Initialize coordination
   mcp__claude-flow__swarm_init { topology: "hierarchical", maxAgents: 5 }
-  mcp__claude-flow__agent_spawn { type: "reviewer", name: "Senior Reviewer" }
-  mcp__claude-flow__agent_spawn { type: "tester", name: "QA Engineer" }
-  mcp__claude-flow__agent_spawn { type: "coordinator", name: "Merge Coordinator" }
+  mcp__claude-flow__agent_spawn { agentType: "reviewer", name: "Senior Reviewer" }
+  mcp__claude-flow__agent_spawn { agentType: "tester", name: "QA Engineer" }
+  mcp__claude-flow__agent_spawn { agentType: "coordinator", name: "Merge Coordinator" }
 
   // Create and manage PR using gh CLI
   Bash("gh pr create --title 'Feature: Add authentication' --base main")

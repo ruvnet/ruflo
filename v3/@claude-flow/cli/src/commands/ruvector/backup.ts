@@ -6,6 +6,7 @@
 import type { Command, CommandContext, CommandResult } from '../../types.js';
 import { output } from '../../output.js';
 import { confirm, input, select } from '../../prompt.js';
+import { validateSchemaName } from './pg-utils.js';
 
 /**
  * Get PostgreSQL connection config from context
@@ -18,7 +19,7 @@ function getConnectionConfig(ctx: CommandContext) {
     user: (ctx.flags.user as string) || process.env.PGUSER || 'postgres',
     password: (ctx.flags.password as string) || process.env.PGPASSWORD || '',
     ssl: (ctx.flags.ssl as boolean) || process.env.PGSSLMODE === 'require',
-    schema: (ctx.flags.schema as string) || 'claude_flow',
+    schema: validateSchemaName((ctx.flags.schema as string) || 'claude_flow'),
   };
 }
 
@@ -56,10 +57,10 @@ const backupSubcommand: Command = {
     {
       name: 'format',
       short: 'f',
-      description: 'Output format',
+      description: 'Output format (defaults to SQL)',
       type: 'string',
-      default: 'sql',
-      choices: ['sql', 'json', 'csv'],
+      default: 'text',
+      choices: ['text', 'sql', 'json', 'csv'],
     },
     {
       name: 'compress',
@@ -128,9 +129,11 @@ const backupSubcommand: Command = {
     const config = getConnectionConfig(ctx);
     let outputPath = ctx.flags.output as string;
     const tablesFilter = ctx.flags.tables as string;
-    const format = (ctx.flags.format as string) || 'sql';
+    // The CLI validates the shared --format flag against its global choices.
+    const requestedFormat = ctx.flags.format as string;
+    const format = !requestedFormat || requestedFormat === 'text' ? 'sql' : requestedFormat;
     const compress = ctx.flags.compress as boolean;
-    const includeIndexes = ctx.flags['include-indexes'] !== false;
+    const includeIndexes = (ctx.flags.includeIndexes ?? ctx.flags['include-indexes']) !== false;
 
     output.writeln();
     output.writeln(output.bold('RuVector Backup'));
@@ -470,7 +473,7 @@ const restoreSubcommand: Command = {
     const config = getConnectionConfig(ctx);
     const inputPath = ctx.flags.input as string;
     const clean = ctx.flags.clean as boolean;
-    const dryRun = ctx.flags['dry-run'] as boolean;
+    const dryRun = ctx.flags.dryRun === true || ctx.flags['dry-run'] === true;
 
     output.writeln();
     output.writeln(output.bold('RuVector Restore'));

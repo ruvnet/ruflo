@@ -8,6 +8,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { MCPTool } from './types.js';
+import { validateIdentifier, validateText } from './validate-input.js';
 
 // Configuration paths
 const CONFIG_DIR = '.claude-flow';
@@ -19,6 +20,14 @@ interface EmbeddingsConfig {
   modelPath: string;
   dimension: number;
   cacheSize: number;
+  /**
+   * #3376 — whether a model was actually downloaded into `modelPath`.
+   * Optional: configs written before this field existed omit it, and
+   * `undefined` means "unknown", not "false". `embeddings init` (CLI) sets it.
+   */
+  modelDownloaded?: boolean;
+  /** #3376 — why no model was downloaded, when `modelDownloaded` is false. */
+  modelSkipReason?: string;
   hyperbolic: {
     enabled: boolean;
     curvature: number;
@@ -75,7 +84,10 @@ function saveConfig(config: EmbeddingsConfig): void {
 }
 
 // Real ONNX embedding generation via memory-initializer
-let realEmbeddingFn: ((text: string) => Promise<{ embedding: number[]; dimensions: number; model: string }>) | null = null;
+let realEmbeddingFn: ((
+  text: string,
+  options?: { normalize?: boolean },
+) => Promise<{ embedding: number[]; dimensions: number; model: string }>) | null = null;
 
 async function getRealEmbeddingFunction() {
   if (!realEmbeddingFn) {
@@ -90,13 +102,30 @@ async function getRealEmbeddingFunction() {
 }
 
 // Generate real ONNX embedding (falls back to deterministic hash if ONNX unavailable)
-async function generateRealEmbedding(text: string, dimension: number): Promise<number[]> {
+type EmbeddingResult = {
+  embedding: number[];
+  backend: 'onnx' | 'mock';
+  model: string;
+};
+
+async function generateRealEmbedding(
+  text: string,
+  dimension: number,
+  normalize = true,
+): Promise<EmbeddingResult> {
   const realFn = await getRealEmbeddingFunction();
 
   if (realFn) {
     try {
-      const result = await realFn(text);
-      return result.embedding;
+      // Default callers stay a single-argument call so existing mocks and
+      // the unit-norm path are unchanged. Only an explicit opt-out asks the
+      // generator for the pre-L2 vector.
+      const result = normalize ? await realFn(text) : await realFn(text, { normalize: false });
+      return {
+        embedding: result.embedding,
+        backend: (result as { backend?: 'onnx' | 'mock' }).backend ?? 'onnx',
+        model: result.model,
+      };
     } catch {
       // Fall through to fallback
     }
@@ -115,9 +144,16 @@ async function generateRealEmbedding(text: string, dimension: number): Promise<n
     embedding.push(Math.sin(seed) * Math.cos(seed * 0.5));
   }
 
-  // L2 normalize
+  // L2 normalize unless the caller opted out (#4724).
+  if (!normalize) {
+    return { embedding, backend: 'mock', model: 'hash-fallback' };
+  }
   const norm = Math.sqrt(embedding.reduce((sum, x) => sum + x * x, 0));
-  return embedding.map(x => x / norm);
+  return {
+    embedding: embedding.map(x => x / norm),
+    backend: 'mock',
+    model: 'hash-fallback',
+  };
 }
 
 // Convert Euclidean embedding to Poincaré ball
@@ -131,19 +167,34 @@ function toPoincare(euclidean: number[], curvature: number): number[] {
   return euclidean.map(x => x * factor);
 }
 
-// Poincaré distance
+// #4159: a point is usable only strictly inside the ball of radius 1/sqrt(c).
+function insidePoincareBall(p: number[], curvature: number): boolean {
+  const c = Math.abs(curvature);
+  return c * p.reduce((sum, x) => sum + x * x, 0) < 1;
+}
+
+// Poincaré distance, d_c(a,b) = acosh(1 + 2c|a-b|^2 / ((1-c|a|^2)(1-c|b|^2))) / sqrt(c).
+// Returns NaN for a point on or outside the ball (the formula is undefined there);
+// callers must check Number.isFinite before reporting it.
 function poincareDistance(a: number[], b: number[], curvature: number): number {
   const c = Math.abs(curvature);
+  if (a.length !== b.length || !insidePoincareBall(a, curvature) || !insidePoincareBall(b, curvature)) {
+    return NaN;
+  }
 
   const diffSq = a.reduce((sum, _, i) => sum + (a[i] - b[i]) ** 2, 0);
   const normASq = a.reduce((sum, x) => sum + x * x, 0);
   const normBSq = b.reduce((sum, x) => sum + x * x, 0);
 
-  const denom = (1 - normASq) * (1 - normBSq);
-  const delta = 2 * diffSq / (denom + 1e-15);
+  const denom = (1 - c * normASq) * (1 - c * normBSq);
+  const delta = (2 * c * diffSq) / denom;
 
   return (1 / Math.sqrt(c)) * Math.acosh(1 + delta);
 }
+
+const HYPERBOLIC_RADIUS_NOTE =
+  'convert is an exponential map at the origin: it preserves the input norm ordering, so unit-norm text embeddings all land at the same radius. ' +
+  'It does not encode hierarchy; depth/tree structure has to come from the hierarchy itself (for example depth chosen as the radius, or embeddings trained on the tree edges).';
 
 // Cosine similarity
 function cosineSimilarity(a: number[], b: number[]): number {
@@ -156,7 +207,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
 export const embeddingsTools: MCPTool[] = [
   {
     name: 'embeddings_init',
-    description: 'Initialize the ONNX embedding subsystem with hyperbolic support',
+    description: 'Initialize the ONNX embedding subsystem with hyperbolic support Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -257,7 +308,7 @@ export const embeddingsTools: MCPTool[] = [
 
   {
     name: 'embeddings_generate',
-    description: 'Generate embeddings for text (Euclidean or hyperbolic)',
+    description: 'Generate embeddings for text (Euclidean or hyperbolic) Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -289,10 +340,16 @@ export const embeddingsTools: MCPTool[] = [
       }
 
       const text = input.text as string;
+
+      { const v = validateText(text, 'text'); if (!v.valid) return { success: false, error: v.error }; }
+
       const useHyperbolic = input.hyperbolic === true && config.hyperbolic.enabled;
+      // Default true: omitted and explicit true keep the historical unit vector.
+      const shouldNormalize = input.normalize !== false;
 
       // Generate real ONNX embedding
-      const embedding = await generateRealEmbedding(text, config.dimension);
+      const generated = await generateRealEmbedding(text, config.dimension, shouldNormalize);
+      const embedding = generated.embedding;
 
       let result: number[];
       let geometry: string;
@@ -310,6 +367,8 @@ export const embeddingsTools: MCPTool[] = [
         embedding: result,
         metadata: {
           model: config.model,
+          embeddingBackend: generated.backend,
+          semanticGrounded: generated.backend === 'onnx',
           dimension: config.dimension,
           geometry,
           curvature: useHyperbolic ? config.hyperbolic.curvature : null,
@@ -322,7 +381,7 @@ export const embeddingsTools: MCPTool[] = [
 
   {
     name: 'embeddings_compare',
-    description: 'Compare similarity between two texts',
+    description: 'Compare similarity between two texts Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -357,11 +416,18 @@ export const embeddingsTools: MCPTool[] = [
       const text2 = input.text2 as string;
       const metric = (input.metric as string) || 'cosine';
 
+      { const v = validateText(text1, 'text1'); if (!v.valid) return { success: false, error: v.error }; }
+      { const v = validateText(text2, 'text2'); if (!v.valid) return { success: false, error: v.error }; }
+
       // Generate real ONNX embeddings for both texts
-      const [emb1, emb2] = await Promise.all([
+      const [generated1, generated2] = await Promise.all([
         generateRealEmbedding(text1, config.dimension),
         generateRealEmbedding(text2, config.dimension)
       ]);
+      const emb1 = generated1.embedding;
+      const emb2 = generated2.embedding;
+      const embeddingBackend =
+        generated1.backend === 'onnx' && generated2.backend === 'onnx' ? 'onnx' : 'mock';
 
       let similarity: number;
       let distance: number;
@@ -377,6 +443,9 @@ export const embeddingsTools: MCPTool[] = [
           const poinc1 = toPoincare(emb1, config.hyperbolic.curvature);
           const poinc2 = toPoincare(emb2, config.hyperbolic.curvature);
           distance = poincareDistance(poinc1, poinc2, config.hyperbolic.curvature);
+          if (!Number.isFinite(distance)) {
+            return { success: false, error: 'Hyperbolic distance is undefined for these inputs (a converted point reached the ball boundary).' };
+          }
           similarity = 1 / (1 + distance);
           break;
 
@@ -395,21 +464,28 @@ export const embeddingsTools: MCPTool[] = [
         similarity,
         distance,
         metric,
+        embeddingBackend,
+        semanticGrounded: embeddingBackend === 'onnx',
         texts: {
           text1: { length: text1.length, preview: text1.slice(0, 50) },
           text2: { length: text2.length, preview: text2.slice(0, 50) },
         },
-        interpretation: similarity > 0.8 ? 'very similar' :
-                        similarity > 0.6 ? 'similar' :
-                        similarity > 0.4 ? 'somewhat similar' :
-                        similarity > 0.2 ? 'different' : 'very different',
+        interpretation: embeddingBackend === 'onnx'
+          ? similarity > 0.8 ? 'very similar'
+            : similarity > 0.6 ? 'similar'
+            : similarity > 0.4 ? 'somewhat similar'
+            : similarity > 0.2 ? 'different' : 'very different'
+          : null,
+        warning: embeddingBackend === 'mock'
+          ? 'Hash fallback scores are deterministic but not semantically meaningful.'
+          : undefined,
       };
     },
   },
 
   {
     name: 'embeddings_search',
-    description: 'Semantic search across stored embeddings',
+    description: 'Semantic search across stored embeddings Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -446,8 +522,12 @@ export const embeddingsTools: MCPTool[] = [
 
       const query = input.query as string;
       const topK = (input.topK as number) || 5;
-      const threshold = (input.threshold as number) || 0.5;
+      // `??`, not `||`: threshold 0 is a valid request for every match, as in memory_search.
+      const threshold = (input.threshold as number) ?? 0.5;
       const namespace = input.namespace as string;
+
+      { const v = validateText(query, 'query'); if (!v.valid) return { success: false, error: v.error }; }
+      if (namespace) { const v = validateIdentifier(namespace, 'namespace'); if (!v.valid) return { success: false, error: v.error }; }
 
       const startTime = performance.now();
 
@@ -461,7 +541,7 @@ export const embeddingsTools: MCPTool[] = [
           query,
           limit: topK,
           threshold,
-          namespace: namespace || 'default'
+          namespace: namespace || 'all'
         });
 
         const searchTime = (performance.now() - startTime).toFixed(2);
@@ -477,13 +557,18 @@ export const embeddingsTools: MCPTool[] = [
           })),
           metadata: {
             model: config.model,
+            embeddingBackend: queryEmbedding.backend,
+            semanticGrounded: queryEmbedding.backend === 'onnx',
             topK,
             threshold,
-            namespace: namespace || 'default',
+            namespace: namespace || 'all',
             searchTime: `${searchTime}ms`,
             indexType: config.hyperbolic.enabled ? 'HNSW (hyperbolic)' : 'HNSW (euclidean)',
             resultCount: searchResult.results.length
           },
+          warning: queryEmbedding.backend === 'mock'
+            ? 'Results use a hash fallback and are not semantically ranked.'
+            : undefined,
         };
       } catch {
         // Database not available - return empty but truthful
@@ -494,12 +579,17 @@ export const embeddingsTools: MCPTool[] = [
           results: [],
           metadata: {
             model: config.model,
+            embeddingBackend: queryEmbedding.backend,
+            semanticGrounded: queryEmbedding.backend === 'onnx',
             topK,
             threshold,
-            namespace: namespace || 'default',
+            namespace: namespace || 'all',
             searchTime: `${searchTime}ms`,
             indexType: config.hyperbolic.enabled ? 'HNSW (hyperbolic)' : 'HNSW (euclidean)',
           },
+          warning: queryEmbedding.backend === 'mock'
+            ? 'Hash fallback is active; semantic search is unavailable.'
+            : undefined,
           message: 'No embeddings indexed yet. Use memory store to add documents.',
         };
       }
@@ -508,7 +598,7 @@ export const embeddingsTools: MCPTool[] = [
 
   {
     name: 'embeddings_neural',
-    description: 'Neural substrate operations (RuVector integration)',
+    description: 'Neural substrate operations (RuVector integration) Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -546,8 +636,9 @@ export const embeddingsTools: MCPTool[] = [
         case 'init':
           config.neural = {
             enabled: true,
-            driftThreshold: (input.driftThreshold as number) || 0.3,
-            decayRate: (input.decayRate as number) || 0.01,
+            // `??`, not `||`: an explicit 0 is a valid value for both.
+            driftThreshold: (input.driftThreshold as number) ?? 0.3,
+            decayRate: (input.decayRate as number) ?? 0.01,
             ruvector: {
               enabled: true,
               sona: true,
@@ -705,7 +796,7 @@ export const embeddingsTools: MCPTool[] = [
 
   {
     name: 'embeddings_hyperbolic',
-    description: 'Hyperbolic embedding operations (Poincaré ball)',
+    description: 'Hyperbolic embedding operations (Poincaré ball) Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -766,6 +857,7 @@ export const embeddingsTools: MCPTool[] = [
             poincare,
             curvature,
             poincareNorm: Math.sqrt(poincare.reduce((sum, x) => sum + x * x, 0)),
+            note: HYPERBOLIC_RADIUS_NOTE,
           };
 
         case 'distance':
@@ -775,6 +867,13 @@ export const embeddingsTools: MCPTool[] = [
             return { success: false, error: 'embedding1 and embedding2 required for distance action' };
           }
           const dist = poincareDistance(emb1, emb2, curvature);
+          if (!Number.isFinite(dist)) {
+            return {
+              success: false,
+              error: 'Poincaré distance needs two points of equal length strictly inside the ball (|x| < 1/sqrt(c)); got a point on or outside it, or mismatched lengths. Run convert on Euclidean vectors first.',
+              curvature,
+            };
+          }
           return {
             success: true,
             action: 'distance',
@@ -810,11 +909,10 @@ export const embeddingsTools: MCPTool[] = [
               epsilon: config.hyperbolic.epsilon,
               maxNorm: config.hyperbolic.maxNorm,
             },
+            note: HYPERBOLIC_RADIUS_NOTE,
             benefits: [
-              'Better hierarchical data representation',
-              'Exponential capacity in low dimensions',
-              'Preserves tree-like structures',
-              'Natural for taxonomy embeddings',
+              'Exponential capacity in low dimensions when the points are placed by hierarchy (for example by depth)',
+              'Natural geometry for taxonomy embeddings that are trained or constructed for it',
             ],
           };
       }
@@ -823,7 +921,7 @@ export const embeddingsTools: MCPTool[] = [
 
   {
     name: 'embeddings_status',
-    description: 'Get embeddings system status and configuration',
+    description: 'Get embeddings system status and configuration Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
     category: 'embeddings',
     inputSchema: {
       type: 'object',
@@ -839,6 +937,26 @@ export const embeddingsTools: MCPTool[] = [
         };
       }
 
+      // ADR-093 F5: distinguish "@ruvector/core installed" from "wired into
+      // the embedding pipeline". Previously this collapsed both into a
+      // single `ruvector: boolean` field, which gave callers no way to
+      // tell whether re-running embeddings_init would help (#1698 partial
+      // regression on the MCP boundary).
+      let ruvectorAvailable = false;
+      let ruvectorVersion: string | undefined;
+      try {
+        const mod = await import('@ruvector/core');
+        ruvectorAvailable = !!(mod as Record<string, unknown>);
+        try {
+          // Best-effort: many packages expose a `version` constant
+          ruvectorVersion = (mod as { version?: string }).version;
+        } catch { /* ignore */ }
+      } catch { /* not installed */ }
+
+      const ruvectorEnabled = config.neural.ruvector?.enabled ?? false;
+      const backendProbe = await generateRealEmbedding('ruflo embedding backend probe', config.dimension);
+      const semanticGrounded = backendProbe.backend === 'onnx';
+
       return {
         success: true,
         initialized: true,
@@ -849,7 +967,16 @@ export const embeddingsTools: MCPTool[] = [
           hyperbolic: config.hyperbolic,
           neural: {
             enabled: config.neural.enabled,
-            ruvector: config.neural.ruvector?.enabled ?? false,
+            // Backwards-compatible: keep the boolean view (truthy when wired).
+            ruvector: ruvectorEnabled,
+            // New shape — additive, non-breaking. Callers that need to
+            // distinguish "package is installed" from "feature wired in"
+            // read these instead of guessing from a single bool.
+            ruvectorStatus: {
+              available: ruvectorAvailable,
+              enabled: ruvectorEnabled,
+              version: ruvectorVersion,
+            },
           },
         },
         paths: {
@@ -857,13 +984,106 @@ export const embeddingsTools: MCPTool[] = [
           models: config.modelPath,
         },
         initializedAt: config.initialized,
+        embeddingBackend: backendProbe.backend,
+        semanticGrounded,
+        warning: semanticGrounded
+          ? undefined
+          : 'Hash fallback is active. Similarity scores are deterministic but not semantically meaningful.',
         capabilities: {
           onnxModels: ['Xenova/all-MiniLM-L6-v2', 'Xenova/all-mpnet-base-v2'],
           geometries: ['euclidean', 'poincare'],
           normalizations: ['L2', 'L1', 'minmax', 'zscore'],
-          features: ['semantic search', 'hyperbolic projection', 'neural substrate'],
+          features: [
+            ...(semanticGrounded ? ['semantic search'] : []),
+            'hyperbolic projection',
+            'neural substrate',
+          ],
         },
       };
+    },
+  },
+
+  // --- RaBitQ 1-bit quantized vector index ---
+
+  {
+    name: 'embeddings_rabitq_build',
+    description: 'Build RaBitQ 1-bit quantized index from stored embeddings (32× compression). Pre-filters candidates via Hamming scan before exact rerank. Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
+    category: 'embeddings',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        force: { type: 'boolean', description: 'Force rebuild even if index exists' },
+      },
+    },
+    handler: async (params: Record<string, unknown>) => {
+      const { buildRabitqIndex } = await import('../memory/rabitq-index.js');
+      return buildRabitqIndex({ force: params.force as boolean });
+    },
+  },
+
+  {
+    name: 'embeddings_rabitq_search',
+    description: 'Search via RaBitQ quantized index (fast Hamming scan). Returns candidate IDs for reranking. Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
+    category: 'embeddings',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query text' },
+        k: { type: 'number', description: 'Number of results (default: 10)' },
+        namespace: { type: 'string', description: 'Filter by namespace' },
+      },
+      required: ['query'],
+    },
+    handler: async (params: Record<string, unknown>) => {
+      const { validateText: vt } = await import('./validate-input.js');
+      const v = vt(params.query as string, 'query');
+      if (!v.valid) return { success: false, error: v.error };
+
+      const { ensureRabitqIndex, searchRabitq } = await import('../memory/rabitq-index.js');
+      const { generateEmbedding } = await import('../memory/memory-initializer.js');
+
+      const queryEmb = await generateEmbedding(params.query as string);
+      const searchOptions = {
+        k: (params.k as number) || 10,
+        namespace: params.namespace as string,
+      };
+
+      // #4203: the index is built on demand, so a search no longer requires a
+      // separate `embeddings_rabitq_build` call first.
+      let results = await searchRabitq(queryEmb.embedding, searchOptions);
+      if (!results) {
+        await ensureRabitqIndex({ dimensions: queryEmb.embedding.length });
+        results = await searchRabitq(queryEmb.embedding, searchOptions);
+      }
+
+      if (!results) {
+        return { success: false, error: 'RaBitQ index not built (needs at least 10 embedded entries). Call embeddings_rabitq_build first.' };
+      }
+
+      return {
+        success: true,
+        results: results.map(r => ({
+          id: r.id.substring(0, 12),
+          key: r.key,
+          namespace: r.namespace,
+          distance: Math.round(r.distance * 10000) / 10000,
+        })),
+        count: results.length,
+      };
+    },
+  },
+
+  {
+    name: 'embeddings_rabitq_status',
+    description: 'Get RaBitQ quantized index status — availability, vector count, compression ratio Use when text similarity matters beyond keyword match — native Grep finds exact strings, embeddings find meaning. Pair with memory_store / agentdb_pattern-search to land the vector against your knowledge base. For literal symbol search, native Grep is faster.',
+    category: 'embeddings',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+    handler: async () => {
+      const { getRabitqStatus } = await import('../memory/rabitq-index.js');
+      return { success: true, ...getRabitqStatus() };
     },
   },
 ];

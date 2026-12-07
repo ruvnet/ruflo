@@ -5,7 +5,7 @@ Execute post-task cleanup, performance analysis, and memory storage.
 ## Usage
 
 ```bash
-npx claude-flow hook post-task [options]
+npx @claude-flow/cli@latest hook post-task [options]
 ```
 
 ## Options
@@ -21,25 +21,25 @@ npx claude-flow hook post-task [options]
 ### Basic post-task hook
 
 ```bash
-npx claude-flow hook post-task --task-id "auth-implementation"
+npx @claude-flow/cli@latest hook post-task --task-id "auth-implementation"
 ```
 
 ### With full analysis
 
 ```bash
-npx claude-flow hook post-task -t "api-refactor" --analyze-performance --generate-report
+npx @claude-flow/cli@latest hook post-task -t "api-refactor" --analyze-performance --generate-report
 ```
 
 ### Memory storage
 
 ```bash
-npx claude-flow hook post-task -t "bug-fix-123" --store-decisions --export-learnings
+npx @claude-flow/cli@latest hook post-task -t "bug-fix-123" --store-decisions --export-learnings
 ```
 
 ### Quick cleanup
 
 ```bash
-npx claude-flow hook post-task -t "minor-update" --analyze-performance false
+npx @claude-flow/cli@latest hook post-task -t "minor-update" --analyze-performance false
 ```
 
 ## Features
@@ -85,7 +85,7 @@ Manual usage in agents:
 
 ```bash
 # In agent coordination
-npx claude-flow hook post-task --task-id "your-task-id" --analyze-performance true
+npx @claude-flow/cli@latest hook post-task --task-id "your-task-id" --analyze-performance true
 ```
 
 ## Output
@@ -108,5 +108,5 @@ Returns JSON with:
 
 - `hook pre-task` - Pre-task setup
 - `performance report` - Detailed metrics
-- `memory usage` - Memory management
+- `memory` - Memory management
 - `neural patterns` - Pattern analysis

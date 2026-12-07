@@ -270,8 +270,11 @@ export class HNSWIndex extends EventEmitter {
       ? this.quantizer.encode(vector)
       : vector;
 
-    // Pre-normalize vector for O(1) cosine similarity
-    const normalizedVector = this.config.metric === 'cosine'
+    // Pre-normalize vector for O(1) cosine similarity.
+    // Skipped for product quantization: storedVector holds PQ centroid
+    // indices, not embedding coordinates, so normalizing it is meaningless
+    // (and productQuantizeDistance() below never consults normalizedVector).
+    const normalizedVector = this.config.metric === 'cosine' && !this.isProductQuantized()
       ? this.normalizeVector(storedVector)
       : null;
 
@@ -335,8 +338,9 @@ export class HNSWIndex extends EventEmitter {
       ? this.quantizer.encode(query)
       : query;
 
-    // Pre-normalize query for O(1) cosine similarity
-    const normalizedQuery = this.config.metric === 'cosine'
+    // Pre-normalize query for O(1) cosine similarity (see addPoint() for why
+    // this is skipped under product quantization).
+    const normalizedQuery = this.config.metric === 'cosine' && !this.isProductQuantized()
       ? this.normalizeVector(queryVector)
       : null;
 
@@ -385,7 +389,26 @@ export class HNSWIndex extends EventEmitter {
   }
 
   /**
-   * Search with filters applied post-retrieval
+   * Search with filters applied post-retrieval.
+   *
+   * Over-fetches then filters. A fixed 3x over-fetch is enough when the
+   * filter is unselective, but under-returns (fewer than k results, even
+   * when >= k matching points exist in the index) once filter selectivity
+   * drops — the same "broken connectivity under post-filtering" failure
+   * class dedicated vector DBs document (e.g. Milvus's "Iterative
+   * Filtering", LanceDB's `maximum_nprobes` escalation). This escalates the
+   * over-fetch and retries rather than returning a short result: each retry
+   * re-queries `search()` with a larger candidate pool, capped by the
+   * index's actual size, until either k matches are found or there are no
+   * more points left to fetch. The first attempt is identical to the prior
+   * fixed-3x behavior, so unselective-filter callers see no change.
+   *
+   * `search()` pins its traversal breadth to a caller-supplied `ef`
+   * regardless of the requested count (`searchEf = ef || ...`), so growing
+   * only the over-fetch count would silently stop helping once
+   * `k * overFetchFactor` exceeds a caller-pinned `ef` — the candidate set
+   * search() explores is already capped there. Retries widen `ef` in
+   * lockstep so escalation still has somewhere to go.
    */
   async searchWithFilters(
     query: Float32Array,
@@ -393,13 +416,26 @@ export class HNSWIndex extends EventEmitter {
     filter: (id: string) => boolean,
     ef?: number
   ): Promise<Array<{ id: string; distance: number }>> {
-    // Over-fetch to account for filtered results
-    const overFetchFactor = 3;
-    const candidates = await this.search(query, k * overFetchFactor, ef);
+    const maxAttempts = 4;
+    let overFetchFactor = 3;
+    let searchEf = ef;
+    let filtered: Array<{ id: string; distance: number }> = [];
 
-    return candidates
-      .filter((c) => filter(c.id))
-      .slice(0, k);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const fetchCount = Math.min(k * overFetchFactor, this.nodes.size);
+      const candidates = await this.search(query, fetchCount, searchEf);
+      filtered = candidates.filter((c) => filter(c.id));
+
+      if (filtered.length >= k || fetchCount >= this.nodes.size) {
+        break;
+      }
+      overFetchFactor *= 4;
+      if (searchEf !== undefined) {
+        searchEf = Math.min(searchEf * 4, this.nodes.size);
+      }
+    }
+
+    return filtered.slice(0, k);
   }
 
   /**
@@ -526,6 +562,297 @@ export class HNSWIndex extends EventEmitter {
    */
   get size(): number {
     return this.nodes.size;
+  }
+
+  /**
+   * Read-only view of the resolved HNSW config (dimensions, M, etc.).
+   * Used by {@link MemoryConsolidator.compactHnsw} to rebuild the index with
+   * matching parameters.
+   */
+  getConfig(): Readonly<HNSWConfig> {
+    return this.config;
+  }
+
+  // ===== Persistence (ADR-125 Phase 3) =====
+
+  /**
+   * Magic header for serialized HNSW snapshots.
+   * Format: "HNSW" + version byte (0x01).
+   */
+  static readonly SERIALIZATION_MAGIC = Buffer.from([0x48, 0x4e, 0x53, 0x57, 0x02]);
+
+  /**
+   * v1 format (no quantization section) — kept readable for backward
+   * compatibility. Dream Cycle 2026-10-03: v1 serialize()/deserialize()
+   * dropped `config.quantization` (and trained PQ codebooks) entirely, so
+   * every reload silently lost quantizer state. v1 buffers still
+   * deserialize exactly as before (no quantizer restored, same pre-existing
+   * behavior) rather than being rejected.
+   */
+  private static readonly SERIALIZATION_MAGIC_V1 = Buffer.from([0x48, 0x4e, 0x53, 0x57, 0x01]);
+
+  private static bufMatchesMagic(buf: Buffer, magic: Buffer): boolean {
+    if (buf.length < magic.length) return false;
+    for (let i = 0; i < magic.length; i++) {
+      if (buf[i] !== magic[i]) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Serialize the index to a binary buffer.
+   *
+   * Layout (all integers big-endian):
+   * - 5 bytes:  magic header "HNSW" + version (0x01)
+   * - 4 bytes:  dimensions (uint32)
+   * - 4 bytes:  M (uint32)
+   * - 4 bytes:  efConstruction (uint32)
+   * - 4 bytes:  metric length (uint32) + metric utf-8 bytes
+   * - 4 bytes:  maxLevel (uint32)
+   * - 4 bytes:  entryPoint length (uint32) + entryPoint utf-8 bytes (0 = null)
+   * - 4 bytes:  node count (uint32)
+   * - per node:
+   *   - 4 bytes id length + id utf-8 bytes
+   *   - 4 bytes level
+   *   - 4 bytes vector length (in floats) + vector bytes (Float32, little-endian native)
+   *   - 1 byte  hasNormalized (0/1)
+   *   - if hasNormalized: 4 bytes normalized length + normalized bytes
+   *   - 4 bytes connection-level count
+   *   - per level:
+   *     - 4 bytes layer index
+   *     - 4 bytes neighbor count
+   *     - per neighbor: 4 bytes id length + id utf-8 bytes
+   */
+  serialize(): Buffer {
+    const chunks: Buffer[] = [];
+    chunks.push(HNSWIndex.SERIALIZATION_MAGIC);
+
+    // Config header
+    const header = Buffer.alloc(16);
+    header.writeUInt32BE(this.config.dimensions, 0);
+    header.writeUInt32BE(this.config.M, 4);
+    header.writeUInt32BE(this.config.efConstruction, 8);
+    header.writeUInt32BE(this.maxLevel, 12);
+    chunks.push(header);
+
+    chunks.push(this.encodeLengthPrefixedString(this.config.metric));
+    chunks.push(this.encodeLengthPrefixedString(this.entryPoint ?? ''));
+
+    // Quantization section (v2 — Dream Cycle 2026-10-03). Persists the
+    // quantization config and, for trained product quantization, the
+    // learned codebooks, so distance dispatch (isProductQuantized()) is
+    // restored correctly on reload instead of silently falling back to
+    // generic cosine/euclidean on raw PQ centroid indices.
+    if (this.config.quantization) {
+      chunks.push(Buffer.from([1]));
+      chunks.push(this.encodeLengthPrefixedString(this.config.quantization.type));
+      const qmeta = Buffer.alloc(12);
+      qmeta.writeUInt32BE(this.config.quantization.bits ?? 0, 0);
+      qmeta.writeUInt32BE(this.config.quantization.subquantizers ?? 0, 4);
+      qmeta.writeUInt32BE(this.config.quantization.codebookSize ?? 0, 8);
+      chunks.push(qmeta);
+
+      const codebooks = this.quantizer?.exportCodebooks() ?? null;
+      if (codebooks) {
+        chunks.push(Buffer.from([1]));
+        chunks.push(this.encodeLengthPrefixedString(JSON.stringify(codebooks)));
+      } else {
+        chunks.push(Buffer.from([0]));
+      }
+    } else {
+      chunks.push(Buffer.from([0]));
+    }
+
+    const nodeCountBuf = Buffer.alloc(4);
+    nodeCountBuf.writeUInt32BE(this.nodes.size, 0);
+    chunks.push(nodeCountBuf);
+
+    for (const [id, node] of this.nodes) {
+      chunks.push(this.encodeLengthPrefixedString(id));
+
+      const meta = Buffer.alloc(4);
+      meta.writeUInt32BE(node.level, 0);
+      chunks.push(meta);
+
+      chunks.push(this.encodeFloat32Array(node.vector));
+
+      if (node.normalizedVector) {
+        chunks.push(Buffer.from([1]));
+        chunks.push(this.encodeFloat32Array(node.normalizedVector));
+      } else {
+        chunks.push(Buffer.from([0]));
+      }
+
+      const levels = [...node.connections.entries()];
+      const lvlCountBuf = Buffer.alloc(4);
+      lvlCountBuf.writeUInt32BE(levels.length, 0);
+      chunks.push(lvlCountBuf);
+
+      for (const [layer, neighbors] of levels) {
+        const layerBuf = Buffer.alloc(8);
+        layerBuf.writeUInt32BE(layer, 0);
+        layerBuf.writeUInt32BE(neighbors.size, 4);
+        chunks.push(layerBuf);
+        for (const neighborId of neighbors) {
+          chunks.push(this.encodeLengthPrefixedString(neighborId));
+        }
+      }
+    }
+
+    return Buffer.concat(chunks);
+  }
+
+  /**
+   * Deserialize an HNSW index from a buffer produced by {@link serialize}.
+   *
+   * Throws on magic-header mismatch, version mismatch, or truncated input.
+   */
+  static deserialize(buf: Buffer): HNSWIndex {
+    if (buf.length < HNSWIndex.SERIALIZATION_MAGIC.length) {
+      throw new Error('HNSWIndex.deserialize: buffer too short for magic header');
+    }
+    const isV2 = HNSWIndex.bufMatchesMagic(buf, HNSWIndex.SERIALIZATION_MAGIC);
+    const isV1 = !isV2 && HNSWIndex.bufMatchesMagic(buf, HNSWIndex.SERIALIZATION_MAGIC_V1);
+    if (!isV2 && !isV1) {
+      for (let i = 0; i < HNSWIndex.SERIALIZATION_MAGIC.length; i++) {
+        if (buf[i] !== HNSWIndex.SERIALIZATION_MAGIC[i]) {
+          throw new Error(
+            `HNSWIndex.deserialize: magic header mismatch at byte ${i} (got 0x${buf[i].toString(16)}, expected 0x${HNSWIndex.SERIALIZATION_MAGIC[i].toString(16)})`
+          );
+        }
+      }
+    }
+
+    let offset = HNSWIndex.SERIALIZATION_MAGIC.length;
+
+    const dimensions = buf.readUInt32BE(offset); offset += 4;
+    const M = buf.readUInt32BE(offset); offset += 4;
+    const efConstruction = buf.readUInt32BE(offset); offset += 4;
+    const maxLevel = buf.readUInt32BE(offset); offset += 4;
+
+    const metricRead = readLengthPrefixedString(buf, offset);
+    offset = metricRead.offset;
+    const metric = metricRead.value as DistanceMetric;
+
+    const entryRead = readLengthPrefixedString(buf, offset);
+    offset = entryRead.offset;
+    const entryPoint = entryRead.value === '' ? null : entryRead.value;
+
+    // Quantization section (v2 only — absent/skipped for v1 buffers, which
+    // restore with no quantizer, matching their pre-existing behavior).
+    let quantization: QuantizationConfig | undefined;
+    let restoredCodebooks: unknown = null;
+    if (isV2) {
+      const hasQuantization = buf[offset]; offset += 1;
+      if (hasQuantization) {
+        const typeRead = readLengthPrefixedString(buf, offset);
+        offset = typeRead.offset;
+        const bits = buf.readUInt32BE(offset); offset += 4;
+        const subquantizers = buf.readUInt32BE(offset); offset += 4;
+        const codebookSize = buf.readUInt32BE(offset); offset += 4;
+        quantization = {
+          type: typeRead.value as QuantizationConfig['type'],
+          ...(bits ? { bits: bits as 4 | 8 | 16 } : {}),
+          ...(subquantizers ? { subquantizers } : {}),
+          ...(codebookSize ? { codebookSize } : {}),
+        };
+
+        const hasCodebooks = buf[offset]; offset += 1;
+        if (hasCodebooks) {
+          const cbRead = readLengthPrefixedString(buf, offset);
+          offset = cbRead.offset;
+          try {
+            restoredCodebooks = JSON.parse(cbRead.value);
+          } catch {
+            restoredCodebooks = null; // corrupt JSON -> leave quantizer untrained, don't throw
+          }
+        }
+      }
+    }
+
+    const nodeCount = buf.readUInt32BE(offset); offset += 4;
+
+    const index = new HNSWIndex({
+      dimensions,
+      M,
+      efConstruction,
+      metric,
+      quantization,
+    });
+    index.maxLevel = maxLevel;
+    index.entryPoint = entryPoint;
+    if (restoredCodebooks && index.quantizer) {
+      index.quantizer.importCodebooks(restoredCodebooks);
+    }
+
+    for (let n = 0; n < nodeCount; n++) {
+      const idRead = readLengthPrefixedString(buf, offset);
+      offset = idRead.offset;
+      const id = idRead.value;
+
+      const level = buf.readUInt32BE(offset); offset += 4;
+
+      const vecRead = readFloat32Array(buf, offset);
+      offset = vecRead.offset;
+      const vector = vecRead.value;
+
+      const hasNormalized = buf[offset]; offset += 1;
+      let normalizedVector: Float32Array | null = null;
+      if (hasNormalized) {
+        const normRead = readFloat32Array(buf, offset);
+        offset = normRead.offset;
+        normalizedVector = normRead.value;
+      }
+
+      const lvlCount = buf.readUInt32BE(offset); offset += 4;
+      const connections = new Map<number, Set<string>>();
+      for (let l = 0; l < lvlCount; l++) {
+        const layer = buf.readUInt32BE(offset); offset += 4;
+        const neighborCount = buf.readUInt32BE(offset); offset += 4;
+        const neighbors = new Set<string>();
+        for (let k = 0; k < neighborCount; k++) {
+          const neighborRead = readLengthPrefixedString(buf, offset);
+          offset = neighborRead.offset;
+          neighbors.add(neighborRead.value);
+        }
+        connections.set(layer, neighbors);
+      }
+
+      index.nodes.set(id, {
+        id,
+        vector,
+        normalizedVector,
+        connections,
+        level,
+      });
+    }
+
+    return index;
+  }
+
+  private encodeLengthPrefixedString(s: string): Buffer {
+    const strBuf = Buffer.from(s, 'utf-8');
+    const out = Buffer.alloc(4 + strBuf.length);
+    out.writeUInt32BE(strBuf.length, 0);
+    strBuf.copy(out, 4);
+    return out;
+  }
+
+  private encodeFloat32Array(arr: Float32Array): Buffer {
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(arr.length, 0);
+    const dataBuf = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+    return Buffer.concat([lenBuf, dataBuf]);
+  }
+
+  /**
+   * Remove a point from the index — alias for {@link removePoint}.
+   *
+   * Added by ADR-125 Phase 4 so {@link MemoryConsolidator} has a stable
+   * synchronous-shaped API to call. Internally delegates to {@link removePoint}.
+   */
+  async remove(id: string): Promise<boolean> {
+    return this.removePoint(id);
   }
 
   // ===== Private Methods =====
@@ -785,7 +1112,49 @@ export class HNSWIndex extends EventEmitter {
     }
   }
 
+  /**
+   * True when this index uses product quantization with trained codebooks.
+   * Stored vectors are then PQ centroid indices, not embedding coordinates —
+   * generic metric distances (cosine/euclidean/dot/manhattan) computed
+   * directly on those indices are meaningless (index 5 vs index 200 has no
+   * relation to embedding-space proximity). Falls back to false during the
+   * pre-training bootstrap window (see Quantizer.productQuantize()), where
+   * stored vectors are still sub-vector-mean floats and generic distance,
+   * while imprecise, is not nonsensical — matching prior behavior exactly.
+   */
+  private isProductQuantized(): boolean {
+    return (
+      this.quantizer !== null &&
+      this.config.quantization?.type === 'product' &&
+      this.quantizer.isPQTrained
+    );
+  }
+
   private distance(a: Float32Array, b: Float32Array): number {
+    // Pre-existing, disclosed limitation (not introduced by this fix): any
+    // vector added before PQ codebook training completes is stored under a
+    // sub-vector-mean fallback encoding (see Quantizer.productQuantize())
+    // and is never re-encoded once training finishes — the original raw
+    // vector isn't retained. isValidPQEncoding() is a *plausibility*
+    // heuristic, not a proof of provenance: it structurally guards the
+    // crash/out-of-bounds case (fallback values outside codebook range, or
+    // non-integer), but a fallback encoding whose sub-vector means
+    // coincidentally land on small non-negative integers (most concretely,
+    // an all-zero or otherwise degenerate vector added pre-training) can
+    // still pass the check and be silently mis-dispatched to
+    // productQuantizeDistance() as if it were a real centroid assignment.
+    // Closing this fully would need per-node encoding-provenance tracking
+    // (e.g. a sentinel/flag threaded through HNSWNode and its persistence
+    // format), out of scope for this patch — flagged as a known residual
+    // risk, not treated as fully solved.
+    if (
+      this.isProductQuantized() &&
+      this.quantizer!.isValidPQEncoding(a) &&
+      this.quantizer!.isValidPQEncoding(b)
+    ) {
+      return this.quantizer!.productQuantizeDistance(a, b);
+    }
+
     switch (this.config.metric) {
       case 'cosine':
         return this.cosineDistance(a, b);
@@ -906,9 +1275,70 @@ class Quantizer {
   private config: QuantizationConfig;
   private dimensions: number;
 
+  /** Trained PQ codebooks: codebooks[subquantizer][centroid][dimension] */
+  private codebooks: number[][][] | null = null;
+
+  /** Accumulated vectors for lazy codebook training */
+  private trainingVectors: number[][] = [];
+
+  /** Minimum number of vectors needed before training codebooks */
+  private readonly pqTrainingThreshold: number = 256;
+
+  /** Whether PQ codebooks have been trained */
+  private pqTrained: boolean = false;
+
   constructor(config: QuantizationConfig, dimensions: number) {
     this.config = config;
     this.dimensions = dimensions;
+  }
+
+  /**
+   * Export trained PQ codebooks for persistence (Dream Cycle 2026-10-03 —
+   * HNSWIndex.serialize()/deserialize() previously dropped quantization
+   * state entirely, silently re-breaking the product-quantization distance
+   * dispatch fixed in #3093/#3094 on every reload). Returns null when this
+   * isn't product quantization or training hasn't completed yet — matching
+   * the existing pre-training bootstrap fallback, not a new limitation.
+   */
+  exportCodebooks(): number[][][] | null {
+    return this.pqTrained ? this.codebooks : null;
+  }
+
+  /**
+   * Restore previously-trained PQ codebooks after deserialization.
+   *
+   * `codebooks` comes from `JSON.parse()` on persisted (possibly corrupted)
+   * data, so it is untyped input, not a trusted `number[][][]`. Validates
+   * shape (`numSubquantizers` sub-arrays, each `numCentroids` centroids of
+   * the expected per-subvector length) and that every value is a finite
+   * number before accepting it. On any mismatch, leaves the quantizer
+   * untrained (same as the pre-training bootstrap state) rather than
+   * adopting data that could produce NaN/garbage distances. Returns
+   * whether the codebooks were accepted.
+   */
+  importCodebooks(codebooks: unknown): boolean {
+    const numSubquantizers = this.config.subquantizers || 8;
+    const numCentroids = this.config.codebookSize || 256;
+    const subvectorSize = Math.ceil(this.dimensions / numSubquantizers);
+
+    if (!Array.isArray(codebooks) || codebooks.length !== numSubquantizers) return false;
+
+    for (let m = 0; m < numSubquantizers; m++) {
+      const start = m * subvectorSize;
+      const expectedLen = Math.min(subvectorSize, this.dimensions - start);
+      const sub = codebooks[m];
+      if (!Array.isArray(sub) || sub.length !== numCentroids) return false;
+      for (const centroid of sub) {
+        if (!Array.isArray(centroid) || centroid.length !== expectedLen) return false;
+        for (const value of centroid) {
+          if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+        }
+      }
+    }
+
+    this.codebooks = codebooks as number[][][];
+    this.pqTrained = true;
+    return true;
   }
 
   /**
@@ -987,27 +1417,275 @@ class Quantizer {
   }
 
   private productQuantize(vector: Float32Array): Float32Array {
-    // Simplified product quantization
-    // In production, would use trained codebooks
-    const subquantizers = this.config.subquantizers || 8;
-    const subvectorSize = Math.ceil(vector.length / subquantizers);
+    const numSubquantizers = this.config.subquantizers || 8;
+    const numCentroids = this.config.codebookSize || 256;
 
-    const quantized = new Float32Array(subquantizers);
+    // Accumulate training vectors until we have enough to train codebooks
+    if (!this.pqTrained) {
+      this.trainingVectors.push(Array.from(vector));
 
-    for (let i = 0; i < subquantizers; i++) {
-      let sum = 0;
-      const start = i * subvectorSize;
-      const end = Math.min(start + subvectorSize, vector.length);
-
-      for (let j = start; j < end; j++) {
-        sum += vector[j];
+      if (this.trainingVectors.length >= this.pqTrainingThreshold) {
+        this.codebooks = this.trainProductQuantizer(
+          this.trainingVectors,
+          numSubquantizers,
+          numCentroids,
+        );
+        this.pqTrained = true;
+        this.trainingVectors = []; // Free training data
+      } else {
+        // Not enough data to train yet; fall back to sub-vector means
+        const subvectorSize = Math.ceil(vector.length / numSubquantizers);
+        const quantized = new Float32Array(numSubquantizers);
+        for (let i = 0; i < numSubquantizers; i++) {
+          let sum = 0;
+          const start = i * subvectorSize;
+          const end = Math.min(start + subvectorSize, vector.length);
+          for (let j = start; j < end; j++) {
+            sum += vector[j];
+          }
+          quantized[i] = sum / (end - start);
+        }
+        return quantized;
       }
-
-      quantized[i] = sum / (end - start);
     }
 
-    return quantized;
+    // Encode: assign each sub-vector to its nearest centroid
+    const subvectorSize = Math.ceil(vector.length / numSubquantizers);
+    const encoded = new Float32Array(numSubquantizers);
+
+    for (let m = 0; m < numSubquantizers; m++) {
+      const start = m * subvectorSize;
+      const end = Math.min(start + subvectorSize, vector.length);
+      const codebook = this.codebooks![m];
+
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let c = 0; c < codebook.length; c++) {
+        let dist = 0;
+        for (let d = 0; d < end - start; d++) {
+          const diff = vector[start + d] - codebook[c][d];
+          dist += diff * diff;
+        }
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = c;
+        }
+      }
+      // Store centroid index (fits in Uint8 when numCentroids <= 256)
+      encoded[m] = bestIdx;
+    }
+
+    return encoded;
   }
+
+  /**
+   * Train Product Quantizer codebooks using k-means on sub-vector slices.
+   *
+   * Splits each training vector into `numSubquantizers` sub-vectors, then
+   * learns `numCentroids` centroids per sub-quantizer position.
+   *
+   * @returns codebooks[m][c] = centroid vector for sub-quantizer m, centroid c
+   */
+  trainProductQuantizer(
+    trainingVectors: number[][],
+    numSubquantizers: number,
+    numCentroids: number,
+  ): number[][][] {
+    const dim = trainingVectors[0].length;
+    const subvectorSize = Math.ceil(dim / numSubquantizers);
+    const codebooks: number[][][] = [];
+
+    for (let m = 0; m < numSubquantizers; m++) {
+      const start = m * subvectorSize;
+      const end = Math.min(start + subvectorSize, dim);
+      const subLen = end - start;
+
+      // Extract sub-vectors for this position from all training vectors
+      const subVectors: number[][] = trainingVectors.map((vec) => {
+        const sub = new Array(subLen);
+        for (let d = 0; d < subLen; d++) {
+          sub[d] = vec[start + d];
+        }
+        return sub;
+      });
+
+      // Clamp centroids to available data points
+      const effectiveK = Math.min(numCentroids, subVectors.length);
+      const centroids = this.kMeans(subVectors, effectiveK, 20);
+      codebooks.push(centroids);
+    }
+
+    return codebooks;
+  }
+
+  /**
+   * Compute approximate squared Euclidean distance between two PQ-encoded
+   * vectors using their centroid indices and the shared codebooks.
+   *
+   * @param encoded1 - Centroid indices for vector 1 (length = numSubquantizers).
+   *   Typed Float32Array to match productQuantize()'s actual return type —
+   *   indices are small integers (0..codebookSize-1) exactly representable
+   *   in float32.
+   * @param encoded2 - Centroid indices for vector 2 (length = numSubquantizers)
+   * @param codebooks - Trained codebooks from trainProductQuantizer()
+   * @returns Approximate squared Euclidean distance
+   */
+  productQuantizeDistance(
+    encoded1: Float32Array,
+    encoded2: Float32Array,
+    codebooks?: number[][][],
+  ): number {
+    const cb = codebooks || this.codebooks;
+    if (!cb) {
+      throw new Error('Product quantizer codebooks not trained yet');
+    }
+
+    let totalDist = 0;
+    for (let m = 0; m < encoded1.length; m++) {
+      const c1 = cb[m][encoded1[m]];
+      const c2 = cb[m][encoded2[m]];
+      for (let d = 0; d < c1.length; d++) {
+        const diff = c1[d] - c2[d];
+        totalDist += diff * diff;
+      }
+    }
+    return totalDist;
+  }
+
+  /**
+   * K-means clustering.
+   *
+   * Partitions `data` into `k` clusters and returns the centroid vectors.
+   * Initialisation picks the first k data points (deterministic, avoids
+   * the overhead of k-means++ for the small sub-vector slices used in PQ).
+   */
+  private kMeans(data: number[][], k: number, maxIter: number = 20): number[][] {
+    const dim = data[0].length;
+
+    // Initialise centroids from the first k data points
+    const centroids: number[][] = data.slice(0, k).map((v) => [...v]);
+
+    for (let iter = 0; iter < maxIter; iter++) {
+      // --- Assign each point to nearest centroid ---
+      const assignments = new Int32Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        let bestDist = Infinity;
+        let bestIdx = 0;
+        for (let j = 0; j < k; j++) {
+          let dist = 0;
+          for (let d = 0; d < dim; d++) {
+            const diff = data[i][d] - centroids[j][d];
+            dist += diff * diff;
+          }
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = j;
+          }
+        }
+        assignments[i] = bestIdx;
+      }
+
+      // --- Update centroids ---
+      const sums = Array.from({ length: k }, () => new Float64Array(dim));
+      const counts = new Int32Array(k);
+      for (let i = 0; i < data.length; i++) {
+        const c = assignments[i];
+        counts[c]++;
+        for (let d = 0; d < dim; d++) {
+          sums[c][d] += data[i][d];
+        }
+      }
+
+      let converged = true;
+      for (let j = 0; j < k; j++) {
+        if (counts[j] === 0) continue; // Dead centroid, leave unchanged
+        for (let d = 0; d < dim; d++) {
+          const newVal = sums[j][d] / counts[j];
+          if (Math.abs(newVal - centroids[j][d]) > 1e-6) converged = false;
+          centroids[j][d] = newVal;
+        }
+      }
+
+      if (converged) break;
+    }
+
+    return centroids;
+  }
+
+  /**
+   * Whether the product quantizer codebooks are trained and ready for encoding.
+   */
+  get isPQTrained(): boolean {
+    return this.pqTrained;
+  }
+
+  /**
+   * Access trained codebooks (null if not yet trained).
+   */
+  getCodebooks(): number[][][] | null {
+    return this.codebooks;
+  }
+
+  /**
+   * True when `encoded` looks like a real trained-codebook PQ encoding
+   * (length matches numSubquantizers, every value is a non-negative integer
+   * in range for its sub-quantizer's codebook). False for the pre-training
+   * sub-vector-mean fallback (see productQuantize()), which cannot be
+   * compared via productQuantizeDistance() without corrupting results or
+   * indexing out of bounds.
+   */
+  isValidPQEncoding(encoded: Float32Array): boolean {
+    if (!this.codebooks || encoded.length !== this.codebooks.length) return false;
+    for (let m = 0; m < encoded.length; m++) {
+      const idx = encoded[m];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= this.codebooks[m].length) return false;
+    }
+    return true;
+  }
+}
+
+// ===== Persistence Helpers (ADR-125 Phase 3) =====
+
+function readLengthPrefixedString(
+  buf: Buffer,
+  offset: number
+): { value: string; offset: number } {
+  if (offset + 4 > buf.length) {
+    throw new Error(`HNSWIndex.deserialize: truncated string length at offset ${offset}`);
+  }
+  const len = buf.readUInt32BE(offset);
+  const start = offset + 4;
+  const end = start + len;
+  if (end > buf.length) {
+    throw new Error(
+      `HNSWIndex.deserialize: truncated string payload at offset ${offset} (needed ${len} bytes, have ${buf.length - start})`
+    );
+  }
+  const value = buf.toString('utf-8', start, end);
+  return { value, offset: end };
+}
+
+function readFloat32Array(
+  buf: Buffer,
+  offset: number
+): { value: Float32Array; offset: number } {
+  if (offset + 4 > buf.length) {
+    throw new Error(`HNSWIndex.deserialize: truncated array length at offset ${offset}`);
+  }
+  const floatCount = buf.readUInt32BE(offset);
+  const start = offset + 4;
+  const byteLen = floatCount * 4;
+  const end = start + byteLen;
+  if (end > buf.length) {
+    throw new Error(
+      `HNSWIndex.deserialize: truncated array payload at offset ${offset} (needed ${byteLen} bytes, have ${buf.length - start})`
+    );
+  }
+  // Copy into a fresh ArrayBuffer so Float32Array isn't a view onto the original
+  // (de-aligned) Node Buffer pool.
+  const copy = new ArrayBuffer(byteLen);
+  new Uint8Array(copy).set(new Uint8Array(buf.buffer, buf.byteOffset + start, byteLen));
+  return { value: new Float32Array(copy), offset: end };
 }
 
 export default HNSWIndex;

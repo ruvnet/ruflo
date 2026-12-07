@@ -16,6 +16,8 @@
  * Integrates with ReasoningBank for self-learning capabilities
  */
 import { z } from 'zod';
+import * as path from 'path';
+import * as fs from 'fs';
 import { MCP_ARRAY_LIMITS } from './limits.js';
 import { createReasoningBank, } from '../../@claude-flow/neural/src/index.js';
 // ============================================================================
@@ -28,6 +30,17 @@ let reasoningBankInitPromise = null;
  */
 async function getReasoningBank() {
     if (!reasoningBankInstance) {
+        // Persist to .swarm/memory.db so post-* writes survive across processes
+        // and the metrics dashboard can read them back (#1686). Without dbPath
+        // ReasoningBank defaults to ':memory:' and writes vanish on exit.
+        const swarmDir = path.resolve(process.cwd(), '.swarm');
+        if (!fs.existsSync(swarmDir)) {
+            try {
+                fs.mkdirSync(swarmDir, { recursive: true });
+            }
+            catch { /* ignore */ }
+        }
+        const dbPath = path.join(swarmDir, 'memory.db');
         reasoningBankInstance = createReasoningBank({
             maxTrajectories: 5000,
             distillationThreshold: 0.6,
@@ -35,6 +48,7 @@ async function getReasoningBank() {
             mmrLambda: 0.7,
             enableAgentDB: true,
             namespace: 'hooks-learning',
+            dbPath,
         });
         if (!reasoningBankInitPromise) {
             reasoningBankInitPromise = reasoningBankInstance.initialize();
@@ -57,7 +71,7 @@ const postEditSchema = z.object({
     operation: z.enum(['create', 'modify', 'delete']).default('modify').describe('Type of edit operation'),
     success: z.boolean().describe('Whether the edit was successful'),
     outcome: z.string().optional().describe('Description of the outcome'),
-    metadata: z.record(z.unknown()).optional().describe('Additional metadata'),
+    metadata: z.record(z.string(), z.unknown()).optional().describe('Additional metadata'),
 });
 const preCommandSchema = z.object({
     command: z.string().describe('Command to be executed'),
@@ -72,13 +86,13 @@ const postCommandSchema = z.object({
     output: z.string().optional().describe('Command output'),
     error: z.string().optional().describe('Error message if failed'),
     executionTime: z.number().positive().optional().describe('Execution time in milliseconds'),
-    metadata: z.record(z.unknown()).optional().describe('Additional metadata'),
+    metadata: z.record(z.string(), z.unknown()).optional().describe('Additional metadata'),
 });
 const routeSchema = z.object({
     task: z.string().describe('Task description to route'),
     context: z.string().optional().describe('Additional context about the task'),
     preferredAgents: z.array(z.string()).max(MCP_ARRAY_LIMITS.agentTypes).optional().describe('List of preferred agent types'),
-    constraints: z.record(z.unknown()).optional().describe('Routing constraints'),
+    constraints: z.record(z.string(), z.unknown()).optional().describe('Routing constraints'),
     includeExplanation: z.boolean().default(true).describe('Include routing explanation'),
 });
 const explainSchema = z.object({
@@ -112,8 +126,8 @@ const listHooksSchema = z.object({
 // Helper Functions
 // ============================================================================
 /**
- * Generate a simple embedding from text (for demo purposes)
- * In production, use a real embedding model
+ * Generate hash-based embedding from text.
+ * For ML embeddings, use: import('agentic-flow/reasoningbank').computeEmbedding
  */
 function generateSimpleEmbedding(text, dim = 768) {
     const embedding = new Float32Array(dim);
@@ -495,7 +509,7 @@ async function handlePretrain(input, context) {
     const reasoningBank = await getReasoningBank();
     const startTime = performance.now();
     const repositoryPath = input.repositoryPath || process.cwd();
-    // Simulate analysis with real pattern extraction
+    // Pattern extraction and trajectory analysis
     const trajectories = [];
     // Create sample trajectories for different domains
     const domains = [

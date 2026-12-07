@@ -10,6 +10,7 @@
  */
 
 import { type MCPTool, getProjectCwd } from './types.js';
+import { validateIdentifier, validateText } from './validate-input.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -29,6 +30,8 @@ interface LoadBalanceConfig {
   algorithm: 'round-robin' | 'least-connections' | 'weighted' | 'adaptive';
   weights: Record<string, number>;
   healthCheck: boolean;
+  /** Node the last round-robin distribute went to; the next one goes to the node after it. */
+  lastAssigned?: string;
 }
 
 interface SyncState {
@@ -131,7 +134,7 @@ function saveCoordStore(store: CoordinationStore): void {
 export const coordinationTools: MCPTool[] = [
   {
     name: 'coordination_topology',
-    description: 'Configure swarm topology',
+    description: 'Configure swarm topology Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
@@ -202,7 +205,7 @@ export const coordinationTools: MCPTool[] = [
   },
   {
     name: 'coordination_load_balance',
-    description: 'Configure load balancing',
+    description: 'Configure load balancing Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
@@ -214,6 +217,7 @@ export const coordinationTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      if (input.task) { const vTask = validateText(input.task, 'task'); if (!vTask.valid) return { success: false, error: vTask.error }; }
       const store = loadCoordStore();
       const action = (input.action as string) || 'get';
 
@@ -264,10 +268,15 @@ export const coordinationTools: MCPTool[] = [
           selectedNode = nodes.reduce((min, n) => n.load < min.load ? n : min);
         } else if (algorithm === 'weighted') {
           const weights = store.loadBalance.weights;
-          selectedNode = nodes.reduce((max, n) => (weights[n.id] || 1) > (weights[max.id] || 1) ? n : max);
+          // A weight of 0 is a real weight; any other missing or falsy weight counts as 1.
+          const weightOf = (id: string) => (weights[id] === 0 ? 0 : weights[id] || 1);
+          selectedNode = nodes.reduce((max, n) => weightOf(n.id) > weightOf(max.id) ? n : max);
         } else {
-          // Round robin - just pick first active
-          selectedNode = nodes[0];
+          // Round robin: the active node after the one the last task went to,
+          // wrapping around (and starting over if that node is gone).
+          const last = nodes.findIndex(n => n.id === store.loadBalance.lastAssigned);
+          selectedNode = nodes[(last + 1) % nodes.length];
+          store.loadBalance.lastAssigned = selectedNode.id;
         }
 
         // Update load
@@ -289,13 +298,13 @@ export const coordinationTools: MCPTool[] = [
   },
   {
     name: 'coordination_sync',
-    description: 'Synchronize state across nodes',
+    description: 'Synchronize state across nodes Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['status', 'trigger', 'resolve'], description: 'Action to perform' },
-        force: { type: 'boolean', description: 'Force synchronization' },
+        action: { type: 'string', enum: ['status', 'trigger', 'resolve'], description: 'Action to perform. `trigger` is unavailable: nodes are local records with no sync backend, so it is refused (#4557)' },
+        force: { type: 'boolean', description: 'Unused: `trigger` is refused regardless (#4557)' },
         conflictResolution: { type: 'string', enum: ['latest', 'merge', 'manual'], description: 'Conflict resolution strategy' },
       },
     },
@@ -315,21 +324,16 @@ export const coordinationTools: MCPTool[] = [
       }
 
       if (action === 'trigger') {
-        store.sync.syncCount++;
-        store.sync.lastSync = new Date().toISOString();
-        store.sync.pendingChanges = 0;
-
-        // Simulate sync
-        await new Promise(resolve => setTimeout(resolve, 50));
-
-        saveCoordStore(store);
-
+        // #4557: this waited on a simulated 50ms "sync", bumped syncCount/lastSync
+        // and reported every node synchronized, but no state moves between
+        // nodes. Refuse without touching the stored sync record, as
+        // neural_compress quantize/prune do (#4195, #4423).
         return {
-          success: true,
-          action: 'synchronized',
+          success: false,
+          action: 'trigger',
+          error: 'Synchronization is unavailable: coordination nodes are local records with no sync backend, so nothing would be transferred.',
           syncCount: store.sync.syncCount,
-          syncedAt: store.sync.lastSync,
-          nodesSync: Object.keys(store.nodes).length,
+          lastSync: store.sync.lastSync,
         };
       }
 
@@ -361,7 +365,7 @@ export const coordinationTools: MCPTool[] = [
   },
   {
     name: 'coordination_node',
-    description: 'Manage coordination nodes',
+    description: 'Manage coordination nodes Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
@@ -372,6 +376,7 @@ export const coordinationTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      if (input.nodeId) { const vNode = validateIdentifier(input.nodeId, 'nodeId'); if (!vNode.valid) return { success: false, error: vNode.error }; }
       const store = loadCoordStore();
       const action = (input.action as string) || 'list';
 
@@ -432,11 +437,13 @@ export const coordinationTools: MCPTool[] = [
       if (action === 'heartbeat') {
         const nodeId = input.nodeId as string;
 
-        if (store.nodes[nodeId]) {
-          store.nodes[nodeId].lastHeartbeat = new Date().toISOString();
-          store.nodes[nodeId].status = 'active';
-          saveCoordStore(store);
+        if (!store.nodes[nodeId]) {
+          return { success: false, error: 'Node not found' };
         }
+
+        store.nodes[nodeId].lastHeartbeat = new Date().toISOString();
+        store.nodes[nodeId].status = 'active';
+        saveCoordStore(store);
 
         return {
           success: true,
@@ -451,7 +458,7 @@ export const coordinationTools: MCPTool[] = [
   },
   {
     name: 'coordination_consensus',
-    description: 'Manage consensus protocol with BFT, Raft, or Quorum strategies',
+    description: 'Manage consensus protocol with BFT, Raft, or Quorum strategies Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
@@ -467,6 +474,8 @@ export const coordinationTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      if (input.proposalId) { const vProp = validateIdentifier(input.proposalId, 'proposalId'); if (!vProp.valid) return { success: false, error: vProp.error }; }
+      if (input.voterId) { const vVoter = validateIdentifier(input.voterId, 'voterId'); if (!vVoter.valid) return { success: false, error: vVoter.error }; }
       const store = loadCoordStore();
       const action = (input.action as string) || 'status';
       const strategy = (input.strategy as string) || 'raft';
@@ -694,7 +703,7 @@ export const coordinationTools: MCPTool[] = [
   },
   {
     name: 'coordination_orchestrate',
-    description: 'Orchestrate multi-agent coordination',
+    description: 'Orchestrate multi-agent coordination Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
@@ -707,6 +716,11 @@ export const coordinationTools: MCPTool[] = [
       required: ['task'],
     },
     handler: async (input) => {
+      const vTask = validateText(input.task, 'task');
+      if (!vTask.valid) return { success: false, error: vTask.error };
+      if (input.agents && Array.isArray(input.agents)) {
+        for (const a of input.agents as string[]) { const vA = validateIdentifier(a, 'agents[]'); if (!vA.valid) return { success: false, error: vA.error }; }
+      }
       const store = loadCoordStore();
       const task = input.task as string;
       const agents = (input.agents as string[]) || Object.keys(store.nodes);
@@ -714,21 +728,50 @@ export const coordinationTools: MCPTool[] = [
 
       const orchestrationId = `orch-${Date.now()}`;
 
+      // ADR-093 F7: this tool only schedules an orchestration record — it
+      // does not actually execute. Previously it returned a hardcoded
+      // `estimatedCompletion: "50ms"` which was misleading. Now we return
+      // an honest stub-status with a note pointing callers at agent_spawn
+      // / Task tool / hive-mind tools for real orchestration. Persist the
+      // record so callers can list/inspect what was scheduled.
+      const orchestration = {
+        id: orchestrationId,
+        task,
+        strategy,
+        agents,
+        status: 'scheduled' as const,
+        scheduledAt: new Date().toISOString(),
+        topology: store.topology.type,
+      };
+      // Best-effort persist — keep last 100 scheduled orchestrations.
+      type CoordStoreShape = ReturnType<typeof loadCoordStore> & {
+        orchestrations?: Array<typeof orchestration>;
+      };
+      const orchStore = store as CoordStoreShape;
+      if (!Array.isArray(orchStore.orchestrations)) orchStore.orchestrations = [];
+      orchStore.orchestrations.push(orchestration);
+      if (orchStore.orchestrations.length > 100) {
+        orchStore.orchestrations = orchStore.orchestrations.slice(-100);
+      }
+      saveCoordStore(orchStore);
+
       return {
         success: true,
         orchestrationId,
         task,
         strategy,
         agents,
-        status: 'initiated',
+        status: 'scheduled',
         topology: store.topology.type,
-        estimatedCompletion: `${agents.length * (strategy === 'sequential' ? 100 : 50)}ms`,
+        // Honest stub: no executor wired up yet. Don't lie about completion time.
+        executor: 'none',
+        _note: 'coordination_orchestrate currently records the orchestration request but does not execute it. For real multi-agent execution use agent_spawn + the Task tool, or hive-mind_spawn for queen-led coordination. Real executor tracked in issue #2140.',
       };
     },
   },
   {
     name: 'coordination_metrics',
-    description: 'Get coordination metrics',
+    description: 'Get coordination metrics Use when native Task is wrong because the work crosses multiple agents that need to vote/sync/load-balance — TodoWrite + a single Task cannot orchestrate consensus. For one-off subtask dispatch, native Task is fine.',
     category: 'coordination',
     inputSchema: {
       type: 'object',
@@ -746,22 +789,29 @@ export const coordinationTools: MCPTool[] = [
 
       const metrics = {
         latency: {
-          avg: 25 + Math.random() * 20,
-          p50: 20 + Math.random() * 15,
-          p95: 50 + Math.random() * 30,
-          p99: 100 + Math.random() * 50,
+          avg: null,
+          p50: null,
+          p95: null,
+          p99: null,
           unit: 'ms',
+          _note: 'Real-time latency metrics not available — coordination is state-tracking only',
         },
         throughput: {
-          current: Math.floor(Math.random() * 1000) + 500,
-          peak: Math.floor(Math.random() * 2000) + 1000,
-          avg: Math.floor(Math.random() * 800) + 400,
+          current: null,
+          peak: null,
+          avg: null,
           unit: 'ops/s',
+          _note: 'Real-time throughput metrics not available — coordination is state-tracking only',
         },
         availability: {
-          uptime: 99.9 + Math.random() * 0.09,
+          uptime: null,
+          _note: 'Uptime not tracked — coordination store has no persistent start time',
           activeNodes: activeNodes.length,
           totalNodes: nodes.length,
+          syncCount: store.sync.syncCount,
+          lastSync: store.sync.lastSync,
+          conflicts: store.sync.conflicts,
+          pendingChanges: store.sync.pendingChanges,
           syncStatus: store.sync.conflicts === 0 ? 'healthy' : 'conflicts',
         },
       };

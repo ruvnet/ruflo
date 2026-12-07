@@ -1,8 +1,0 @@
-flask==2.3.2
-flask-sqlalchemy==3.0.5
-flask-cors==4.0.0
-python-dotenv==1.0.0
-pytest==9.0.3
-pytest-cov==4.1.0
-black==23.7.0
-flake8==6.0.0

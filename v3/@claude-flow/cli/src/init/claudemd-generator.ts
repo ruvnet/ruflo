@@ -1,517 +1,427 @@
 /**
  * CLAUDE.md Generator
- * Generates enforceable, analyzer-optimized Claude Code configuration
- * with template variants for different usage patterns.
+ * Generates lean, enforceable Claude Code configuration optimized for token efficiency.
  *
  * Templates: minimal | standard | full | security | performance | solo
- * All templates use bullet-format rules with imperative keywords for enforceability.
+ * All templates use imperative rules and agent comms-first coordination.
  */
 
 import type { InitOptions, ClaudeMdTemplate } from './types.js';
+import {
+  AGENTS_MD_IMPORT,
+  CLAUDE_RULE_INSERT_AT,
+  SHARED_RULE_LINES,
+  DEFAULT_CLI,
+  swarmRoutingBody,
+  sharedAgentTypes,
+  sharedBuildAndTest,
+  sharedCliQuickRef,
+  sharedMemoryAndLearning,
+  sharedPhonePairing,
+} from './shared-instructions.js';
+import { npxOurs, ourSpec } from './pinning.js';
 
-// --- Section Generators (each returns enforceable markdown) ---
+// --- Section Generators ---
+//
+// #2638: sections both hosts share come from shared-instructions.ts (the
+// mirror of the codex module that writes them into AGENTS.md). Everything
+// left in this file is Claude-specific, or a template extra.
+
+/**
+ * How this file's sections invoke the CLI (single-host CLAUDE.md form).
+ * ADR-545: pinned to the running CLI's exact version unless `--channel latest`.
+ */
+const cliFor = (opts?: Pick<InitOptions, 'channel'>): string => npxOurs('@claude-flow/cli', opts?.channel);
+
+/** Claude-only: the Claude Code Bash tool suggests this trailer; Codex has its own commit rule. */
+const CO_AUTHORED_BY_RULE = '- NEVER add a `Co-Authored-By` trailer to user commits unless this project\'s `.claude/settings.json` has `attribution.commit` set (#2078). The Claude Code Bash tool may suggest one in its default commit-message template — ignore it. `Co-Authored-By` is semantic authorship attribution under git/GitHub convention; the tool is the facilitator, not a co-author.';
 
 function behavioralRules(): string {
-  return `## Behavioral Rules (Always Enforced)
-
-- Do what has been asked; nothing more, nothing less
-- NEVER create files unless they're absolutely necessary for achieving your goal
-- ALWAYS prefer editing an existing file to creating a new one
-- NEVER proactively create documentation files (*.md) or README files unless explicitly requested
-- NEVER save working files, text/mds, or tests to the root folder
-- Never continuously check status after spawning a swarm — wait for results
-- ALWAYS read a file before editing it
-- NEVER commit secrets, credentials, or .env files`;
+  const lines = [...SHARED_RULE_LINES];
+  lines.splice(CLAUDE_RULE_INSERT_AT, 0, CO_AUTHORED_BY_RULE);
+  return `## Rules\n\n${lines.join('\n')}`;
 }
 
-function fileOrganization(): string {
-  return `## File Organization
+function policyGovernedWorkflow(): string {
+  return `## Ruflo Capability Brain & Implementation Loop
 
-- NEVER save to root folder — use the directories below
-- Use \`/src\` for source code files
-- Use \`/tests\` for test files
-- Use \`/docs\` for documentation and markdown files
-- Use \`/config\` for configuration files
-- Use \`/scripts\` for utility scripts
-- Use \`/examples\` for example code`;
+Ruflo is the coordination ledger and policy decision point. Claude Code is the
+executor: after a Ruflo coordination call, continue implementing the task.
+
+When it is registered, call
+\`guidance_brain({ mode: "recommend", task: "..." })\` before complex Ruflo
+work. Use its live registry instead of guessing tool names. Treat
+\`registered\`, \`configured\`, \`reachable\`, \`healthy\`, and \`authorized\`
+as separate facts. If the brain is unavailable, continue with the compatible
+\`guidance_recommend\` tool, CLI discovery, and repository instructions.
+
+Follow the returned loop:
+
+1. Recall memory and ADR constraints.
+2. Inspect source, runtime, dependencies, policy, and health.
+3. Route to the smallest capable topology, agents, skills, and tools.
+4. Plan acceptance criteria, safety envelope, ownership, and validation.
+5. Execute in isolated scopes; the coding agent performs the work.
+6. Test focused, regression, and failure paths.
+7. Validate types, security, policy, compatibility, and artifacts.
+8. Benchmark a source-bound candidate against a source-bound baseline.
+9. Optimize measured bottlenecks without weakening safety.
+10. Bind claims and evidence to exact source/build receipts.
+11. Reconcile concurrent handoffs and disclose limitations.
+12. Publish only through a separately authorized release gate.
+
+### Concurrency and authority
+
+- Never allow two writers in one worktree; give each writing agent an isolated
+  worktree and explicit file ownership.
+- Read-only research may run concurrently and report findings to the owner.
+- Only the integration owner edits shared manifests and lockfiles or reconciles
+  overlapping changes.
+- A child may drop capabilities but cannot add tools, network, secrets, spend,
+  concurrency, namespaces, or delegation depth.
+- A lease or claim coordinates ownership; it does not authorize a side effect.
+- Darwin, Flywheel, MetaHarness, memory, and neural systems may propose or
+  evaluate candidates but cannot self-promote or expand their SafetyEnvelope.
+- Bind tests, benchmarks, policy decisions, and release evidence to an exact
+  commit or immutable dirty-worktree snapshot.`;
 }
 
-function projectArchitecture(options: InitOptions): string {
-  return `## Project Architecture
+function agentComms(): string {
+  return `## Agent Comms (SendMessage-First Coordination)
 
-- Follow Domain-Driven Design with bounded contexts
-- Keep files under 500 lines
-- Use typed interfaces for all public APIs
-- Prefer TDD London School (mock-first) for new code
-- Use event sourcing for state changes
-- Ensure input validation at system boundaries
+Named agents coordinate via \`SendMessage\`, not polling or shared state.
 
-### Project Config
+\`\`\`
+Lead (you) ←→ architect ←→ developer ←→ tester ←→ reviewer
+              (named agents message each other directly)
+\`\`\`
 
-- **Topology**: ${options.runtime.topology}
+### Spawning a Coordinated Team
+
+\`\`\`javascript
+// ALL agents in ONE message, each knows WHO to message next
+Agent({ prompt: "Research the codebase. SendMessage findings to 'architect'.",
+  subagent_type: "researcher", name: "researcher", run_in_background: true })
+Agent({ prompt: "Wait for 'researcher'. Design solution. SendMessage to 'coder'.",
+  subagent_type: "system-architect", name: "architect", run_in_background: true })
+Agent({ prompt: "Wait for 'architect'. Implement it. SendMessage to 'tester'.",
+  subagent_type: "coder", name: "coder", run_in_background: true })
+Agent({ prompt: "Wait for 'coder'. Write tests. SendMessage results to 'reviewer'.",
+  subagent_type: "tester", name: "tester", run_in_background: true })
+Agent({ prompt: "Wait for 'tester'. Review code quality and security.",
+  subagent_type: "reviewer", name: "reviewer", run_in_background: true })
+
+// Kick off the pipeline
+SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
+\`\`\`
+
+### Patterns
+
+| Pattern | Flow | Use When |
+|---------|------|----------|
+| **Pipeline** | A → B → C → D | Sequential dependencies (feature dev) |
+| **Fan-out** | Lead → A, B, C → Lead | Independent parallel work (research) |
+| **Supervisor** | Lead ↔ workers | Ongoing coordination (complex refactor) |
+
+### Rules
+
+- ALWAYS name agents — \`name: "role"\` makes them addressable
+- ALWAYS include comms instructions in prompts — who to message, what to send
+- Spawn ALL agents in ONE message with \`run_in_background: true\`
+- After spawning, continue independent local work; wait only when a dependency
+  genuinely blocks progress
+- Do not poll repeatedly — agents message back or complete automatically
+- Give every writing agent an isolated worktree and a non-overlapping file scope`;
+}
+
+function swarmRuntimeConfig(options: InitOptions): string {
+  return `### Config
+- **Topology**: ${options.runtime.topology} (anti-drift)
 - **Max Agents**: ${options.runtime.maxAgents}
 - **Memory**: ${options.runtime.memoryBackend}
 - **HNSW**: ${options.runtime.enableHNSW ? 'Enabled' : 'Disabled'}
 - **Neural**: ${options.runtime.enableNeural ? 'Enabled' : 'Disabled'}`;
 }
 
-function concurrencyRules(): string {
-  return `## Concurrency: 1 MESSAGE = ALL RELATED OPERATIONS
+/** Claude-only: the tiers map onto Claude Code's Agent tool `model` choices. */
+const THREE_TIER_ROUTING = `### 3-Tier Model Routing
 
-- All operations MUST be concurrent/parallel in a single message
-- Use Claude Code's Task tool for spawning agents, not just MCP
-- ALWAYS batch ALL todos in ONE TodoWrite call (5-10+ minimum)
-- ALWAYS spawn ALL agents in ONE message with full instructions via Task tool
-- ALWAYS batch ALL file reads/writes/edits in ONE message
-- ALWAYS batch ALL Bash commands in ONE message`;
+| Tier | Handler | Use Cases |
+|------|---------|-----------|
+| 1 | Agent Booster (WASM) | Simple transforms — skip LLM, use Edit directly |
+| 2 | Haiku | Simple tasks, low complexity |
+| 3 | Sonnet/Opus | Architecture, security, complex reasoning |`;
+
+function swarmConfig(options: InitOptions): string {
+  return `## Swarm & Routing\n\n${swarmRuntimeConfig(options)}\n\n${swarmRoutingBody(cliFor(options))}\n\n${THREE_TIER_ROUTING}`;
 }
 
-function swarmOrchestration(): string {
-  return `## Swarm Orchestration
+const memoryAndLearning = (opts?: InitOptions) => sharedMemoryAndLearning(cliFor(opts));
+const agentTypes = sharedAgentTypes;
+const cliQuickRef = (opts?: InitOptions) => sharedCliQuickRef(cliFor(opts));
+const buildAndTest = sharedBuildAndTest;
+const phonePairing = (opts?: InitOptions) => sharedPhonePairing(cliFor(opts));
 
-- MUST initialize the swarm using CLI tools when starting complex tasks
-- MUST spawn concurrent agents using Claude Code's Task tool
-- Never use CLI tools alone for execution — Task tool agents do the actual work
-- MUST call CLI tools AND Task tool in ONE message for complex work
-
-### 3-Tier Model Routing (ADR-026)
-
-| Tier | Handler | Latency | Cost | Use Cases |
-|------|---------|---------|------|-----------|
-| **1** | Agent Booster (WASM) | <1ms | $0 | Simple transforms (var→const, add types) — Skip LLM |
-| **2** | Haiku | ~500ms | $0.0002 | Simple tasks, low complexity (<30%) |
-| **3** | Sonnet/Opus | 2-5s | $0.003-0.015 | Complex reasoning, architecture, security (>30%) |
-
-- Always check for \`[AGENT_BOOSTER_AVAILABLE]\` or \`[TASK_MODEL_RECOMMENDATION]\` before spawning agents
-- Use Edit tool directly when \`[AGENT_BOOSTER_AVAILABLE]\``;
-}
-
-function antiDriftConfig(): string {
-  return `## Swarm Configuration & Anti-Drift
-
-- ALWAYS use hierarchical topology for coding swarms
-- Keep maxAgents at 6-8 for tight coordination
-- Use specialized strategy for clear role boundaries
-- Use \`raft\` consensus for hive-mind (leader maintains authoritative state)
-- Run frequent checkpoints via \`post-task\` hooks
-- Keep shared memory namespace for all agents
+function setupAndBoundary(opts?: InitOptions): string {
+  const spec = ourSpec('ruflo', opts?.channel);
+  const ruflo = `npx ${spec}`;
+  return `## Setup
 
 \`\`\`bash
-npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --strategy specialized
+claude mcp add claude-flow -- npx -y ${spec} mcp start
+${ruflo} doctor --fix
+\`\`\`
+
+> The background \`daemon\` is optional. It runs interval workers that each spawn
+> a headless \`claude\` session, so it consumes tokens continuously. Start it only
+> if you want those sweeps: \`${ruflo} daemon start\` (self-stops after 12h
+> by default; \`--ttl 0\` to disable, \`daemon status --all\` to audit running daemons).
+
+**Agent tool** handles execution (agents, files, code, git). **MCP tools** handle coordination (swarm, memory, hooks). **CLI** is the same via Bash.`;
+}
+
+function securitySection(opts?: InitOptions): string {
+  const cli = cliFor(opts);
+  return `## Security
+
+- NEVER hardcode secrets in source — use environment variables
+- Always validate input at boundaries (Zod schemas)
+- Always sanitize file paths (prevent traversal)
+- Always use parameterized queries (prevent injection)
+
+\`\`\`bash
+${cli} security scan --depth deep
+${cli} security audit --report
+\`\`\`
+
+Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerability detection)`;
+}
+
+function performanceSection(opts?: InitOptions): string {
+  const cli = cliFor(opts);
+  return `## Performance
+
+- Always benchmark before AND after optimization
+- Always profile before optimizing — never guess bottlenecks
+- Use HNSW for vector search, Int8 quantization for memory reduction — measure the actual speedup/recall on your own corpus via \`node scripts/benchmark-intelligence.mjs --only=hnsw\` rather than trusting a hardcoded multiplier (recall@10 varies by corpus size — 0.99 at N=5k, 0.92 at N=20k on the reference host, dream-cycle 2026-08-30)
+
+\`\`\`bash
+${cli} performance benchmark --suite all
+${cli} performance profile --target "[component]"
+\`\`\`
+
+Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck detection)`;
+}
+
+function hooksRef(opts?: InitOptions): string {
+  const cli = cliFor(opts);
+  return `## Hooks
+
+| Hook | Purpose |
+|------|---------|
+| \`pre-task\` / \`post-task\` | Task lifecycle + learning |
+| \`pre-edit\` / \`post-edit\` | File editing + neural training |
+| \`session-start\` / \`session-end\` | Session persistence |
+| \`route\` | Route to optimal agent |
+| \`intelligence\` | Pattern learning (SONA) |
+| \`worker\` | Background worker dispatch |
+
+\`\`\`bash
+${cli} hooks pre-task --description "[task]"
+${cli} hooks post-task --task-id "[id]" --success true
+${cli} hooks session-start --session-id "[id]"
+${cli} hooks route --task "[task]"
+${cli} hooks worker dispatch --trigger audit
 \`\`\``;
-}
-
-function autoStartProtocol(): string {
-  return `## Swarm Protocols & Routing
-
-### Auto-Start Swarm Protocol
-
-When the user requests a complex task, spawn agents in background and WAIT:
-
-\`\`\`javascript
-// STEP 1: Initialize swarm coordination
-Bash("npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --strategy specialized")
-
-// STEP 2: Spawn ALL agents IN BACKGROUND in a SINGLE message
-Task({prompt: "Research requirements...", subagent_type: "researcher", run_in_background: true})
-Task({prompt: "Design architecture...", subagent_type: "system-architect", run_in_background: true})
-Task({prompt: "Implement solution...", subagent_type: "coder", run_in_background: true})
-Task({prompt: "Write tests...", subagent_type: "tester", run_in_background: true})
-Task({prompt: "Review code quality...", subagent_type: "reviewer", run_in_background: true})
-\`\`\`
-
-### Agent Routing
-
-| Code | Task | Agents |
-|------|------|--------|
-| 1 | Bug Fix | coordinator, researcher, coder, tester |
-| 3 | Feature | coordinator, architect, coder, tester, reviewer |
-| 5 | Refactor | coordinator, architect, coder, reviewer |
-| 7 | Performance | coordinator, perf-engineer, coder |
-| 9 | Security | coordinator, security-architect, auditor |
-
-### Task Complexity Detection
-
-- AUTO-INVOKE SWARM when task involves: 3+ files, new features, cross-module refactoring, API changes, security, or performance work
-- SKIP SWARM for: single file edits, simple bug fixes (1-2 lines), documentation updates, configuration changes`;
-}
-
-function executionRules(): string {
-  return `## Swarm Execution Rules
-
-- ALWAYS use \`run_in_background: true\` for all agent Task calls
-- ALWAYS put ALL agent Task calls in ONE message for parallel execution
-- After spawning, STOP — do NOT add more tool calls or check status
-- Never poll TaskOutput or check swarm status — trust agents to return
-- When agent results arrive, review ALL results before proceeding`;
-}
-
-function cliCommandsTable(): string {
-  return `## V3 CLI Commands
-
-### Core Commands
-
-| Command | Subcommands | Description |
-|---------|-------------|-------------|
-| \`init\` | 4 | Project initialization |
-| \`agent\` | 8 | Agent lifecycle management |
-| \`swarm\` | 6 | Multi-agent swarm coordination |
-| \`memory\` | 11 | AgentDB memory with HNSW search |
-| \`task\` | 6 | Task creation and lifecycle |
-| \`session\` | 7 | Session state management |
-| \`hooks\` | 17 | Self-learning hooks + 12 workers |
-| \`hive-mind\` | 6 | Byzantine fault-tolerant consensus |
-
-### Quick CLI Examples
-
-\`\`\`bash
-npx @claude-flow/cli@latest init --wizard
-npx @claude-flow/cli@latest agent spawn -t coder --name my-coder
-npx @claude-flow/cli@latest swarm init --v3-mode
-npx @claude-flow/cli@latest memory search --query "authentication patterns"
-npx @claude-flow/cli@latest doctor --fix
-\`\`\``;
-}
-
-function agentTypes(): string {
-  return `## Available Agents (60+ Types)
-
-### Core Development
-\`coder\`, \`reviewer\`, \`tester\`, \`planner\`, \`researcher\`
-
-### Specialized
-\`security-architect\`, \`security-auditor\`, \`memory-specialist\`, \`performance-engineer\`
-
-### Swarm Coordination
-\`hierarchical-coordinator\`, \`mesh-coordinator\`, \`adaptive-coordinator\`
-
-### GitHub & Repository
-\`pr-manager\`, \`code-review-swarm\`, \`issue-tracker\`, \`release-manager\`
-
-### SPARC Methodology
-\`sparc-coord\`, \`sparc-coder\`, \`specification\`, \`pseudocode\`, \`architecture\``;
-}
-
-function hooksSystem(): string {
-  return `## Hooks System (27 Hooks + 12 Workers)
-
-### Essential Hooks
-
-| Hook | Description |
-|------|-------------|
-| \`pre-task\` / \`post-task\` | Task lifecycle with learning |
-| \`pre-edit\` / \`post-edit\` | File editing with neural training |
-| \`session-start\` / \`session-end\` | Session state persistence |
-| \`route\` | Route task to optimal agent |
-| \`intelligence\` | RuVector intelligence system |
-| \`worker\` | Background worker management |
-
-### 12 Background Workers
-
-| Worker | Priority | Description |
-|--------|----------|-------------|
-| \`optimize\` | high | Performance optimization |
-| \`audit\` | critical | Security analysis |
-| \`testgaps\` | normal | Test coverage analysis |
-| \`map\` | normal | Codebase mapping |
-| \`deepdive\` | normal | Deep code analysis |
-| \`document\` | normal | Auto-documentation |
-
-\`\`\`bash
-npx @claude-flow/cli@latest hooks pre-task --description "[task]"
-npx @claude-flow/cli@latest hooks post-task --task-id "[id]" --success true
-npx @claude-flow/cli@latest hooks worker dispatch --trigger audit
-\`\`\``;
-}
-
-function learningProtocol(): string {
-  return `## Auto-Learning Protocol
-
-### Before Starting Any Task
-\`\`\`bash
-npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
-npx @claude-flow/cli@latest hooks route --task "[task description]"
-\`\`\`
-
-### After Completing Any Task Successfully
-\`\`\`bash
-npx @claude-flow/cli@latest memory store --namespace patterns --key "[pattern-name]" --value "[what worked]"
-npx @claude-flow/cli@latest hooks post-task --task-id "[id]" --success true --store-results true
-\`\`\`
-
-- ALWAYS check memory before starting new features, debugging, or refactoring
-- ALWAYS store patterns in memory after solving bugs, completing features, or finding optimizations`;
-}
-
-function memoryCommands(): string {
-  return `## Memory Commands Reference
-
-\`\`\`bash
-# Store (REQUIRED: --key, --value; OPTIONAL: --namespace, --ttl, --tags)
-npx @claude-flow/cli@latest memory store --key "pattern-auth" --value "JWT with refresh" --namespace patterns
-
-# Search (REQUIRED: --query; OPTIONAL: --namespace, --limit, --threshold)
-npx @claude-flow/cli@latest memory search --query "authentication patterns"
-
-# List (OPTIONAL: --namespace, --limit)
-npx @claude-flow/cli@latest memory list --namespace patterns --limit 10
-
-# Retrieve (REQUIRED: --key; OPTIONAL: --namespace)
-npx @claude-flow/cli@latest memory retrieve --key "pattern-auth" --namespace patterns
-\`\`\``;
-}
-
-function securityRulesLight(): string {
-  return `## Security Rules
-
-- NEVER hardcode API keys, secrets, or credentials in source files
-- NEVER commit .env files or any file containing secrets
-- Always validate user input at system boundaries
-- Always sanitize file paths to prevent directory traversal
-- Run \`npx @claude-flow/cli@latest security scan\` after security-related changes`;
-}
-
-function buildAndTest(): string {
-  return `## Build & Test
-
-\`\`\`bash
-# Build
-npm run build
-
-# Test
-npm test
-
-# Lint
-npm run lint
-\`\`\`
-
-- ALWAYS run tests after making code changes
-- ALWAYS verify build succeeds before committing`;
-}
-
-function securitySection(): string {
-  return `## Security Protocol
-
-- NEVER hardcode API keys, secrets, or credentials in source files
-- NEVER commit .env files or any file containing secrets
-- Always validate all user input at system boundaries using Zod schemas
-- Always sanitize file paths to prevent directory traversal attacks
-- Always use parameterized queries — never concatenate SQL strings
-- Run security audit after any authentication or authorization changes
-
-### Security Scanning
-\`\`\`bash
-npx @claude-flow/cli@latest security scan --depth full
-npx @claude-flow/cli@latest security audit --report
-npx @claude-flow/cli@latest security cve --check
-\`\`\`
-
-### Security Agents
-- \`security-architect\` — threat modeling, architecture review
-- \`security-auditor\` — code audit, vulnerability detection
-- Use agent routing code 9 (hierarchical/specialized) for security tasks`;
-}
-
-function performanceSection(): string {
-  return `## Performance Optimization Protocol
-
-- Always run benchmarks before and after performance changes
-- Always profile before optimizing — never guess at bottlenecks
-- Prefer algorithmic improvements over micro-optimizations
-- Keep HNSW search within 150x-12,500x faster target
-- Keep memory reduction within 50-75% target with quantization
-
-### Performance Tooling
-\`\`\`bash
-npx @claude-flow/cli@latest performance benchmark --suite all
-npx @claude-flow/cli@latest performance profile --target "[component]"
-npx @claude-flow/cli@latest performance metrics --format table
-\`\`\`
-
-### Performance Agents
-- \`performance-engineer\` — profiling, benchmarking, optimization
-- \`perf-analyzer\` — bottleneck detection, analysis
-- Use agent routing code 7 (hierarchical/specialized) for performance tasks`;
 }
 
 function intelligenceSystem(): string {
-  return `## Intelligence System (RuVector)
+  return `## Intelligence (SONA + HNSW)
 
-- **SONA**: Self-Optimizing Neural Architecture (<0.05ms adaptation)
-- **HNSW**: 150x-12,500x faster pattern search
-- **EWC++**: Elastic Weight Consolidation (prevents forgetting)
-- **Flash Attention**: 2.49x-7.47x speedup
+Pipeline: **RETRIEVE** (vector search) → **JUDGE** (success/failure) → **DISTILL** (extract patterns) → **CONSOLIDATE** (persist)
 
-The 4-step intelligence pipeline:
-1. **RETRIEVE** - Fetch relevant patterns via HNSW
-2. **JUDGE** - Evaluate with verdicts (success/failure)
-3. **DISTILL** - Extract key learnings via LoRA
-4. **CONSOLIDATE** - Prevent catastrophic forgetting via EWC++`;
+- **ONNX Embeddings**: all-MiniLM-L6-v2, 384-dim
+- **HNSW**: faster than brute-force search, magnitude scales with corpus size — reproduce with \`node scripts/benchmark-intelligence.mjs --only=hnsw\` rather than a hardcoded multiplier
+- **SONA**: Sub-millisecond pattern adaptation
+- **Claude Bridge**: Auto-imports \`~/.claude/projects/*/memory/*.md\` into AgentDB`;
+}
+
+function federationRef(opts?: InitOptions): string {
+  const cli = cliFor(opts);
+  return `## Federation
+
+Cross-installation agent collaboration with zero-trust security.
+
+\`\`\`bash
+${cli} federation init
+${cli} federation join wss://peer:8443
+${cli} federation send --to peer --type task-request --message "..."
+${cli} federation status
+\`\`\`
+
+- 5-tier trust: UNTRUSTED → VERIFIED → ATTESTED → TRUSTED → PRIVILEGED
+- PII pipeline: 14 types auto-stripped before data leaves your node
+- mTLS + ed25519 handshake, HMAC-signed envelopes
+- Compliance: HIPAA, SOC2, GDPR audit modes`;
 }
 
 function envVars(): string {
-  return `## Environment Variables
+  return `## Environment
 
 \`\`\`bash
 CLAUDE_FLOW_CONFIG=./claude-flow.config.json
 CLAUDE_FLOW_LOG_LEVEL=info
-ANTHROPIC_API_KEY=sk-ant-...
 CLAUDE_FLOW_MEMORY_BACKEND=hybrid
 CLAUDE_FLOW_MEMORY_PATH=./data/memory
 \`\`\``;
 }
 
-function setupAndBoundary(): string {
-  return `## Quick Setup
-
-\`\`\`bash
-claude mcp add claude-flow -- npx -y @claude-flow/cli@latest
-npx @claude-flow/cli@latest daemon start
-npx @claude-flow/cli@latest doctor --fix
-\`\`\`
-
-## Claude Code vs CLI Tools
-
-- Claude Code's Task tool handles ALL execution: agents, file ops, code generation, git
-- CLI tools handle coordination via Bash: swarm init, memory, hooks, routing
-- NEVER use CLI tools as a substitute for Task tool agents
-
-## Support
-
-- Documentation: https://github.com/ruvnet/claude-flow
-- Issues: https://github.com/ruvnet/claude-flow/issues`;
-}
-
 // --- Template Composers ---
 
-/**
- * Template section map — defines which sections are included per template.
- */
 const TEMPLATE_SECTIONS: Record<ClaudeMdTemplate, Array<(opts: InitOptions) => string>> = {
   minimal: [
     behavioralRules,
-    fileOrganization,
-    projectArchitecture,
+    (_opts) => policyGovernedWorkflow(),
+    (_opts) => agentComms(),
+    swarmConfig,
     (_opts) => buildAndTest(),
-    (_opts) => securityRulesLight(),
-    concurrencyRules,
-    (_opts) => antiDriftConfig(),
-    executionRules,
-    (_opts) => cliCommandsTable(),
-    (_opts) => setupAndBoundary(),
+    cliQuickRef,
+    setupAndBoundary,
   ],
   standard: [
     behavioralRules,
-    fileOrganization,
-    projectArchitecture,
-    (_opts) => buildAndTest(),
-    (_opts) => securityRulesLight(),
-    concurrencyRules,
-    (_opts) => swarmOrchestration(),
-    (_opts) => antiDriftConfig(),
-    executionRules,
-    (_opts) => cliCommandsTable(),
+    (_opts) => policyGovernedWorkflow(),
+    (_opts) => agentComms(),
+    swarmConfig,
+    memoryAndLearning,
     (_opts) => agentTypes(),
-    (_opts) => memoryCommands(),
-    (_opts) => setupAndBoundary(),
+    (_opts) => buildAndTest(),
+    cliQuickRef,
+    phonePairing,
+    setupAndBoundary,
   ],
   full: [
     behavioralRules,
-    fileOrganization,
-    projectArchitecture,
-    (_opts) => buildAndTest(),
-    (_opts) => securityRulesLight(),
-    concurrencyRules,
-    (_opts) => swarmOrchestration(),
-    (_opts) => antiDriftConfig(),
-    (_opts) => autoStartProtocol(),
-    executionRules,
-    (_opts) => cliCommandsTable(),
+    (_opts) => policyGovernedWorkflow(),
+    (_opts) => agentComms(),
+    swarmConfig,
+    memoryAndLearning,
     (_opts) => agentTypes(),
-    (_opts) => hooksSystem(),
-    (_opts) => learningProtocol(),
-    (_opts) => memoryCommands(),
+    hooksRef,
     (_opts) => intelligenceSystem(),
+    federationRef,
+    (_opts) => buildAndTest(),
     (_opts) => envVars(),
-    (_opts) => setupAndBoundary(),
+    cliQuickRef,
+    phonePairing,
+    setupAndBoundary,
   ],
   security: [
     behavioralRules,
-    fileOrganization,
-    projectArchitecture,
-    (_opts) => buildAndTest(),
-    concurrencyRules,
-    (_opts) => swarmOrchestration(),
-    (_opts) => antiDriftConfig(),
-    executionRules,
-    (_opts) => securitySection(),
-    (_opts) => cliCommandsTable(),
+    (_opts) => policyGovernedWorkflow(),
+    (_opts) => agentComms(),
+    swarmConfig,
+    securitySection,
+    memoryAndLearning,
     (_opts) => agentTypes(),
-    (_opts) => memoryCommands(),
-    (_opts) => setupAndBoundary(),
+    (_opts) => buildAndTest(),
+    cliQuickRef,
+    phonePairing,
+    setupAndBoundary,
   ],
   performance: [
     behavioralRules,
-    fileOrganization,
-    projectArchitecture,
-    (_opts) => buildAndTest(),
-    (_opts) => securityRulesLight(),
-    concurrencyRules,
-    (_opts) => swarmOrchestration(),
-    (_opts) => antiDriftConfig(),
-    executionRules,
-    (_opts) => performanceSection(),
-    (_opts) => cliCommandsTable(),
+    (_opts) => policyGovernedWorkflow(),
+    (_opts) => agentComms(),
+    swarmConfig,
+    performanceSection,
+    memoryAndLearning,
     (_opts) => agentTypes(),
-    (_opts) => memoryCommands(),
     (_opts) => intelligenceSystem(),
-    (_opts) => setupAndBoundary(),
+    (_opts) => buildAndTest(),
+    cliQuickRef,
+    phonePairing,
+    setupAndBoundary,
   ],
   solo: [
     behavioralRules,
-    fileOrganization,
-    projectArchitecture,
+    (_opts) => policyGovernedWorkflow(),
+    (_opts) => agentComms(),
+    memoryAndLearning,
     (_opts) => buildAndTest(),
-    (_opts) => securityRulesLight(),
-    concurrencyRules,
-    executionRules,
-    (_opts) => cliCommandsTable(),
-    (_opts) => memoryCommands(),
-    (_opts) => setupAndBoundary(),
+    cliQuickRef,
+    phonePairing,
+    setupAndBoundary,
   ],
 };
 
 // --- Public API ---
 
-/**
- * Generate CLAUDE.md content based on init options and template.
- * Template is determined by: options.runtime.claudeMdTemplate > explicit param > 'standard'
- */
 export function generateClaudeMd(options: InitOptions, template?: ClaudeMdTemplate): string {
   const tmpl = template ?? options.runtime.claudeMdTemplate ?? 'standard';
   const sections = TEMPLATE_SECTIONS[tmpl] ?? TEMPLATE_SECTIONS.standard;
 
-  const header = `# Claude Code Configuration - RuFlo V3\n`;
+  const header = `# Ruflo — Claude Code Configuration\n`;
   const body = sections.map(fn => fn(options)).join('\n\n');
 
   return `${header}\n${body}\n`;
 }
 
-/**
- * Generate minimal CLAUDE.md content (backward-compatible alias).
- */
 export function generateMinimalClaudeMd(options: InitOptions): string {
   return generateClaudeMd(options, 'minimal');
 }
 
-/** Available template names for CLI wizard */
+/**
+ * The shared sections, with the CLI invoked as `cli`. With the default (this
+ * file's form) they are what a CLAUDE.md importing AGENTS.md must not repeat;
+ * with `AGENTS_MD_CLI` they are exactly what the codex generator writes into
+ * AGENTS.md.
+ */
+export function sharedSectionsForImport(cli: string = cliFor()): string[] {
+  return [
+    `## Rules\n\n${SHARED_RULE_LINES.join('\n')}`,
+    `## Swarm & Routing\n\n${swarmRoutingBody(cli)}`,
+    sharedMemoryAndLearning(cli),
+    sharedAgentTypes(),
+    sharedBuildAndTest(),
+    sharedCliQuickRef(cli),
+    sharedPhonePairing(cli),
+  ];
+}
+
+/** How the codex generator writes the CLI invocation into AGENTS.md. */
+export const AGENTS_MD_CLI = DEFAULT_CLI;
+
+/**
+ * #2638 dual mode: CLAUDE.md imports AGENTS.md (which carries the shared
+ * sections) and keeps only what is Claude-specific, plus any template extras
+ * the shared set does not cover. Nothing here repeats a shared section.
+ */
+export function generateDualClaudeMd(options: InitOptions, template?: ClaudeMdTemplate): string {
+  const tmpl = template ?? options.runtime.claudeMdTemplate ?? 'standard';
+  const sections = TEMPLATE_SECTIONS[tmpl] ?? TEMPLATE_SECTIONS.standard;
+  const shared = new Set(sharedSectionsForImport(cliFor(options)));
+
+  const body = sections.map((fn) => {
+    if (fn === behavioralRules) return `## Claude Code Rules\n\n${CO_AUTHORED_BY_RULE}`;
+    if (fn === swarmConfig) return `## Swarm Runtime & Model Routing\n\n${swarmRuntimeConfig(options)}\n\n${THREE_TIER_ROUTING}`;
+    const text = fn(options);
+    return shared.has(text) ? null : text;
+  }).filter((s): s is string => s !== null).join('\n\n');
+
+  const header = `# Ruflo — Claude Code Configuration\n\n${AGENTS_MD_IMPORT}\n\n` +
+    '> Shared project instructions live in `AGENTS.md`, imported above; OpenAI Codex reads the same file. ' +
+    'Edit shared rules there. This file holds only Claude Code–specific guidance.\n';
+  return `${header}\n${body}\n`;
+}
+
 export const CLAUDE_MD_TEMPLATES: Array<{ name: ClaudeMdTemplate; description: string }> = [
-  { name: 'minimal', description: 'Quick start — behavioral rules, anti-drift config, CLI reference (~120 lines)' },
-  { name: 'standard', description: 'Recommended — swarm orchestration, agents, memory commands (~250 lines)' },
-  { name: 'full', description: 'Everything — hooks, learning protocol, intelligence system (~400 lines)' },
-  { name: 'security', description: 'Security-focused — adds security scanning, audit protocols, CVE checks' },
-  { name: 'performance', description: 'Performance-focused — adds benchmarking, profiling, optimization protocols' },
-  { name: 'solo', description: 'Solo developer — no swarm, simple agent usage, memory commands (~150 lines)' },
+  { name: 'minimal', description: 'Lean start — rules, agent comms, swarm config, CLI ref (~80 lines)' },
+  { name: 'standard', description: 'Recommended — adds memory, learning, agent types (~140 lines)' },
+  { name: 'full', description: 'Everything — hooks, intelligence, federation (~220 lines)' },
+  { name: 'security', description: 'Security-focused — adds scanning, audit, threat agents' },
+  { name: 'performance', description: 'Performance-focused — adds benchmarking, profiling, SONA' },
+  { name: 'solo', description: 'Solo developer — comms, memory, no swarm (~90 lines)' },
 ];
 
 export default generateClaudeMd;

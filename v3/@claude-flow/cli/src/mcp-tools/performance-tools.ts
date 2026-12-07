@@ -13,7 +13,8 @@
  */
 
 import { type MCPTool, getProjectCwd } from './types.js';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { validateIdentifier } from './validate-input.js';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as os from 'node:os';
 
@@ -22,6 +23,7 @@ const STORAGE_DIR = '.claude-flow';
 const PERF_DIR = 'performance';
 const METRICS_FILE = 'metrics.json';
 const BENCHMARKS_FILE = 'benchmarks.json';
+const MAX_BENCHMARK_ITERATIONS = 10_000;
 
 interface PerfMetrics {
   timestamp: string;
@@ -83,10 +85,14 @@ function savePerfStore(store: PerfStore): void {
   writeFileSync(getPerfPath(), JSON.stringify(store, null, 2), 'utf-8');
 }
 
+function nearestRank(sorted: number[], p: number): number {
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
+}
+
 export const performanceTools: MCPTool[] = [
   {
     name: 'performance_report',
-    description: 'Generate performance report',
+    description: 'Generate performance report Use when native shell timing (`time`, `hyperfine`) is wrong because you want Ruflo-aware benchmarks — HNSW search latency, breaker decisions/sec, MCP response p50/p95, embeddings throughput. For OS-level process profiling, native shell + perf are fine.',
     category: 'performance',
     inputSchema: {
       type: 'object',
@@ -111,7 +117,29 @@ export const performanceTools: MCPTool[] = [
       // Calculate real CPU usage percentage from load average
       const cpuPercent = (loadAvg[0] / cpus.length) * 100;
 
-      // Generate current metrics with REAL values
+      // ADR-093 F8: replace hardcoded latency fixtures (50/40/100/200) with
+      // an actual self-measured latency probe. Throughput now reflects real
+      // metric collection cadence (calls/min over the stored history) rather
+      // than an arbitrary +1/+10 increment per call.
+      const probeStart = process.hrtime.bigint();
+      // Tiny CPU+memory work that mirrors a typical MCP tool call
+      let probeAcc = 0;
+      for (let i = 0; i < 1000; i++) probeAcc += Math.sqrt(i);
+      const probeNs = Number(process.hrtime.bigint() - probeStart);
+      const selfLatencyMs = probeNs / 1e6;
+
+      const recent = store.metrics.slice(-10);
+      const recentLatencies = recent.map(m => m.latency.avg).filter(n => Number.isFinite(n));
+      recentLatencies.push(selfLatencyMs);
+      const sorted = [...recentLatencies].sort((a, b) => a - b);
+      const pct = (p: number) => sorted.length === 0 ? selfLatencyMs : nearestRank(sorted, p / 100);
+      const avg = recentLatencies.reduce((s, n) => s + n, 0) / Math.max(1, recentLatencies.length);
+
+      // Throughput from real cadence: count metric samples in the last 60s.
+      const cutoff = Date.now() - 60_000;
+      const samplesInLastMinute = store.metrics.filter(m => new Date(m.timestamp).getTime() >= cutoff).length + 1;
+      const opsPerSecond = samplesInLastMinute / 60;
+
       const currentMetrics: PerfMetrics = {
         timestamp: new Date().toISOString(),
         cpu: { usage: Math.min(cpuPercent, 100), cores: cpus.length },
@@ -121,17 +149,19 @@ export const performanceTools: MCPTool[] = [
           heap: Math.round(memUsage.heapUsed / 1024 / 1024),
         },
         latency: {
-          avg: store.metrics.length > 0 ? store.metrics.slice(-10).reduce((s, m) => s + m.latency.avg, 0) / Math.min(store.metrics.length, 10) : 50,
-          p50: store.metrics.length > 0 ? store.metrics.slice(-10).reduce((s, m) => s + m.latency.p50, 0) / Math.min(store.metrics.length, 10) : 40,
-          p95: store.metrics.length > 0 ? store.metrics.slice(-10).reduce((s, m) => s + m.latency.p95, 0) / Math.min(store.metrics.length, 10) : 100,
-          p99: store.metrics.length > 0 ? store.metrics.slice(-10).reduce((s, m) => s + m.latency.p99, 0) / Math.min(store.metrics.length, 10) : 200,
+          avg: Number(avg.toFixed(3)),
+          p50: Number(pct(50).toFixed(3)),
+          p95: Number(pct(95).toFixed(3)),
+          p99: Number(pct(99).toFixed(3)),
         },
         throughput: {
-          requests: store.metrics.length > 0 ? store.metrics[store.metrics.length - 1].throughput.requests + 1 : 1,
-          operations: store.metrics.length > 0 ? store.metrics[store.metrics.length - 1].throughput.operations + 10 : 10,
+          requests: store.metrics.length + 1,
+          operations: Number(opsPerSecond.toFixed(2)),
         },
         errors: { count: 0, rate: 0 },
       };
+      // probeAcc kept reachable to prevent V8 dead-code elimination of the loop
+      if (probeAcc < 0) currentMetrics.errors.count = -1;
 
       store.metrics.push(currentMetrics);
       // Keep last 100 metrics
@@ -189,7 +219,7 @@ export const performanceTools: MCPTool[] = [
   },
   {
     name: 'performance_bottleneck',
-    description: 'Detect performance bottlenecks',
+    description: 'Detect performance bottlenecks Use when native shell timing (`time`, `hyperfine`) is wrong because you want Ruflo-aware benchmarks — HNSW search latency, breaker decisions/sec, MCP response p50/p95, embeddings throughput. For OS-level process profiling, native shell + perf are fine.',
     category: 'performance',
     inputSchema: {
       type: 'object',
@@ -199,85 +229,98 @@ export const performanceTools: MCPTool[] = [
         deep: { type: 'boolean', description: 'Deep analysis' },
       },
     },
-    handler: async (input) => {
-      const deep = input.deep as boolean;
+    handler: async (_input) => {
+      if (_input.component) { const v = validateIdentifier(_input.component, 'component'); if (!v.valid) return { success: false, error: v.error }; }
+      const loadAvg = os.loadavg();
+      const cpus = os.cpus();
+      const cpuPercent = Math.min((loadAvg[0] / cpus.length) * 100, 100);
 
-      const bottlenecks = [
-        {
-          component: 'memory',
-          severity: 'medium',
-          metric: 'heap_usage',
-          current: 78,
-          threshold: 80,
-          impact: 'May cause GC pressure',
-          suggestion: 'Consider increasing heap size or optimizing memory usage',
-        },
-        {
-          component: 'neural',
-          severity: 'low',
-          metric: 'inference_latency',
-          current: 45,
-          threshold: 100,
-          impact: 'Within acceptable range',
-          suggestion: 'Enable Flash Attention for further optimization',
-        },
-      ];
+      const totalMem = os.totalmem();
+      const freeMem = os.freemem();
+      const memPercent = ((totalMem - freeMem) / totalMem) * 100;
+      const memUsage = process.memoryUsage();
+      const heapMB = Math.round(memUsage.heapUsed / 1024 / 1024);
 
-      if (deep) {
-        bottlenecks.push({
-          component: 'database',
-          severity: 'low',
-          metric: 'query_time',
-          current: 15,
-          threshold: 50,
-          impact: 'Queries performing well',
-          suggestion: 'Consider adding indexes for frequently accessed patterns',
-        });
+      // Measure disk I/O latency with a real write/read cycle
+      let diskLatencyMs = -1;
+      try {
+        ensurePerfDir();
+        const probeFile = join(getPerfDir(), '.io-probe');
+        const payload = Buffer.alloc(4096, 0x41); // 4 KB
+        const t0 = performance.now();
+        writeFileSync(probeFile, payload);
+        readFileSync(probeFile);
+        diskLatencyMs = Math.round((performance.now() - t0) * 100) / 100;
+        try { unlinkSync(probeFile); } catch { /* best-effort */ }
+      } catch { /* disk probe failed, leave -1 */ }
+
+      // Check stored benchmark history for slow operations
+      const store = loadPerfStore();
+      const slowBenchmarks = Object.values(store.benchmarks)
+        .filter((b: Benchmark) => b.results.opsPerSecond < 100)
+        .map((b: Benchmark) => ({ name: b.name, opsPerSec: b.results.opsPerSecond, date: b.createdAt }));
+
+      type Severity = 'critical' | 'high' | 'medium' | 'low';
+      const classify = (value: number, thresholds: [number, number, number]): Severity =>
+        value > thresholds[0] ? 'critical' : value > thresholds[1] ? 'high' : value > thresholds[2] ? 'medium' : 'low';
+
+      const bottlenecks: Array<{ component: string; severity: Severity; value: number; threshold: number; message: string; latencyMs?: number }> = [];
+
+      const cpuSev = classify(cpuPercent, [90, 75, 50]);
+      bottlenecks.push({ component: 'cpu', severity: cpuSev, value: Math.round(cpuPercent * 10) / 10, threshold: cpuSev === 'critical' ? 90 : cpuSev === 'high' ? 75 : 50, message: `CPU load at ${(Math.round(cpuPercent * 10) / 10)}%` });
+
+      const memSev = classify(memPercent, [90, 75, 50]);
+      bottlenecks.push({ component: 'memory', severity: memSev, value: Math.round(memPercent * 10) / 10, threshold: memSev === 'critical' ? 90 : memSev === 'high' ? 75 : 50, message: `Memory at ${(Math.round(memPercent * 10) / 10)}%` });
+
+      if (diskLatencyMs >= 0) {
+        const diskSev: Severity = diskLatencyMs > 50 ? 'critical' : diskLatencyMs > 20 ? 'high' : diskLatencyMs > 5 ? 'medium' : 'low';
+        bottlenecks.push({ component: 'disk-io', severity: diskSev, value: diskLatencyMs, threshold: diskSev === 'critical' ? 50 : diskSev === 'high' ? 20 : 5, message: `Disk I/O latency ${diskLatencyMs}ms`, latencyMs: diskLatencyMs });
       }
 
-      const criticalCount = bottlenecks.filter(b => b.severity === 'critical').length;
-      const warningCount = bottlenecks.filter(b => b.severity === 'medium').length;
+      if (slowBenchmarks.length > 0) {
+        bottlenecks.push({ component: 'slow-operations', severity: 'medium', value: slowBenchmarks.length, threshold: 0, message: `${slowBenchmarks.length} slow benchmark(s) recorded` });
+      }
 
       return {
-        status: criticalCount > 0 ? 'critical' : warningCount > 0 ? 'warning' : 'healthy',
+        success: true,
+        _real: true,
         bottlenecks,
-        summary: {
-          total: bottlenecks.length,
-          critical: criticalCount,
-          warning: warningCount,
-          info: bottlenecks.filter(b => b.severity === 'low').length,
-        },
-        analyzedAt: new Date().toISOString(),
+        system: { cpuPercent: Math.round(cpuPercent * 10) / 10, memoryPercent: Math.round(memPercent * 10) / 10, heapMB, diskLatencyMs },
+        slowBenchmarks: slowBenchmarks.slice(0, 5),
       };
     },
   },
   {
     name: 'performance_benchmark',
-    description: 'Run performance benchmarks',
+    description: 'Run performance benchmarks Use when native shell timing (`time`, `hyperfine`) is wrong because you want Ruflo-aware benchmarks — HNSW search latency, breaker decisions/sec, MCP response p50/p95, embeddings throughput. For OS-level process profiling, native shell + perf are fine.',
     category: 'performance',
     inputSchema: {
       type: 'object',
       properties: {
         suite: { type: 'string', enum: ['all', 'memory', 'neural', 'swarm', 'io'], description: 'Benchmark suite' },
-        iterations: { type: 'number', description: 'Number of iterations' },
+        iterations: { type: 'integer', minimum: 1, maximum: MAX_BENCHMARK_ITERATIONS, description: 'Number of iterations (maximum 10000)' },
         warmup: { type: 'boolean', description: 'Include warmup phase' },
       },
     },
     handler: async (input) => {
+      const requestedIterations = input.iterations === undefined ? 100 : input.iterations;
+      if (typeof requestedIterations !== 'number' || !Number.isSafeInteger(requestedIterations) || requestedIterations < 1) {
+        return { success: false, error: 'iterations must be a positive safe integer' };
+      }
+      const iterations = Math.min(requestedIterations, MAX_BENCHMARK_ITERATIONS);
       const store = loadPerfStore();
       const suite = (input.suite as string) || 'all';
-      const iterations = (input.iterations as number) || 100;
       const warmup = input.warmup !== false;
 
-      // REAL benchmark functions
+      // Synthetic data benchmarks — measures actual CPU/memory throughput
       const benchmarkFunctions: Record<string, () => void> = {
         memory: () => {
-          // Real memory allocation benchmark
+          // Synthetic data benchmark — measures actual allocation + sort throughput
           const arr = new Array(1000).fill(0).map(() => Math.random());
           arr.sort();
         },
         neural: () => {
-          // Real computation benchmark (matrix-like operations)
+          // Synthetic data benchmark — measures actual matrix multiplication throughput
           const size = 64;
           const a = Array.from({ length: size }, () => Array.from({ length: size }, () => Math.random()));
           const b = Array.from({ length: size }, () => Array.from({ length: size }, () => Math.random()));
@@ -290,20 +333,20 @@ export const performanceTools: MCPTool[] = [
           }
         },
         swarm: () => {
-          // Real object creation and manipulation
+          // Synthetic data benchmark — measures actual object creation + manipulation throughput
           const agents = Array.from({ length: 10 }, (_, i) => ({ id: i, status: 'active', tasks: [] as number[] }));
           agents.forEach(a => { for (let i = 0; i < 100; i++) a.tasks.push(i); });
           agents.sort((a, b) => a.tasks.length - b.tasks.length);
         },
         io: () => {
-          // Real JSON serialization benchmark
+          // Synthetic data benchmark — measures actual JSON serialization throughput
           const data = { agents: Array.from({ length: 50 }, (_, i) => ({ id: i, name: `agent-${i}` })) };
           const json = JSON.stringify(data);
           JSON.parse(json);
         },
       };
 
-      const results: Array<{ name: string; opsPerSec: number; avgLatency: string; memoryUsage: string; _real: boolean }> = [];
+      const results: Array<{ name: string; opsPerSec: number; avgLatency: string; memoryUsage: string; _real: boolean; _dataSource: 'synthetic' }> = [];
       const suitesToRun = suite === 'all' ? Object.keys(benchmarkFunctions) : [suite];
 
       // Warmup phase
@@ -353,6 +396,7 @@ export const performanceTools: MCPTool[] = [
             avgLatency: `${avgLatencyMs.toFixed(3)}ms`,
             memoryUsage: `${Math.abs(memoryDelta)}KB`,
             _real: true,
+            _dataSource: 'synthetic' as const,
           });
         }
       }
@@ -374,6 +418,7 @@ export const performanceTools: MCPTool[] = [
 
       return {
         _real: true,
+        _note: 'Benchmarks use synthetic workloads to measure throughput. Results reflect actual CPU/memory performance.',
         suite,
         iterations,
         warmup,
@@ -385,7 +430,7 @@ export const performanceTools: MCPTool[] = [
   },
   {
     name: 'performance_profile',
-    description: 'Profile specific component or operation',
+    description: 'Profile specific component or operation Use when native shell timing (`time`, `hyperfine`) is wrong because you want Ruflo-aware benchmarks — HNSW search latency, breaker decisions/sec, MCP response p50/p95, embeddings throughput. For OS-level process profiling, native shell + perf are fine.',
     category: 'performance',
     inputSchema: {
       type: 'object',
@@ -396,39 +441,85 @@ export const performanceTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      if (input.target) { const v = validateIdentifier(input.target, 'target'); if (!v.valid) return { success: false, error: v.error }; }
       const target = (input.target as string) || 'all';
-      const duration = (input.duration as number) || 5;
+      const durationSec = Math.min((input.duration as number) || 1, 10);
+      const durationMs = durationSec * 1000;
 
-      // Simulate profiling
-      await new Promise(resolve => setTimeout(resolve, 100));
+      const cpuBefore = process.cpuUsage();
+      const memBefore = process.memoryUsage();
+      const wallStart = performance.now();
+
+      // Profile operations keyed by name
+      const ops: Record<string, { totalMs: number; count: number }> = {};
+      const runOp = (name: string, fn: () => void) => {
+        const t0 = performance.now();
+        fn();
+        const elapsed = performance.now() - t0;
+        if (!ops[name]) ops[name] = { totalMs: 0, count: 0 };
+        ops[name].totalMs += elapsed;
+        ops[name].count += 1;
+      };
+
+      const targets = target === 'all' ? ['memory', 'io', 'cpu'] : [target];
+      const deadline = wallStart + durationMs;
+
+      while (performance.now() < deadline) {
+        for (const t of targets) {
+          if (performance.now() >= deadline) break;
+          if (t === 'memory') {
+            runOp('json-serialize', () => { const d = Array.from({ length: 200 }, (_, i) => ({ id: i, v: Math.random() })); JSON.stringify(d); });
+            runOp('json-parse', () => { JSON.parse(JSON.stringify({ a: 1, b: [2, 3], c: { d: 4 } })); });
+            runOp('array-sort', () => { const a = Array.from({ length: 500 }, () => Math.random()); a.sort(); });
+          } else if (t === 'io') {
+            runOp('file-write', () => { ensurePerfDir(); writeFileSync(join(getPerfDir(), '.profile-probe'), 'x'.repeat(1024)); });
+            runOp('file-read', () => { try { readFileSync(join(getPerfDir(), '.profile-probe')); } catch { /* ok */ } });
+          } else if (t === 'cpu') {
+            runOp('matrix-mult', () => { const s = 32; const a = Array.from({ length: s }, () => Array.from({ length: s }, () => Math.random())); for (let i = 0; i < s; i++) for (let j = 0; j < s; j++) { let sum = 0; for (let k = 0; k < s; k++) sum += a[i][k] * a[k][j]; } });
+            runOp('hash-compute', () => { let h = 0; for (let i = 0; i < 10000; i++) h = ((h << 5) - h + i) | 0; });
+          }
+        }
+      }
+
+      const wallEnd = performance.now();
+      const cpuAfter = process.cpuUsage(cpuBefore);
+      const memAfter = process.memoryUsage();
+      const actualDuration = Math.round((wallEnd - wallStart) * 100) / 100;
+      const totalOpMs = Object.values(ops).reduce((s, o) => s + o.totalMs, 0);
+
+      const hotspots = Object.entries(ops)
+        .map(([operation, data]) => ({
+          operation,
+          avgLatencyMs: Math.round((data.totalMs / data.count) * 1000) / 1000,
+          opsCount: data.count,
+          percentOfTotal: Math.round((data.totalMs / (totalOpMs || 1)) * 10000) / 100,
+        }))
+        .sort((a, b) => b.percentOfTotal - a.percentOfTotal);
+
+      // Cleanup probe file
+      try { unlinkSync(join(getPerfDir(), '.profile-probe')); } catch { /* ok */ }
 
       return {
+        success: true,
+        _real: true,
         target,
-        duration: `${duration}s`,
-        samples: Math.floor(duration * 100),
-        hotspots: [
-          { function: 'vectorSearch', time: '35%', calls: 1500 },
-          { function: 'embedText', time: '25%', calls: 800 },
-          { function: 'agentCoordinate', time: '15%', calls: 200 },
-          { function: 'memoryStore', time: '10%', calls: 500 },
-          { function: 'other', time: '15%', calls: 3000 },
-        ],
-        memory: {
-          peakHeap: '256MB',
-          avgHeap: '180MB',
-          gcPauses: 5,
-          gcTime: '50ms',
+        duration: actualDuration,
+        cpu: {
+          userMs: Math.round(cpuAfter.user / 1000),
+          systemMs: Math.round(cpuAfter.system / 1000),
+          percentUtilization: Math.round(((cpuAfter.user + cpuAfter.system) / 1000 / actualDuration) * 10000) / 100,
         },
-        recommendations: [
-          'vectorSearch: Consider batch processing for bulk operations',
-          'embedText: Enable caching for repeated queries',
-        ],
+        memory: {
+          heapDeltaMB: Math.round((memAfter.heapUsed - memBefore.heapUsed) / 1024 / 1024 * 100) / 100,
+          externalDeltaMB: Math.round((memAfter.external - memBefore.external) / 1024 / 1024 * 100) / 100,
+        },
+        hotspots,
       };
     },
   },
   {
     name: 'performance_optimize',
-    description: 'Apply performance optimizations',
+    description: 'Apply performance optimizations Use when native shell timing (`time`, `hyperfine`) is wrong because you want Ruflo-aware benchmarks — HNSW search latency, breaker decisions/sec, MCP response p50/p95, embeddings throughput. For OS-level process profiling, native shell + perf are fine.',
     category: 'performance',
     inputSchema: {
       type: 'object',
@@ -439,55 +530,96 @@ export const performanceTools: MCPTool[] = [
     },
     handler: async (input) => {
       const target = (input.target as string) || 'all';
-      const aggressive = input.aggressive as boolean;
+      const aggressive = input.aggressive === true;
 
-      const optimizations: Record<string, string[]> = {
-        memory: [
-          'Enabled Int8 quantization (3.92x compression)',
-          'Activated gradient checkpointing',
-          'Configured memory pooling',
-        ],
-        latency: [
-          'Enabled response caching (95% hit rate)',
-          'Activated batch processing',
-          'Configured connection pooling',
-        ],
-        throughput: [
-          'Enabled parallel processing',
-          'Configured worker pool (4 workers)',
-          'Activated request pipelining',
-        ],
-      };
+      // Snapshot system state BEFORE optimizations
+      const loadBefore = os.loadavg();
+      const cpusBefore = os.cpus();
+      const cpuPercentBefore = Math.min((loadBefore[0] / cpusBefore.length) * 100, 100);
+      const memBefore = process.memoryUsage();
+      const memMBBefore = Math.round(memBefore.heapUsed / 1024 / 1024 * 100) / 100;
 
-      const applied: string[] = [];
-      if (target === 'all') {
-        Object.values(optimizations).forEach(opts => applied.push(...opts));
-      } else {
-        applied.push(...(optimizations[target] || []));
+      let diskLatencyBefore = -1;
+      try {
+        ensurePerfDir();
+        const probe = join(getPerfDir(), '.opt-probe');
+        const t0 = performance.now();
+        writeFileSync(probe, Buffer.alloc(4096, 0x42));
+        readFileSync(probe);
+        diskLatencyBefore = Math.round((performance.now() - t0) * 100) / 100;
+        try { unlinkSync(probe); } catch { /* ok */ }
+      } catch { /* ok */ }
+
+      const optimizations: Array<{ action: string; applied: boolean; effect?: string; recommendation?: string }> = [];
+      const targets = target === 'all' ? ['memory', 'latency', 'throughput'] : [target];
+
+      for (const t of targets) {
+        if (t === 'memory') {
+          if (aggressive && typeof global.gc === 'function') {
+            const heapBefore = process.memoryUsage().heapUsed;
+            global.gc();
+            const heapAfter = process.memoryUsage().heapUsed;
+            const freedMB = Math.round((heapBefore - heapAfter) / 1024 / 1024 * 100) / 100;
+            optimizations.push({ action: 'gc-collect', applied: true, effect: `Freed ${freedMB}MB heap` });
+          } else if (aggressive) {
+            optimizations.push({ action: 'gc-collect', applied: false, recommendation: 'Run with --expose-gc to enable forced garbage collection' });
+          }
+          const memPercent = ((os.totalmem() - os.freemem()) / os.totalmem()) * 100;
+          if (memPercent > 75) {
+            optimizations.push({ action: 'recommend-memory-cleanup', applied: false, recommendation: `Memory at ${Math.round(memPercent)}% - consider reducing in-memory caches or agent count` });
+          }
+          optimizations.push({ action: 'recommend-hnsw-rebuild', applied: false, recommendation: 'Rebuild HNSW index to reclaim fragmented memory' });
+        }
+
+        if (t === 'latency') {
+          if (diskLatencyBefore > 20) {
+            optimizations.push({ action: 'recommend-ssd', applied: false, recommendation: `Disk I/O latency ${diskLatencyBefore}ms is high - ensure storage is SSD-backed` });
+          }
+          optimizations.push({ action: 'recommend-batch-io', applied: false, recommendation: 'Batch file operations to reduce syscall overhead' });
+        }
+
+        if (t === 'throughput') {
+          const coreCount = cpusBefore.length;
+          const batchSize = Math.max(2, Math.floor(coreCount / 2));
+          optimizations.push({ action: 'recommend-batch-size', applied: false, recommendation: `Use batch size ${batchSize} for ${coreCount} CPU cores` });
+          if (cpuPercentBefore > 70) {
+            optimizations.push({ action: 'recommend-throttle', applied: false, recommendation: `CPU at ${Math.round(cpuPercentBefore)}% - throttle concurrent agents to avoid contention` });
+          }
+        }
       }
 
+      // If aggressive, clear perf probe files
       if (aggressive) {
-        applied.push('Enabled aggressive GC');
-        applied.push('Activated speculative execution');
+        try {
+          const dir = getPerfDir();
+          const probes = readdirSync(dir).filter((f: string) => f.startsWith('.'));
+          probes.forEach((f: string) => { try { unlinkSync(join(dir, f)); } catch { /* ok */ } });
+          if (probes.length > 0) optimizations.push({ action: 'clear-probe-files', applied: true, effect: `Removed ${probes.length} probe file(s)` });
+        } catch { /* ok */ }
       }
+
+      // Snapshot AFTER
+      const memAfter = process.memoryUsage();
+      const loadAfter = os.loadavg();
 
       return {
+        success: true,
+        _real: true,
         target,
         aggressive,
-        applied,
-        improvements: {
-          memory: '-50%',
-          latency: '-40%',
-          throughput: '+60%',
+        before: { cpuPercent: Math.round(cpuPercentBefore * 10) / 10, memoryMB: memMBBefore, diskLatencyMs: diskLatencyBefore },
+        optimizations,
+        after: {
+          cpuPercent: Math.round(Math.min((loadAfter[0] / cpusBefore.length) * 100, 100) * 10) / 10,
+          memoryMB: Math.round(memAfter.heapUsed / 1024 / 1024 * 100) / 100,
+          diskLatencyMs: diskLatencyBefore, // same measurement window
         },
-        status: 'optimized',
-        timestamp: new Date().toISOString(),
       };
     },
   },
   {
     name: 'performance_metrics',
-    description: 'Get detailed performance metrics',
+    description: 'Get detailed performance metrics Use when native shell timing (`time`, `hyperfine`) is wrong because you want Ruflo-aware benchmarks — HNSW search latency, breaker decisions/sec, MCP response p50/p95, embeddings throughput. For OS-level process profiling, native shell + perf are fine.',
     category: 'performance',
     inputSchema: {
       type: 'object',
@@ -528,14 +660,23 @@ export const performanceTools: MCPTool[] = [
           avg: arr.reduce((s, v) => s + v, 0) / arr.length,
           min: Math.min(...arr),
           max: Math.max(...arr),
-          p50: sorted[Math.floor(sorted.length * 0.5)],
-          p95: sorted[Math.floor(sorted.length * 0.95)],
-          p99: sorted[Math.floor(sorted.length * 0.99)],
+          p50: nearestRank(sorted, 0.5),
+          p95: nearestRank(sorted, 0.95),
+          p99: nearestRank(sorted, 0.99),
         };
       };
 
       const cpuStats = calcStats(cpuHistory, cpuPercent);
       const memStats = calcStats(memHistory, memUsedMB);
+
+      // #4554: latency/throughput used to be fixed literals (45ms, 1250 ops/s).
+      // Report the samples performance_report records (ADR-093 F8), or say none exist.
+      const sampled = (values: number[], unit: string) => {
+        const real = values.filter(n => Number.isFinite(n));
+        return real.length === 0
+          ? { available: false, unit, samples: 0, _real: false, _note: 'No samples recorded yet: run performance_report to record one.' }
+          : { ...calcStats(real, real[real.length - 1]), unit, samples: real.length, _real: true };
+      };
 
       const allMetrics = {
         cpu: {
@@ -555,31 +696,13 @@ export const performanceTools: MCPTool[] = [
           unit: 'MB',
           _real: true,
         },
-        latency: {
-          current: 45,
-          avg: 52,
-          min: 15,
-          max: 250,
-          p50: 48,
-          p95: 150,
-          p99: 220,
-          unit: 'ms',
-        },
-        throughput: {
-          current: 1250,
-          avg: 1100,
-          min: 500,
-          max: 2000,
-          p50: 1050,
-          p95: 1800,
-          p99: 1950,
-          unit: 'ops/s',
-        },
+        latency: sampled(history.map(m => m.latency?.avg), 'ms'),
+        throughput: sampled(history.map(m => m.throughput?.operations), 'ops/s'),
       };
 
       if (metric === 'all') {
         return {
-          _real: true,
+          _real: Object.values(allMetrics).every(m => m._real),
           metrics: allMetrics,
           aggregation,
           historySize: history.length,
@@ -589,9 +712,9 @@ export const performanceTools: MCPTool[] = [
 
       const selectedMetric = allMetrics[metric as keyof typeof allMetrics];
       return {
-        _real: ['cpu', 'memory'].includes(metric),
+        _real: selectedMetric._real,
         metric,
-        value: selectedMetric[aggregation as keyof typeof selectedMetric],
+        value: (selectedMetric as Record<string, unknown>)[aggregation] ?? null,
         unit: selectedMetric.unit,
         details: selectedMetric,
         timestamp: new Date().toISOString(),

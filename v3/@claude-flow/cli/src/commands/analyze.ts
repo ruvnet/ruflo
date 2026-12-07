@@ -17,10 +17,12 @@
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { callMCPTool, MCPClientError } from '../mcp-client.js';
+import type { DiffClassification, DiffFile, FileRisk, OverallRisk } from '../ruvector/diff-classifier.js';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { writeFile } from 'fs/promises';
 import { resolve } from 'path';
+import { execSync } from 'child_process';
 
 // Dynamic import for AST analyzer
 async function getASTAnalyzer() {
@@ -102,47 +104,31 @@ const diffCommand: Command = {
 
     try {
       // Call MCP tool for diff analysis
+      // Shape returned by the analyze_diff MCP tool (ruvector/diff-classifier.ts).
+      // Typed from the classifier itself so the renderer cannot drift from it again.
       const result = await callMCPTool<{
-        ref: string;
-        timestamp: string;
-        files: Array<{
-          path: string;
-          status: string;
-          additions: number;
-          deletions: number;
-          binary: boolean;
-        }>;
-        risk: {
-          overall: string;
-          score: number;
-          breakdown: {
-            fileCount: number;
-            totalChanges: number;
-            highRiskFiles: string[];
-            securityConcerns: string[];
-            breakingChanges: string[];
-            testCoverage: string;
-          };
-        };
-        classification: {
-          category: string;
-          subcategory?: string;
-          confidence: number;
-          reasoning: string;
-        };
-        fileRisks: Array<{
-          path: string;
-          risk: string;
-          score: number;
-          reasons: string[];
-        }>;
-        recommendedReviewers: string[];
-        summary: string;
+        ref?: string;
+        timestamp?: number;
+        files?: DiffFile[];
+        risk?: OverallRisk;
+        classification?: DiffClassification;
+        fileRisks?: FileRisk[];
+        recommendedReviewers?: string[];
+        summary?: string;
+        error?: boolean;
+        message?: string;
       }>('analyze_diff', {
         ref,
-        includeFileRisks: verbose,
+        // Always request file risks: the handler computes them anyway, and the
+        // high-risk file list below is derived from them.
+        includeFileRisks: true,
         includeReviewers: showReviewers || showAll,
       });
+
+      if (result.error) {
+        output.printError(`Diff analysis failed: ${result.message ?? 'unknown error'}`);
+        return { success: false, exitCode: 1 };
+      }
 
       // JSON output
       if (formatType === 'json') {
@@ -154,15 +140,20 @@ const diffCommand: Command = {
 
       // Summary box
       const files = result.files || [];
-      const risk = result.risk || { overall: 'unknown', score: 0, breakdown: { fileCount: 0, totalChanges: 0, highRiskFiles: [], securityConcerns: [], breakingChanges: [], testCoverage: 'unknown' } };
-      const classification = result.classification || { category: 'unknown', confidence: 0, reasoning: '' };
+      const fileRisks = result.fileRisks || [];
+      const risk = result.risk || { overall: 'low', score: 0, breakdown: { low: 0, medium: 0, high: 0, critical: 0 } };
+      const classification = result.classification;
+      const category = classification?.primary ?? 'unknown';
+      const secondary = classification?.secondary?.length ? classification.secondary.join(', ') : '';
+      const totalChanges = files.reduce((sum, f) => sum + f.additions + f.deletions, 0);
+      const highRiskFiles = fileRisks.filter((r) => r.risk === 'high' || r.risk === 'critical').map((r) => r.file);
 
       output.printBox(
         [
           `Ref: ${result.ref || 'HEAD'}`,
           `Files: ${files.length}`,
           `Risk: ${getRiskDisplay(risk.overall)} (${risk.score}/100)`,
-          `Type: ${classification.category}${classification.subcategory ? ` (${classification.subcategory})` : ''}`,
+          `Type: ${category}${secondary ? ` (${secondary})` : ''}`,
           ``,
           result.summary || 'No summary available',
         ].join('\n'),
@@ -178,36 +169,30 @@ const diffCommand: Command = {
         output.printTable({
           columns: [
             { key: 'metric', header: 'Metric', width: 25 },
-            { key: 'value', header: 'Value', width: 30 },
+            { key: 'value', header: 'Value', width: 42 },
           ],
           data: [
             { metric: 'Overall Risk', value: getRiskDisplay(risk.overall) },
             { metric: 'Risk Score', value: `${risk.score}/100` },
-            { metric: 'Files Changed', value: risk.breakdown.fileCount },
-            { metric: 'Total Lines Changed', value: risk.breakdown.totalChanges },
-            { metric: 'Test Coverage', value: risk.breakdown.testCoverage },
+            { metric: 'Files Changed', value: files.length },
+            { metric: 'Total Lines Changed', value: totalChanges },
+            { metric: 'Files by Risk', value: `low ${risk.breakdown.low} / medium ${risk.breakdown.medium} / high ${risk.breakdown.high} / critical ${risk.breakdown.critical}` },
           ],
         });
 
-        // Security concerns
-        if (risk.breakdown.securityConcerns.length > 0) {
+        // Risk factors reported by the classifier
+        const riskFactors = classification?.riskFactors ?? [];
+        if (riskFactors.length > 0) {
           output.writeln();
-          output.writeln(output.bold(output.warning('Security Concerns')));
-          output.printList(risk.breakdown.securityConcerns.map(c => output.warning(c)));
-        }
-
-        // Breaking changes
-        if (risk.breakdown.breakingChanges.length > 0) {
-          output.writeln();
-          output.writeln(output.bold(output.error('Potential Breaking Changes')));
-          output.printList(risk.breakdown.breakingChanges.map(c => output.error(c)));
+          output.writeln(output.bold(output.warning('Risk Factors')));
+          output.printList(riskFactors.map(c => output.warning(c)));
         }
 
         // High risk files
-        if (risk.breakdown.highRiskFiles.length > 0) {
+        if (highRiskFiles.length > 0) {
           output.writeln();
           output.writeln(output.bold('High Risk Files'));
-          output.printList(risk.breakdown.highRiskFiles.map(f => output.warning(f)));
+          output.printList(highRiskFiles.map(f => output.warning(f)));
         }
       }
 
@@ -223,14 +208,17 @@ const diffCommand: Command = {
             { key: 'value', header: 'Value', width: 40 },
           ],
           data: [
-            { field: 'Category', value: classification.category },
-            { field: 'Subcategory', value: classification.subcategory || '-' },
-            { field: 'Confidence', value: `${(classification.confidence * 100).toFixed(0)}%` },
+            { field: 'Category', value: category },
+            { field: 'Secondary', value: secondary || '-' },
+            { field: 'Confidence', value: `${((classification?.confidence ?? 0) * 100).toFixed(0)}%` },
+            { field: 'Impact', value: classification?.impactLevel ?? '-' },
           ],
         });
 
-        output.writeln();
-        output.writeln(output.dim(`Reasoning: ${classification.reasoning}`));
+        if (classification?.testingStrategy?.length) {
+          output.writeln();
+          output.writeln(output.dim(`Testing strategy: ${classification.testingStrategy.join(', ')}`));
+        }
       }
 
       // Reviewers
@@ -248,14 +236,14 @@ const diffCommand: Command = {
       }
 
       // Verbose file-level details
-      if (verbose && result.fileRisks) {
+      if (verbose && fileRisks.length > 0) {
         output.writeln();
         output.writeln(output.bold('File-Level Analysis'));
         output.writeln(output.dim('-'.repeat(50)));
 
         output.printTable({
           columns: [
-            { key: 'path', header: 'File', width: 40 },
+            { key: 'file', header: 'File', width: 40 },
             { key: 'risk', header: 'Risk', width: 12, format: (v) => getRiskDisplay(String(v)) },
             { key: 'score', header: 'Score', width: 8, align: 'right' },
             { key: 'reasons', header: 'Reasons', width: 30, format: (v) => {
@@ -263,7 +251,7 @@ const diffCommand: Command = {
               return reasons.slice(0, 2).join('; ');
             }},
           ],
-          data: result.fileRisks,
+          data: fileRisks.map((r) => ({ ...r })),
         });
       }
 
@@ -280,7 +268,7 @@ const diffCommand: Command = {
             { key: 'additions', header: '+', width: 8, align: 'right', format: (v) => output.success(`+${v}`) },
             { key: 'deletions', header: '-', width: 8, align: 'right', format: (v) => output.error(`-${v}`) },
           ],
-          data: files.slice(0, 20),
+          data: files.slice(0, 20).map((f) => ({ ...f })),
         });
 
         if (files.length > 20) {
@@ -300,7 +288,6 @@ const diffCommand: Command = {
   },
 };
 
-// Code subcommand (placeholder for future code analysis)
 const codeCommand: Command = {
   name: 'code',
   description: 'Static code analysis and quality assessment',
@@ -314,30 +301,158 @@ const codeCommand: Command = {
     { command: 'claude-flow analyze code --type complexity', description: 'Run complexity analysis' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const path = ctx.flags.path as string || '.';
+    const targetPath = resolve(ctx.flags.path as string || '.');
     const analysisType = ctx.flags.type as string || 'quality';
+    const formatJson = (ctx.flags.format as string) === 'json';
 
-    output.writeln();
-    output.writeln(output.bold('Code Analysis'));
-    output.writeln(output.dim('-'.repeat(50)));
+    if (!formatJson) {
+      output.writeln();
+      output.writeln(output.bold('Code Analysis'));
+      output.writeln(output.dim('-'.repeat(50)));
+    }
 
-    output.printInfo(`Analyzing ${path} for ${analysisType}...`);
-    output.writeln();
+    const spinner = output.createSpinner({ text: `Analyzing ${targetPath}...`, spinner: 'dots' });
+    spinner.start();
 
-    // Placeholder - would integrate with actual code analysis tools
-    output.printBox(
-      [
-        `Path: ${path}`,
-        `Type: ${analysisType}`,
-        `Status: Feature in development`,
-        ``,
-        `Code analysis capabilities coming soon.`,
-        `Use 'analyze diff' for change analysis.`,
-      ].join('\n'),
-      'Code Analysis'
-    );
+    try {
+      const files = await scanSourceFiles(targetPath);
+      if (files.length === 0 && !formatJson) {
+        spinner.stop();
+        output.printWarning('No source files found');
+        return { success: true };
+      }
 
-    return { success: true };
+      const fileStats: Array<{ file: string; loc: number; todos: number; functions: number; imports: number; maxNesting: number; securityIssues: string[] }> = [];
+
+      for (const filePath of files) {
+        const content = await fs.readFile(filePath, 'utf-8');
+        const lines = content.split('\n');
+        const nonEmpty = lines.filter(l => l.trim().length > 0 && !/^\s*(\/\/|\/\*|\*\s|#)/.test(l)).length;
+        const todos = (content.match(/\b(TODO|FIXME|HACK|XXX)\b/gi) || []).length;
+        const fns = (content.match(/(?:export\s+)?(?:async\s+)?function\s+\w+|(?:const|let|var)\s+\w+\s*=\s*(?:async\s+)?\([^)]*\)\s*=>/g) || []).length;
+        const imps = (content.match(/^import\s+/gm) || []).length + (content.match(/require\s*\(/g) || []).length;
+
+        let maxNesting = 0;
+        let nesting = 0;
+        for (const line of lines) {
+          nesting += (line.match(/\{/g) || []).length;
+          nesting -= (line.match(/\}/g) || []).length;
+          if (nesting > maxNesting) maxNesting = nesting;
+        }
+
+        const securityIssues: string[] = [];
+        if (/\beval\s*\(/.test(content)) securityIssues.push('eval()');
+        if (/\bexec\s*\(/.test(content)) securityIssues.push('exec()');
+        if (/\.innerHTML\s*=/.test(content)) securityIssues.push('innerHTML');
+        if (/dangerouslySetInnerHTML/.test(content)) securityIssues.push('dangerouslySetInnerHTML');
+        if (/['"](?:password|secret|api[_-]?key|token)\s*[:=]\s*['"][^'"]{3,}['"]/i.test(content)) securityIssues.push('hardcoded secret');
+        if (/new\s+Function\s*\(/.test(content)) securityIssues.push('new Function()');
+
+        fileStats.push({
+          file: filePath,
+          loc: nonEmpty,
+          todos,
+          functions: fns,
+          imports: imps,
+          maxNesting,
+          securityIssues,
+        });
+      }
+
+      spinner.stop();
+
+      const totalLoc = fileStats.reduce((s, f) => s + f.loc, 0);
+      const totalTodos = fileStats.reduce((s, f) => s + f.todos, 0);
+      const totalFunctions = fileStats.reduce((s, f) => s + f.functions, 0);
+      const totalImports = fileStats.reduce((s, f) => s + f.imports, 0);
+      const avgFileSize = files.length > 0 ? Math.round(totalLoc / files.length) : 0;
+
+      if (formatJson) {
+        const jsonData = { type: analysisType, path: targetPath, files: files.length, totalLoc, totalTodos, totalFunctions, totalImports, avgFileSize, fileStats: fileStats.map(f => ({ relativePath: path.relative(targetPath, f.file), loc: f.loc, todos: f.todos, functions: f.functions, imports: f.imports, maxNesting: f.maxNesting, securityIssues: f.securityIssues })) };
+        output.printJson(jsonData);
+        return { success: true, data: jsonData };
+      }
+
+      const longestFile = fileStats.reduce((a, b) => a.loc > b.loc ? a : b);
+      const avgFnPerFile = (totalFunctions / files.length).toFixed(1);
+      const deepestNesting = fileStats.reduce((a, b) => a.maxNesting > b.maxNesting ? a : b);
+      const allSecurityIssues = fileStats.filter(f => f.securityIssues.length > 0);
+
+      if (analysisType === 'quality') {
+        output.printBox(
+          [`Files: ${files.length}`, `Lines of Code: ${totalLoc.toLocaleString()}`, `Avg File Size: ${avgFileSize} LOC`, `TODO/FIXME: ${totalTodos}`, `Functions: ${totalFunctions}`, `Imports: ${totalImports}`].join('\n'),
+          'Quality Summary'
+        );
+        output.writeln();
+        output.writeln(output.bold('Largest Files'));
+        output.writeln(output.dim('-'.repeat(60)));
+        const top10 = [...fileStats].sort((a, b) => b.loc - a.loc).slice(0, 10);
+        output.printTable({
+          columns: [
+            { key: 'file', header: 'File', width: 45 },
+            { key: 'loc', header: 'LOC', width: 8, align: 'right' as const },
+            { key: 'fns', header: 'Fns', width: 6, align: 'right' as const },
+            { key: 'todos', header: 'TODOs', width: 7, align: 'right' as const },
+          ],
+          data: top10.map(f => ({ file: path.relative(targetPath, f.file), loc: f.loc, fns: f.functions, todos: f.todos })),
+        });
+        if (totalTodos > 0) {
+          output.writeln();
+          output.printWarning(`${totalTodos} TODO/FIXME comments found across ${fileStats.filter(f => f.todos > 0).length} files`);
+        }
+      } else if (analysisType === 'complexity') {
+        output.printBox(
+          [`Files: ${files.length}`, `Total Functions: ${totalFunctions}`, `Avg Functions/File: ${avgFnPerFile}`, `Deepest Nesting: ${deepestNesting.maxNesting} levels (${path.relative(targetPath, deepestNesting.file)})`, `Longest File: ${longestFile.loc} LOC (${path.relative(targetPath, longestFile.file)})`].join('\n'),
+          'Complexity Summary'
+        );
+        output.writeln();
+        output.writeln(output.bold('High Complexity Files (nesting > 5)'));
+        output.writeln(output.dim('-'.repeat(60)));
+        const complex = fileStats.filter(f => f.maxNesting > 5).sort((a, b) => b.maxNesting - a.maxNesting);
+        if (complex.length === 0) {
+          output.printSuccess('No files with excessive nesting detected');
+        } else {
+          output.printTable({
+            columns: [
+              { key: 'file', header: 'File', width: 45 },
+              { key: 'nesting', header: 'Max Nest', width: 10, align: 'right' as const },
+              { key: 'fns', header: 'Fns', width: 6, align: 'right' as const },
+              { key: 'loc', header: 'LOC', width: 8, align: 'right' as const },
+            ],
+            data: complex.slice(0, 15).map(f => ({ file: path.relative(targetPath, f.file), nesting: f.maxNesting, fns: f.functions, loc: f.loc })),
+          });
+        }
+      } else if (analysisType === 'security') {
+        output.printBox(
+          [`Files Scanned: ${files.length}`, `Files with Issues: ${allSecurityIssues.length}`, `Total Issues: ${allSecurityIssues.reduce((s, f) => s + f.securityIssues.length, 0)}`].join('\n'),
+          'Security Summary'
+        );
+        if (allSecurityIssues.length === 0) {
+          output.writeln();
+          output.printSuccess('No common security patterns detected');
+        } else {
+          output.writeln();
+          output.writeln(output.bold('Security Concerns'));
+          output.writeln(output.dim('-'.repeat(60)));
+          output.printTable({
+            columns: [
+              { key: 'file', header: 'File', width: 40 },
+              { key: 'issues', header: 'Issues', width: 35 },
+            ],
+            data: allSecurityIssues.map(f => ({ file: path.relative(targetPath, f.file), issues: f.securityIssues.join(', ') })),
+          });
+        }
+      } else {
+        output.printWarning(`Unknown analysis type: ${analysisType}. Use quality, complexity, or security.`);
+      }
+
+      return { success: true };
+    } catch (error) {
+      spinner.stop();
+      const message = error instanceof Error ? error.message : String(error);
+      output.printError(`Code analysis failed: ${message}`);
+      return { success: false, exitCode: 1 };
+    }
   },
 };
 
@@ -510,7 +625,7 @@ const astCommand: Command = {
 
       spinner.stop();
 
-      if (results.length === 0) {
+      if (results.length === 0 && formatType !== 'json') {
         output.printWarning('No files analyzed');
         return { success: true };
       }
@@ -521,7 +636,7 @@ const astCommand: Command = {
         functions: results.reduce((sum, r) => sum + r.functions.length, 0),
         classes: results.reduce((sum, r) => sum + r.classes.length, 0),
         imports: results.reduce((sum, r) => sum + r.imports.length, 0),
-        avgComplexity: results.reduce((sum, r) => sum + r.complexity.cyclomatic, 0) / results.length,
+        avgComplexity: results.length > 0 ? results.reduce((sum, r) => sum + r.complexity.cyclomatic, 0) / results.length : 0,
         totalLoc: results.reduce((sum, r) => sum + r.complexity.loc, 0),
       };
 
@@ -1294,28 +1409,146 @@ const depsCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const showOutdated = ctx.flags.outdated as boolean;
     const checkSecurity = ctx.flags.security as boolean;
+    const formatJson = (ctx.flags.format as string) === 'json';
 
-    output.writeln();
-    output.writeln(output.bold('Dependency Analysis'));
-    output.writeln(output.dim('-'.repeat(50)));
+    if (!formatJson || showOutdated || checkSecurity) {
+      output.writeln();
+      output.writeln(output.bold('Dependency Analysis'));
+      output.writeln(output.dim('-'.repeat(50)));
+    }
 
-    output.printInfo('Analyzing dependencies...');
-    output.writeln();
+    try {
+      const pkgPath = resolve('package.json');
+      let pkgContent: string;
+      try {
+        pkgContent = await fs.readFile(pkgPath, 'utf-8');
+      } catch {
+        output.printError('No package.json found in current directory');
+        return { success: false, exitCode: 1 };
+      }
 
-    // Placeholder - would integrate with npm/yarn audit
-    output.printBox(
-      [
-        `Outdated Check: ${showOutdated ? 'Enabled' : 'Disabled'}`,
-        `Security Check: ${checkSecurity ? 'Enabled' : 'Disabled'}`,
-        `Status: Feature in development`,
-        ``,
-        `Dependency analysis capabilities coming soon.`,
-        `Use 'security scan --type deps' for security scanning.`,
-      ].join('\n'),
-      'Dependency Analysis'
-    );
+      const pkg = JSON.parse(pkgContent);
+      const deps = Object.entries(pkg.dependencies || {}) as [string, string][];
+      const devDeps = Object.entries(pkg.devDependencies || {}) as [string, string][];
+      const optDeps = Object.entries(pkg.optionalDependencies || {}) as [string, string][];
+      const peerDeps = Object.entries(pkg.peerDependencies || {}) as [string, string][];
+      const total = deps.length + devDeps.length + optDeps.length + peerDeps.length;
 
-    return { success: true };
+      if (formatJson && !showOutdated && !checkSecurity) {
+        const jsonData = { name: pkg.name, version: pkg.version, dependencies: deps.length, devDependencies: devDeps.length, optionalDependencies: optDeps.length, peerDependencies: peerDeps.length, total };
+        output.printJson(jsonData);
+        return { success: true, data: jsonData };
+      }
+
+      output.printBox(
+        [`Package: ${pkg.name || 'unknown'} @ ${pkg.version || '0.0.0'}`, `Dependencies: ${deps.length}`, `Dev Dependencies: ${devDeps.length}`, `Optional: ${optDeps.length}`, `Peer: ${peerDeps.length}`, `Total: ${total}`].join('\n'),
+        'Dependency Summary'
+      );
+
+      if (showOutdated) {
+        output.writeln();
+        output.writeln(output.bold('Outdated Check'));
+        output.writeln(output.dim('-'.repeat(60)));
+        const outdated: Array<{ name: string; declared: string; installed: string; category: string }> = [];
+
+        const checkDeps = async (entries: [string, string][], category: string) => {
+          for (const [name, declared] of entries) {
+            try {
+              const installedPkg = resolve('node_modules', name, 'package.json');
+              const raw = await fs.readFile(installedPkg, 'utf-8');
+              const installedContent = JSON.parse(raw) as { version?: string };
+              const installed = installedContent.version || 'unknown';
+              const cleanDeclared = (declared as string).replace(/^[\^~>=<]+/, '');
+              if (installed !== cleanDeclared) {
+                outdated.push({ name, declared: declared as string, installed, category });
+              }
+            } catch {
+              outdated.push({ name, declared: declared as string, installed: 'not installed', category });
+            }
+          }
+        };
+
+        await checkDeps(deps, 'prod');
+        await checkDeps(devDeps, 'dev');
+
+        if (outdated.length === 0) {
+          output.printSuccess('All dependencies match declared versions');
+        } else {
+          output.printTable({
+            columns: [
+              { key: 'name', header: 'Package', width: 30 },
+              { key: 'declared', header: 'Declared', width: 14 },
+              { key: 'installed', header: 'Installed', width: 14 },
+              { key: 'category', header: 'Type', width: 6 },
+            ],
+            data: outdated.slice(0, 30),
+          });
+          if (outdated.length > 30) {
+            output.writeln(output.dim(`  ... and ${outdated.length - 30} more`));
+          }
+        }
+      }
+
+      if (checkSecurity) {
+        output.writeln();
+        output.writeln(output.bold('Security Audit'));
+        output.writeln(output.dim('-'.repeat(60)));
+
+        try {
+          let auditRaw: string;
+          try {
+            auditRaw = execSync('npm audit --json', {
+              encoding: 'utf-8',
+              maxBuffer: 10 * 1024 * 1024,
+              stdio: ['pipe', 'pipe', 'pipe'],
+            });
+          } catch (auditErr: unknown) {
+            // npm audit exits non-zero when vulnerabilities found — stdout still has JSON
+            const stdout = auditErr instanceof Error && 'stdout' in auditErr ? (auditErr as { stdout: string }).stdout : '';
+            if (!stdout) throw auditErr;
+            auditRaw = stdout;
+          }
+          const audit = JSON.parse(auditRaw);
+          const vulns = audit.metadata?.vulnerabilities || audit.vulnerabilities || {};
+          const info = vulns.info || 0;
+          const low = vulns.low || 0;
+          const moderate = vulns.moderate || 0;
+          const high = vulns.high || 0;
+          const critical = vulns.critical || 0;
+          const totalVulns = info + low + moderate + high + critical;
+
+          if (totalVulns === 0) {
+            output.printSuccess('No known vulnerabilities found');
+          } else {
+            output.printTable({
+              columns: [
+                { key: 'severity', header: 'Severity', width: 12 },
+                { key: 'count', header: 'Count', width: 8, align: 'right' as const },
+              ],
+              data: [
+                ...(critical > 0 ? [{ severity: 'Critical', count: critical }] : []),
+                ...(high > 0 ? [{ severity: 'High', count: high }] : []),
+                ...(moderate > 0 ? [{ severity: 'Moderate', count: moderate }] : []),
+                ...(low > 0 ? [{ severity: 'Low', count: low }] : []),
+                ...(info > 0 ? [{ severity: 'Info', count: info }] : []),
+                { severity: 'Total', count: totalVulns },
+              ],
+            });
+            if (critical > 0 || high > 0) {
+              output.printWarning(`${critical + high} high/critical vulnerabilities found. Run 'npm audit' for details.`);
+            }
+          }
+        } catch {
+          output.printWarning('npm audit failed. Ensure npm is available and node_modules is installed.');
+        }
+      }
+
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      output.printError(`Dependency analysis failed: ${message}`);
+      return { success: false, exitCode: 1 };
+    }
   },
 };
 
@@ -1473,7 +1706,7 @@ const boundariesCommand: Command = {
 
         for (const cycle of result.circularDependencies.slice(0, 5)) {
           const severityColor = cycle.severity === 'high' ? output.error : cycle.severity === 'medium' ? output.warning : output.dim;
-          output.writeln(`${severityColor(`[${cycle.severity.toUpperCase()}]`)} ${cycle.cycle.join(' -> ')}`);
+          output.writeln(`${severityColor.call(output, `[${cycle.severity.toUpperCase()}]`)} ${cycle.cycle.join(' -> ')}`);
           output.writeln(output.dim(`  ${cycle.suggestion}`));
           output.writeln();
         }
@@ -1537,7 +1770,7 @@ const modulesCommand: Command = {
     const targetDir = ctx.args[0] || ctx.cwd;
     const outputFile = ctx.flags.output as string | undefined;
     const format = (ctx.flags.format as string) || 'text';
-    const minSize = (ctx.flags['min-size'] as number) || 2;
+    const minSize = (ctx.flags.minSize as number) || 2;
 
     output.printInfo(`Detecting module communities in: ${output.highlight(targetDir)}`);
     output.writeln();
@@ -1960,7 +2193,7 @@ const circularCommand: Command = {
         if (items.length === 0) continue;
 
         const color = severity === 'high' ? output.error : severity === 'medium' ? output.warning : output.dim;
-        output.writeln(color(output.bold(`${severity.toUpperCase()} SEVERITY (${items.length})`)));
+        output.writeln(color.call(output, output.bold(`${severity.toUpperCase()} SEVERITY (${items.length})`)));
         output.writeln();
 
         for (const cycle of items.slice(0, 5)) {

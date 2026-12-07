@@ -125,9 +125,17 @@ const searchCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const query = ctx.flags.query as string;
     const namespace = ctx.flags.collection as string || 'default';
-    const limit = parseInt(ctx.flags.limit as string || '10', 10);
-    const threshold = parseFloat(ctx.flags.threshold as string || '0.5');
-    const dbPath = ctx.flags['db-path'] as string || '.swarm/memory.db';
+    // #2790 fix — `||` on a numeric-0 argument returns the fallback,
+    // so `--threshold 0` was unreachable. `??` preserves an explicit zero.
+    // The flag arrives as a string here (parser produces string for typed
+    // options passed via CLI without type coercion in some paths), so we
+    // check for undefined explicitly rather than falsy.
+    const limit = parseInt((ctx.flags.limit as string) ?? '10', 10);
+    const rawThreshold = ctx.flags.threshold;
+    const threshold = rawThreshold === undefined || rawThreshold === null
+      ? 0.5
+      : parseFloat(String(rawThreshold));
+    const dbPath = ctx.flags.dbPath as string || '.swarm/memory.db';
 
     if (!query) {
       output.printError('Query is required');
@@ -169,69 +177,104 @@ const searchCommand: Command = {
       const queryEmbedding = queryResult.embedding;
 
       // Get all entries with embeddings from database
-      const entries = db.exec(`
-        SELECT id, key, namespace, content, embedding, embedding_dimensions
-        FROM memory_entries
-        WHERE status = 'active'
-          AND embedding IS NOT NULL
-          ${namespace !== 'all' ? `AND namespace = '${namespace}'` : ''}
-        LIMIT 1000
-      `);
+      // Parameterized query to prevent SQL injection (CRIT-01)
+      // #2982: without ORDER BY, SQLite returns the oldest-inserted rows, so past
+      // the window the newest entries were never scored. Read newest first, with
+      // the same window as the memory bridge (#4397, CLAUDE_FLOW_SEARCH_WINDOW).
+      const { resolveBridgeSearchWindow } = await import('../memory/memory-bridge.js');
+      const searchWindow = resolveBridgeSearchWindow();
+      const embeddingSql = namespace !== 'all'
+        ? `SELECT id, key, namespace, content, embedding, embedding_dimensions
+           FROM memory_entries
+           WHERE status = 'active' AND embedding IS NOT NULL AND namespace = ?
+           ORDER BY updated_at DESC
+           LIMIT ${searchWindow}`
+        : `SELECT id, key, namespace, content, embedding, embedding_dimensions
+           FROM memory_entries
+           WHERE status = 'active' AND embedding IS NOT NULL
+           ORDER BY updated_at DESC
+           LIMIT ${searchWindow}`;
+
+      const embeddingStmt = db.prepare(embeddingSql);
+      if (namespace !== 'all') {
+        embeddingStmt.bind([namespace]);
+      }
+
+      const entryRows: any[][] = [];
+      while (embeddingStmt.step()) {
+        entryRows.push(embeddingStmt.get());
+      }
+      embeddingStmt.free();
 
       const results: { score: number; id: string; key: string; content: string; namespace: string }[] = [];
 
-      if (entries[0]?.values) {
-        for (const row of entries[0].values) {
-          const [id, key, ns, content, embeddingJson] = row as [string, string, string, string, string];
+      for (const row of entryRows) {
+        const [id, key, ns, content, embeddingJson] = row as [string, string, string, string, string];
 
-          if (!embeddingJson) continue;
+        if (!embeddingJson) continue;
 
-          try {
-            const embedding = JSON.parse(embeddingJson) as number[];
+        try {
+          const embedding = JSON.parse(embeddingJson) as number[];
 
-            // Calculate cosine similarity
-            const similarity = cosineSimilarity(queryEmbedding, embedding);
+          // Calculate cosine similarity
+          const similarity = cosineSimilarity(queryEmbedding, embedding);
 
-            if (similarity >= threshold) {
-              results.push({
-                score: similarity,
-                id: id.substring(0, 10),
-                key: key || id.substring(0, 15),
-                content: (content || '').substring(0, 45) + ((content || '').length > 45 ? '...' : ''),
-                namespace: ns || 'default'
-              });
-            }
-          } catch {
-            // Skip entries with invalid embeddings
+          if (similarity >= threshold) {
+            results.push({
+              score: similarity,
+              id: id.substring(0, 10),
+              key: key || id.substring(0, 15),
+              content: (content || '').substring(0, 45) + ((content || '').length > 45 ? '...' : ''),
+              namespace: ns || 'default'
+            });
           }
+        } catch {
+          // Skip entries with invalid embeddings
         }
       }
 
-      // Also search entries without embeddings using keyword match
+      // Keyword search fallback with parameterized query (CRIT-01)
       if (results.length < limit) {
-        const keywordEntries = db.exec(`
-          SELECT id, key, namespace, content
-          FROM memory_entries
-          WHERE status = 'active'
-            AND (content LIKE '%${query.replace(/'/g, "''")}%' OR key LIKE '%${query.replace(/'/g, "''")}%')
-            ${namespace !== 'all' ? `AND namespace = '${namespace}'` : ''}
-          LIMIT ${limit - results.length}
-        `);
+        const likePattern = `%${query}%`;
+        const remainingLimit = Math.max(0, limit - results.length);
+        const keywordSql = namespace !== 'all'
+          ? `SELECT id, key, namespace, content
+             FROM memory_entries
+             WHERE status = 'active'
+               AND (content LIKE ? OR key LIKE ?)
+               AND namespace = ?
+             LIMIT ?`
+          : `SELECT id, key, namespace, content
+             FROM memory_entries
+             WHERE status = 'active'
+               AND (content LIKE ? OR key LIKE ?)
+             LIMIT ?`;
 
-        if (keywordEntries[0]?.values) {
-          for (const row of keywordEntries[0].values) {
-            const [id, key, ns, content] = row as [string, string, string, string];
+        const keywordStmt = db.prepare(keywordSql);
+        if (namespace !== 'all') {
+          keywordStmt.bind([likePattern, likePattern, namespace, remainingLimit]);
+        } else {
+          keywordStmt.bind([likePattern, likePattern, remainingLimit]);
+        }
 
-            // Avoid duplicates
-            if (!results.some(r => r.id === id.substring(0, 10))) {
-              results.push({
-                score: 0.5, // Keyword match base score
-                id: id.substring(0, 10),
-                key: key || id.substring(0, 15),
-                content: (content || '').substring(0, 45) + ((content || '').length > 45 ? '...' : ''),
-                namespace: ns || 'default'
-              });
-            }
+        const keywordRows: any[][] = [];
+        while (keywordStmt.step()) {
+          keywordRows.push(keywordStmt.get());
+        }
+        keywordStmt.free();
+
+        for (const row of keywordRows) {
+          const [id, key, ns, content] = row as [string, string, string, string];
+
+          // Avoid duplicates
+          if (!results.some(r => r.id === id.substring(0, 10))) {
+            results.push({
+              score: 0.5, // Keyword match base score
+              id: id.substring(0, 10),
+              key: key || id.substring(0, 15),
+              content: (content || '').substring(0, 45) + ((content || '').length > 45 ? '...' : ''),
+              namespace: ns || 'default'
+            });
           }
         }
       }
@@ -413,7 +456,7 @@ const collectionsCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = ctx.flags.action as string || 'list';
-    const dbPath = ctx.flags['db-path'] as string || '.swarm/memory.db';
+    const dbPath = ctx.flags.dbPath as string || '.swarm/memory.db';
 
     output.writeln();
     output.writeln(output.bold('Embedding Collections (Namespaces)'));
@@ -522,19 +565,19 @@ const indexCommand: Command = {
   description: 'Manage HNSW indexes',
   options: [
     { name: 'action', short: 'a', type: 'string', description: 'Action: build, rebuild, status, optimize', default: 'status' },
-    { name: 'collection', short: 'c', type: 'string', description: 'Collection/namespace name' },
+    { name: 'collection', short: 'c', type: 'string', description: 'Collection/namespace label (informational; HNSW is a single global index across all namespaces). Omit to build for all namespaces (#1947 RC2).' },
     { name: 'ef-construction', type: 'number', description: 'HNSW ef_construction parameter', default: '200' },
     { name: 'm', type: 'number', description: 'HNSW M parameter', default: '16' },
   ],
   examples: [
     { command: 'claude-flow embeddings index', description: 'Show index status' },
-    { command: 'claude-flow embeddings index -a build -c documents', description: 'Build index' },
-    { command: 'claude-flow embeddings index -a optimize -c patterns', description: 'Optimize index' },
+    { command: 'claude-flow embeddings index -a build', description: 'Build index from all namespaces' },
+    { command: 'claude-flow embeddings index -a rebuild -c project', description: 'Rebuild (label as `project`)' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = ctx.flags.action as string || 'status';
     const collection = ctx.flags.collection as string;
-    const efConstruction = parseInt(ctx.flags['ef-construction'] as string || '200', 10);
+    const efConstruction = parseInt(ctx.flags.efConstruction as string || '200', 10);
     const m = parseInt(ctx.flags.m as string || '16', 10);
 
     output.writeln();
@@ -543,6 +586,15 @@ const indexCommand: Command = {
 
     try {
       const { getHNSWStatus, getHNSWIndex, searchHNSWIndex, generateEmbedding } = await import('../memory/memory-initializer.js');
+
+      // Trigger lazy initialization before reading status, otherwise the
+      // singleton stays null and produces a misleading "@ruvector/core not
+      // available" warning even when the package is present (#1698).
+      await getHNSWIndex().catch(() => null);
+
+      // Probe whether @ruvector/core is loadable so we can distinguish
+      // "package missing" from "package present but index empty".
+      const ruvectorAvailable = await import('@ruvector/core').then(() => true).catch(() => false);
 
       // Get real HNSW status
       const status = getHNSWStatus();
@@ -587,10 +639,15 @@ const indexCommand: Command = {
             `  Speedup: ~${Math.round(speedup)}x`,
             `  Results: ${results?.length || 0} matches`,
           ].join('\n'), 'Search Performance');
-        } else if (!status.available) {
+        } else if (!status.available && !ruvectorAvailable) {
           output.writeln();
           output.printWarning('@ruvector/core not available');
           output.printInfo('Install: npm install @ruvector/core');
+        } else if (!status.available) {
+          output.writeln();
+          output.printWarning('HNSW index not initialized (but @ruvector/core is installed)');
+          output.printInfo('This usually means no embeddings have been stored yet.');
+          output.printInfo('Run: claude-flow memory store -k "key" --value "text"');
         } else {
           output.writeln();
           output.printInfo('Index is empty. Store some entries to populate it.');
@@ -602,12 +659,16 @@ const indexCommand: Command = {
 
       // Build/Rebuild action
       if (action === 'build' || action === 'rebuild') {
-        if (!collection) {
-          output.printError('Collection is required for build/rebuild');
-          return { success: false, exitCode: 1 };
-        }
+        // #1947 RC #2: `-c` is informational — the HNSW index is global
+        // and indexes every namespace's embeddings in one structure. The
+        // earlier code REQUIRED `-c` for build/rebuild AND its examples
+        // suggested `-c default`, which silently produced 0 vectors when a
+        // user's entries lived under a different namespace (e.g. `project`,
+        // `claude-memories`). Treat omitted `-c` as "all namespaces"
+        // (the actual runtime behavior) and tell the user as much.
+        const label = collection ?? '(all namespaces)';
 
-        const spinner = output.createSpinner({ text: `${action}ing index for ${collection}...`, spinner: 'dots' });
+        const spinner = output.createSpinner({ text: `${action}ing index for ${label}...`, spinner: 'dots' });
         spinner.start();
 
         // Force rebuild if requested
@@ -624,13 +685,19 @@ const indexCommand: Command = {
         const newStatus = getHNSWStatus();
         output.writeln();
         output.printBox([
-          `Collection: ${collection}`,
+          `Collection: ${label}`,
           `Action: ${action}`,
           `Vectors: ${newStatus.entryCount}`,
           `Dimensions: ${newStatus.dimensions}`,
           `M: ${m}`,
           `ef_construction: ${efConstruction}`,
         ].join('\n'), 'Index Built');
+
+        if (!collection && newStatus.entryCount === 0) {
+          output.writeln();
+          output.printInfo('No vectors indexed. Store some entries first:');
+          output.printInfo('  claude-flow memory store -k "key" --value "text" --namespace <ns>');
+        }
 
         return { success: true, data: newStatus };
       }
@@ -656,7 +723,7 @@ const initCommand: Command = {
   name: 'init',
   description: 'Initialize embedding subsystem with ONNX model and hyperbolic config',
   options: [
-    { name: 'model', short: 'm', type: 'string', description: 'ONNX model ID', default: 'Xenova/all-MiniLM-L6-v2' },
+    { name: 'model', short: 'm', type: 'string', description: 'ONNX model ID', default: 'all-MiniLM-L6-v2' },
     { name: 'hyperbolic', type: 'boolean', description: 'Enable hyperbolic (Poincaré ball) embeddings', default: 'true' },
     { name: 'curvature', short: 'c', type: 'string', description: 'Poincaré ball curvature (use --curvature=-1 for negative)', default: '-1' },
     { name: 'download', short: 'd', type: 'boolean', description: 'Download model during init', default: 'true' },
@@ -665,13 +732,13 @@ const initCommand: Command = {
   ],
   examples: [
     { command: 'claude-flow embeddings init', description: 'Initialize with defaults' },
-    { command: 'claude-flow embeddings init --model Xenova/all-mpnet-base-v2', description: 'Use higher quality model' },
+    { command: 'claude-flow embeddings init --model all-mpnet-base-v2', description: 'Use higher quality model' },
     { command: 'claude-flow embeddings init --no-hyperbolic', description: 'Euclidean only' },
     { command: 'claude-flow embeddings init --curvature=-0.5', description: 'Custom curvature (use = for negative)' },
     { command: 'claude-flow embeddings init --force', description: 'Overwrite existing config' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const model = ctx.flags.model as string || 'Xenova/all-MiniLM-L6-v2';
+    const model = ctx.flags.model as string || 'all-MiniLM-L6-v2';
     const hyperbolic = ctx.flags.hyperbolic !== false;
     const download = ctx.flags.download !== false;
     const force = ctx.flags.force === true;
@@ -716,7 +783,13 @@ const initCommand: Command = {
         fs.mkdirSync(modelDir, { recursive: true });
       }
 
-      // Download model if requested
+      // Download model if requested. #3376: record what actually happened
+      // instead of assuming the download ran — `getEmbeddings()` returns null
+      // whenever the optional @claude-flow/embeddings package is absent, which
+      // is every plain `npm i -g ruflo` install.
+      let modelDownloaded = false;
+      let modelSkipReason: string | null = null;
+
       if (download) {
         spinner.setText(`Downloading ONNX model: ${model}...`);
         const embeddings = await getEmbeddings();
@@ -725,11 +798,16 @@ const initCommand: Command = {
           await embeddings.downloadEmbeddingModel(model, modelDir, (p) => {
             spinner.setText(`Downloading ${model}... ${p.percent.toFixed(0)}%`);
           });
+          modelDownloaded = true;
         } else {
-          // Simulate download for when embeddings package not available
-          await new Promise(r => setTimeout(r, 500));
-          output.writeln(output.dim('  (Simulated - @claude-flow/embeddings not installed)'));
+          // No download happened. That is the outcome of this command, not an
+          // aside — reported below via spinner.fail + a warning, never as a
+          // dimmed note on a success path. No fake progress delay: there is
+          // nothing in progress.
+          modelSkipReason = '@claude-flow/embeddings is not installed';
         }
+      } else {
+        modelSkipReason = 'download disabled by --no-download';
       }
 
       // Write embeddings config
@@ -740,6 +818,12 @@ const initCommand: Command = {
         modelPath: modelDir,
         dimension,
         cacheSize,
+        // #3376: additive, optional fields. `modelPath` keeps its old meaning
+        // (the directory the model belongs in), but it no longer implies a
+        // model is in it — `modelDownloaded` says whether one is. Readers that
+        // predate these keys are unaffected; they ignore unknown properties.
+        modelDownloaded,
+        ...(modelSkipReason ? { modelSkipReason } : {}),
         hyperbolic: {
           enabled: hyperbolic,
           curvature,
@@ -756,7 +840,15 @@ const initCommand: Command = {
 
       fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
 
-      spinner.succeed('Embedding subsystem initialized');
+      // A download that was asked for and did not happen is a failed init:
+      // the only substantive step of `embeddings init` did not run. #3376.
+      const downloadSkipped = download && !modelDownloaded;
+
+      if (downloadSkipped) {
+        spinner.fail('Embedding model NOT downloaded — embedding subsystem is not ready');
+      } else {
+        spinner.succeed('Embedding subsystem initialized');
+      }
 
       output.writeln();
       output.printTable({
@@ -766,6 +858,7 @@ const initCommand: Command = {
         ],
         data: [
           { setting: 'Model', value: model },
+          { setting: 'Model Status', value: modelDownloaded ? output.success('Downloaded') : output.error('NOT downloaded') },
           { setting: 'Dimension', value: String(dimension) },
           { setting: 'Cache Size', value: String(cacheSize) + ' entries' },
           { setting: 'Hyperbolic', value: hyperbolic ? `${output.success('Enabled')} (c=${curvature})` : output.dim('Disabled') },
@@ -774,6 +867,21 @@ const initCommand: Command = {
           { setting: 'Config', value: configPath },
         ],
       });
+
+      if (downloadSkipped) {
+        output.writeln();
+        output.printWarning(`No embedding model was installed: ${modelSkipReason}.`);
+        output.printWarning('Until a real embedder is present, embeddings fall back to hash vectors, which carry no semantic meaning.');
+        output.printInfo(`Configuration was still written to ${configPath}, recording "modelDownloaded": false.`);
+        output.writeln();
+        output.writeln(output.dim('To finish initializing:'));
+        output.printList([
+          'npm install @claude-flow/embeddings   - the package this command downloads with; then: embeddings init --force',
+          'npm install ruvector                  - the other real embedder ruflo accepts; needs no download step',
+          'embeddings init --no-download --force - keep this configuration without a model (exits 0)',
+        ]);
+        return { success: false, exitCode: 1, data: config };
+      }
 
       output.writeln();
       if (hyperbolic) {
@@ -858,7 +966,7 @@ const chunkCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const embeddings = await getEmbeddings();
     const text = ctx.flags.text as string || '';
-    const maxSize = parseInt(ctx.flags['max-size'] as string || '512', 10);
+    const maxSize = parseInt(ctx.flags.maxSize as string || '512', 10);
     const overlap = parseInt(ctx.flags.overlap as string || '50', 10);
     const strategy = ctx.flags.strategy as string || 'sentence';
 
@@ -1010,7 +1118,7 @@ const hyperbolicCommand: Command = {
         case 'convert': {
           const vec = Array.isArray(input[0]) ? input[0] as number[] : input as number[];
           const rawResult = hyperbolic.euclideanToPoincare(vec, { curvature });
-          const result = Array.from(rawResult);
+          const result = Array.from(rawResult) as number[];
           output.writeln(output.success('Euclidean → Poincaré conversion:'));
           output.writeln();
           output.writeln(`Input (Euclidean):  [${vec.slice(0, 6).map(v => v.toFixed(4)).join(', ')}${vec.length > 6 ? ', ...' : ''}]`);
@@ -1042,7 +1150,7 @@ const hyperbolicCommand: Command = {
           }
           const vectors = input as number[][];
           const rawCentroid = hyperbolic.hyperbolicCentroid(vectors, { curvature });
-          const centroid = Array.from(rawCentroid);
+          const centroid = Array.from(rawCentroid) as number[];
           output.writeln(output.success('Hyperbolic centroid (Fréchet mean):'));
           output.writeln();
           output.writeln(`Input vectors: ${vectors.length}`);
@@ -1082,7 +1190,12 @@ const neuralCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const feature = ctx.flags.feature as string || 'all';
     const init = ctx.flags.init as boolean;
-    const driftThreshold = parseFloat((ctx.flags['drift-threshold'] || ctx.flags.driftThreshold || '0.3') as string);
+    // #2790 fix — same `0 || fallback` bug: `--drift-threshold 0` was
+    // silently replaced by 0.3. Use nullish coalescing.
+    const rawDriftThreshold = ctx.flags['drift-threshold'] ?? ctx.flags.driftThreshold;
+    const driftThreshold = rawDriftThreshold === undefined || rawDriftThreshold === null
+      ? 0.3
+      : parseFloat(String(rawDriftThreshold));
     const decayRate = parseFloat((ctx.flags['decay-rate'] || ctx.flags.decayRate || '0.01') as string);
     const consolidationInterval = parseInt((ctx.flags['consolidation-interval'] || ctx.flags.consolidationInterval || '60000') as string, 10);
 
@@ -1257,8 +1370,11 @@ const modelsCommand: Command = {
           return { success: false, exitCode: 1 };
         }
       } else {
-        await new Promise(r => setTimeout(r, 500));
-        spinner.succeed(`Download complete (simulated)`);
+        // #3376, same class as `init`: nothing was downloaded, so this is a
+        // failure, not a success with a caveat. No fake progress delay either.
+        spinner.fail(`Download skipped — @claude-flow/embeddings is not installed`);
+        output.printWarning(`"${download}" was not downloaded. Install @claude-flow/embeddings to enable model downloads.`);
+        return { success: false, exitCode: 1 };
       }
       return { success: true };
     }
@@ -1311,7 +1427,7 @@ const cacheCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = ctx.flags.action as string || 'stats';
-    const dbPath = ctx.flags['db-path'] as string || '.cache/embeddings.db';
+    const dbPath = ctx.flags.dbPath as string || '.cache/embeddings.db';
 
     output.writeln();
     output.writeln(output.bold('Embedding Cache'));
@@ -1531,7 +1647,7 @@ const benchmarkCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const iterations = parseInt(ctx.flags.iterations as string || '10', 10);
-    const batchSize = parseInt(ctx.flags['batch-size'] as string || '5', 10);
+    const batchSize = parseInt(ctx.flags.batchSize as string || '5', 10);
     const full = ctx.flags.full === true;
 
     output.writeln();

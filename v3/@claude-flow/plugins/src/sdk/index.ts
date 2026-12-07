@@ -25,6 +25,7 @@ import {
   type MCPToolDefinition,
   type CLICommandDefinition,
   type MemoryBackendFactory,
+  type HookContext,
   type HookDefinition,
   type HookHandler,
   type WorkerDefinition,

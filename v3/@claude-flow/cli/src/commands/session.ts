@@ -7,12 +7,17 @@ import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { confirm, input, select } from '../prompt.js';
 import { callMCPTool, MCPClientError } from '../mcp-client.js';
+import { localCliContext } from '../mcp-tools/path-containment.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { stringify as stringifyYaml } from 'yaml';
+import { gzipSync, gunzipSync } from 'node:zlib';
 
 // Format date for display
 function formatDate(dateStr: string): string {
+  if (!dateStr) return '-';
   const date = new Date(dateStr);
+  if (isNaN(date.getTime())) return '-';
   const now = new Date();
   const diff = now.getTime() - date.getTime();
 
@@ -29,6 +34,35 @@ function formatDate(dateStr: string): string {
 
   // Otherwise show date
   return date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
+}
+
+/**
+ * #3575: the session MCP tools report failure as `{ error }` (or
+ * `success: false`) rather than throwing, so every call site must check before
+ * printing a success line or reading result fields.
+ */
+function toolError(result: unknown): string | null {
+  if (!result || typeof result !== 'object') return 'the tool returned no result';
+  const r = result as { error?: unknown; success?: unknown };
+  if (typeof r.error === 'string' && r.error.length > 0) return r.error;
+  if (r.success === false) return 'the operation failed';
+  return null;
+}
+
+interface MemoryCaptureSummary {
+  requested: boolean;
+  status: 'not-requested' | 'captured' | 'no-store' | 'error';
+  entries: number;
+  error?: string;
+}
+
+/** #3573: say what happened to memory instead of printing an invented 0. */
+function memoryCaptureLabel(capture: MemoryCaptureSummary | undefined, fallback: number | undefined): string | number {
+  if (!capture) return fallback ?? 'unknown';
+  if (!capture.requested) return 'not included';
+  if (capture.status === 'error') return `not captured (${capture.error || 'error'})`;
+  if (capture.status === 'no-store') return '0 (no memory store found)';
+  return capture.entries;
 }
 
 // Format session status
@@ -80,15 +114,18 @@ const listCommand: Command = {
     try {
       const result = await callMCPTool<{
         sessions: Array<{
-          id: string;
+          sessionId?: string;
+          id?: string;
           name?: string;
           description?: string;
-          status: 'active' | 'saved' | 'archived';
-          createdAt: string;
-          updatedAt: string;
-          agentCount: number;
-          taskCount: number;
-          memorySize: number;
+          status?: 'active' | 'saved' | 'archived';
+          savedAt?: string;
+          createdAt?: string;
+          updatedAt?: string;
+          agentCount?: number;
+          taskCount?: number;
+          memorySize?: number;
+          stats?: { agents?: number; tasks?: number; memoryEntries?: number; totalSize?: number };
         }>;
         total: number;
       }>('session_list', {
@@ -121,12 +158,12 @@ const listCommand: Command = {
           { key: 'updated', header: 'Last Updated', width: 18 }
         ],
         data: result.sessions.map(s => ({
-          id: s.id,
+          id: s.sessionId || s.id || '-',
           name: s.name || '-',
-          status: formatStatus(s.status),
-          agents: s.agentCount,
-          tasks: s.taskCount,
-          updated: formatDate(s.updatedAt)
+          status: formatStatus(s.status || 'saved'),
+          agents: s.agentCount ?? s.stats?.agents ?? 0,
+          tasks: s.taskCount ?? s.stats?.tasks ?? 0,
+          updated: formatDate(s.updatedAt || s.savedAt || s.createdAt || '')
         }))
       });
 
@@ -211,28 +248,39 @@ const saveCommand: Command = {
         name: string;
         description?: string;
         savedAt: string;
-        includes: {
+        includes?: {
           memory: boolean;
           agents: boolean;
           tasks: boolean;
         };
-        stats: {
-          agentCount: number;
-          taskCount: number;
-          memoryEntries: number;
-          totalSize: number;
+        stats?: {
+          agents?: number;
+          agentCount?: number;
+          tasks?: number;
+          taskCount?: number;
+          memoryEntries?: number;
+          totalSize?: number;
         };
+        memoryCapture?: MemoryCaptureSummary;
       }>('session_save', {
         name: sessionName,
         description,
-        includeMemory: ctx.flags['include-memory'] !== false,
-        includeAgents: ctx.flags['include-agents'] !== false,
-        includeTasks: ctx.flags['include-tasks'] !== false
+        includeMemory: ctx.flags.includeMemory !== false && ctx.flags['include-memory'] !== false,
+        includeAgents: ctx.flags.includeAgents !== false && ctx.flags['include-agents'] !== false,
+        includeTasks: ctx.flags.includeTasks !== false && ctx.flags['include-tasks'] !== false
       });
+
+      const failure = toolError(result);
+      if (failure) {
+        spinner.fail('Failed to save session');
+        output.printError(failure);
+        return { success: false, exitCode: 1 };
+      }
 
       spinner.succeed('Session saved');
       output.writeln();
 
+      const stats = result.stats || {};
       output.printTable({
         columns: [
           { key: 'property', header: 'Property', width: 18 },
@@ -243,12 +291,16 @@ const saveCommand: Command = {
           { property: 'Name', value: result.name },
           { property: 'Description', value: result.description || '-' },
           { property: 'Saved At', value: new Date(result.savedAt).toLocaleString() },
-          { property: 'Agents', value: result.stats.agentCount },
-          { property: 'Tasks', value: result.stats.taskCount },
-          { property: 'Memory Entries', value: result.stats.memoryEntries },
-          { property: 'Total Size', value: formatSize(result.stats.totalSize) }
+          { property: 'Agents', value: stats.agentCount ?? stats.agents ?? 0 },
+          { property: 'Tasks', value: stats.taskCount ?? stats.tasks ?? 0 },
+          { property: 'Memory Entries', value: memoryCaptureLabel(result.memoryCapture, stats.memoryEntries) },
+          { property: 'Total Size', value: formatSize(stats.totalSize ?? 0) }
         ]
       });
+
+      if (result.memoryCapture?.status === 'error') {
+        output.printWarning(`Memory was requested but could not be captured: ${result.memoryCapture.error}`);
+      }
 
       output.writeln();
       output.printSuccess(`Session saved: ${result.sessionId}`);
@@ -359,23 +411,29 @@ const restoreCommand: Command = {
 
     try {
       // Determine what to restore
-      const restoreMemory = !ctx.flags['agents-only'] && !ctx.flags['tasks-only'];
-      const restoreAgents = !ctx.flags['memory-only'] && !ctx.flags['tasks-only'];
-      const restoreTasks = !ctx.flags['memory-only'] && !ctx.flags['agents-only'];
+      const memoryOnly = ctx.flags.memoryOnly === true || ctx.flags['memory-only'] === true;
+      const agentsOnly = ctx.flags.agentsOnly === true || ctx.flags['agents-only'] === true;
+      const tasksOnly = ctx.flags.tasksOnly === true || ctx.flags['tasks-only'] === true;
+      const restoreMemory = !agentsOnly && !tasksOnly;
+      const restoreAgents = !memoryOnly && !tasksOnly;
+      const restoreTasks = !memoryOnly && !agentsOnly;
 
       const result = await callMCPTool<{
         sessionId: string;
         restoredAt: string;
-        restored: {
+        restored: boolean;
+        restoredComponents: {
           memory: boolean;
           agents: boolean;
           tasks: boolean;
         };
         stats: {
-          agentsRestored: number;
-          tasksRestored: number;
-          memoryEntriesRestored: number;
+          agents: number;
+          tasks: number;
+          memoryEntries: number;
+          memoryEntriesRestored?: number;
         };
+        memoryRestore?: { restored: number; failed: number; errors: string[] };
       }>('session_restore', {
         sessionId,
         restoreMemory,
@@ -383,8 +441,26 @@ const restoreCommand: Command = {
         restoreTasks
       });
 
-      spinner.succeed('Session restored');
+      const failure = toolError(result) ?? (result.restored === false ? 'Session not found' : null);
+      if (failure) {
+        spinner.fail('Failed to restore session');
+        output.printError(failure);
+        return { success: false, exitCode: 1 };
+      }
+
+      const memoryRestore = result.memoryRestore;
+      const memoryPartial = !!memoryRestore && memoryRestore.failed > 0;
+      if (memoryPartial) {
+        spinner.fail('Session restored with memory errors');
+      } else {
+        spinner.succeed('Session restored');
+      }
       output.writeln();
+
+      // #3573: distinguish "not requested" from "the session holds no memory".
+      const memoryStatus = result.restoredComponents.memory
+        ? (memoryPartial ? output.error('Partial') : output.success('Restored'))
+        : restoreMemory ? output.dim('Not in session') : output.dim('Skipped');
 
       output.printTable({
         columns: [
@@ -395,30 +471,41 @@ const restoreCommand: Command = {
         data: [
           {
             component: 'Memory',
-            status: result.restored.memory ? output.success('Restored') : output.dim('Skipped'),
-            count: result.stats.memoryEntriesRestored
+            status: memoryStatus,
+            count: result.restoredComponents.memory
+              ? (result.stats.memoryEntriesRestored ?? result.stats.memoryEntries)
+              : 0
           },
           {
             component: 'Agents',
-            status: result.restored.agents ? output.success('Restored') : output.dim('Skipped'),
-            count: result.stats.agentsRestored
+            status: result.restoredComponents.agents ? output.success('Restored') : output.dim('Skipped'),
+            count: result.restoredComponents.agents ? result.stats.agents : 0
           },
           {
             component: 'Tasks',
-            status: result.restored.tasks ? output.success('Restored') : output.dim('Skipped'),
-            count: result.stats.tasksRestored
+            status: result.restoredComponents.tasks ? output.success('Restored') : output.dim('Skipped'),
+            count: result.restoredComponents.tasks ? result.stats.tasks : 0
           }
         ]
       });
 
       output.writeln();
-      output.printSuccess(`Session ${sessionId} restored successfully`);
+      if (memoryPartial) {
+        output.printWarning(
+          `${memoryRestore!.failed} memory entries could not be restored` +
+          (memoryRestore!.errors.length ? `: ${memoryRestore!.errors.join('; ')}` : ''),
+        );
+      } else {
+        output.printSuccess(`Session ${sessionId} restored successfully`);
+      }
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
       }
 
-      return { success: true, data: result };
+      return memoryPartial
+        ? { success: false, exitCode: 1, data: result }
+        : { success: true, data: result };
     } catch (error) {
       spinner.fail('Failed to restore session');
       if (error instanceof MCPClientError) {
@@ -473,6 +560,12 @@ const deleteCommand: Command = {
         deletedAt: string;
       }>('session_delete', { sessionId });
 
+      const failure = toolError(result) ?? (result.deleted === false ? 'Session not found' : null);
+      if (failure) {
+        output.printError(`Failed to delete session: ${failure}`);
+        return { success: false, exitCode: 1 };
+      }
+
       output.writeln();
       output.printSuccess(`Session ${sessionId} deleted`);
 
@@ -495,13 +588,19 @@ const deleteCommand: Command = {
 // Export subcommand
 const exportCommand: Command = {
   name: 'export',
-  description: 'Export session to file',
+  description: 'Export a saved session to a file. Usage: session export <session-id> [-o file] (or --latest)',
   options: [
     {
       name: 'output',
       short: 'o',
       description: 'Output file path',
       type: 'string'
+    },
+    {
+      name: 'latest',
+      description: 'Export the most recently saved session when no session id is given',
+      type: 'boolean',
+      default: false
     },
     {
       name: 'format',
@@ -530,13 +629,22 @@ const exportCommand: Command = {
     const exportFormat = ctx.flags.format as string;
     const compress = ctx.flags.compress as boolean;
 
-    // Get current session if no ID provided
+    // #3575: like `session delete`, refuse to guess which session to act on.
+    // Exporting the most recent one is available, but only when asked for.
     if (!sessionId) {
+      if (!ctx.flags.latest) {
+        output.printError('Session ID is required. Pass a session id, or --latest to export the most recently saved session.');
+        return { success: false, exitCode: 1 };
+      }
       try {
-        const current = await callMCPTool<{ sessionId: string }>('session_current', {});
+        const current = await callMCPTool<{ sessionId: string; error?: string }>('session_current', {});
+        if (toolError(current) || !current.sessionId) {
+          output.printError('No saved sessions to export.');
+          return { success: false, exitCode: 1 };
+        }
         sessionId = current.sessionId;
       } catch {
-        output.printError('No active session. Provide a session ID to export.');
+        output.printError('No saved sessions to export.');
         return { success: false, exitCode: 1 };
       }
     }
@@ -554,20 +662,29 @@ const exportCommand: Command = {
       const result = await callMCPTool<{
         sessionId: string;
         data: unknown;
-        stats: {
-          agentCount: number;
-          taskCount: number;
-          memoryEntries: number;
+        stats?: {
+          agents?: number;
+          agentCount?: number;
+          tasks?: number;
+          taskCount?: number;
+          memoryEntries?: number;
         };
       }>('session_export', {
         sessionId,
-        includeMemory: ctx.flags['include-memory'] !== false
+        includeMemory: ctx.flags.includeMemory !== false && ctx.flags['include-memory'] !== false
       });
+
+      const failure = toolError(result);
+      if (failure || result.data === undefined) {
+        spinner.fail('Failed to export session');
+        output.printError(failure || 'The export returned no session data');
+        return { success: false, exitCode: 1 };
+      }
 
       // Format output
       let content: string;
       if (exportFormat === 'yaml') {
-        content = toSimpleYaml(result.data);
+        content = stringifyYaml(result.data);
       } else {
         content = JSON.stringify(result.data, null, 2);
       }
@@ -577,11 +694,14 @@ const exportCommand: Command = {
         ? outputPath
         : path.join(ctx.cwd, outputPath);
 
-      fs.writeFileSync(absolutePath, content, 'utf-8');
+      const bytes = compress ? gzipSync(content) : Buffer.from(content, 'utf-8');
+      fs.writeFileSync(absolutePath, bytes);
 
       spinner.succeed('Session exported');
       output.writeln();
 
+      // session_export returns the whole record under `data`; its stats live there.
+      const exportStats = result.stats || (result.data as { stats?: typeof result.stats })?.stats || {};
       output.printTable({
         columns: [
           { key: 'property', header: 'Property', width: 18 },
@@ -591,10 +711,10 @@ const exportCommand: Command = {
           { property: 'Session ID', value: sessionId },
           { property: 'Output File', value: absolutePath },
           { property: 'Format', value: exportFormat.toUpperCase() },
-          { property: 'Agents', value: result.stats.agentCount },
-          { property: 'Tasks', value: result.stats.taskCount },
-          { property: 'Memory Entries', value: result.stats.memoryEntries },
-          { property: 'File Size', value: formatSize(content.length) }
+          { property: 'Agents', value: exportStats.agentCount ?? exportStats.agents ?? 0 },
+          { property: 'Tasks', value: exportStats.taskCount ?? exportStats.tasks ?? 0 },
+          { property: 'Memory Entries', value: exportStats.memoryEntries ?? 0 },
+          { property: 'File Size', value: formatSize(bytes.length) }
         ]
       });
 
@@ -603,7 +723,7 @@ const exportCommand: Command = {
 
       return {
         success: true,
-        data: { sessionId, outputPath, format: exportFormat, size: content.length }
+        data: { sessionId, outputPath, format: exportFormat, size: bytes.length }
       };
     } catch (error) {
       spinner.fail('Failed to export session');
@@ -620,7 +740,7 @@ const exportCommand: Command = {
 // Import subcommand
 const importCommand: Command = {
   name: 'import',
-  description: 'Import session from file',
+  description: 'Import a session from a file written by session export. Usage: session import <file> [--name n] [--activate]',
   options: [
     {
       name: 'name',
@@ -658,17 +778,23 @@ const importCommand: Command = {
     spinner.start();
 
     try {
-      const content = fs.readFileSync(absolutePath, 'utf-8');
-      let data: unknown;
-
-      // Parse based on extension
-      if (absolutePath.endsWith('.yaml') || absolutePath.endsWith('.yml')) {
-        // Simple YAML parsing (basic implementation)
-        data = JSON.parse(content); // Would need proper YAML parser
-      } else {
-        data = JSON.parse(content);
+      // The YAML written by `session export --format yaml` is display-only;
+      // there is no YAML parser here, so say so instead of failing obscurely.
+      if (/\.ya?ml(?:\.gz)?$/i.test(absolutePath)) {
+        try {
+          const bytes = fs.readFileSync(absolutePath);
+          const content = bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes;
+          JSON.parse(content.toString('utf-8'));
+        } catch {
+          spinner.fail('Failed to import session');
+          output.printError('YAML session import is not supported. Export with --format json and import that file.');
+          return { success: false, exitCode: 1 };
+        }
       }
 
+      // #3575: session_import reads the file itself from `inputPath`. Passing a
+      // parsed `data` object used to hit its required-argument check, and the
+      // CLI then printed "Session imported" before crashing on the error result.
       const result = await callMCPTool<{
         sessionId: string;
         name: string;
@@ -679,11 +805,19 @@ const importCommand: Command = {
           memoryEntriesImported: number;
         };
         activated: boolean;
+        error?: string;
       }>('session_import', {
-        data,
+        inputPath: absolutePath,
         name: sessionName,
         activate
-      });
+      }, localCliContext());
+
+      const failure = toolError(result);
+      if (failure) {
+        spinner.fail('Failed to import session');
+        output.printError(failure);
+        return { success: false, exitCode: 1 };
+      }
 
       spinner.succeed('Session imported');
       output.writeln();
@@ -741,13 +875,21 @@ const currentCommand: Command = {
         name?: string;
         status: string;
         startedAt: string;
-        stats: {
-          agentCount: number;
-          taskCount: number;
-          memoryEntries: number;
-          duration: number;
+        stats?: {
+          agents?: number;
+          agentCount?: number;
+          tasks?: number;
+          taskCount?: number;
+          memoryEntries?: number;
+          duration?: number;
         };
       }>('session_current', { includeStats: true });
+
+      if (toolError(result)) {
+        output.printWarning('No active session');
+        output.printInfo('Save one with "claude-flow session save"');
+        return { success: true, data: { active: false } };
+      }
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
@@ -758,6 +900,7 @@ const currentCommand: Command = {
       output.writeln(output.bold('Current Session'));
       output.writeln();
 
+      const curStats = result.stats || {};
       output.printTable({
         columns: [
           { key: 'property', header: 'Property', width: 18 },
@@ -768,10 +911,10 @@ const currentCommand: Command = {
           { property: 'Name', value: result.name || '-' },
           { property: 'Status', value: formatStatus(result.status) },
           { property: 'Started', value: new Date(result.startedAt).toLocaleString() },
-          { property: 'Duration', value: formatDuration(result.stats.duration) },
-          { property: 'Agents', value: result.stats.agentCount },
-          { property: 'Tasks', value: result.stats.taskCount },
-          { property: 'Memory Entries', value: result.stats.memoryEntries }
+          { property: 'Duration', value: formatDuration(curStats.duration ?? 0) },
+          { property: 'Agents', value: curStats.agentCount ?? curStats.agents ?? 0 },
+          { property: 'Tasks', value: curStats.taskCount ?? curStats.tasks ?? 0 },
+          { property: 'Memory Entries', value: curStats.memoryEntries ?? 0 }
         ]
       });
 
@@ -810,37 +953,6 @@ function formatDuration(ms: number): string {
   return `${seconds}s`;
 }
 
-function toSimpleYaml(obj: unknown, indent: number = 0): string {
-  // Simple YAML serializer (for basic types)
-  if (obj === null) return 'null';
-  if (typeof obj === 'boolean') return String(obj);
-  if (typeof obj === 'number') return String(obj);
-  if (typeof obj === 'string') return obj.includes(':') ? `"${obj}"` : obj;
-
-  const spaces = '  '.repeat(indent);
-  let result = '';
-
-  if (Array.isArray(obj)) {
-    for (const item of obj) {
-      result += `${spaces}- ${toSimpleYaml(item, indent + 1).trim()}\n`;
-    }
-    return result;
-  }
-
-  if (typeof obj === 'object') {
-    for (const [key, value] of Object.entries(obj)) {
-      if (typeof value === 'object' && value !== null) {
-        result += `${spaces}${key}:\n${toSimpleYaml(value, indent + 1)}`;
-      } else {
-        result += `${spaces}${key}: ${toSimpleYaml(value, indent)}\n`;
-      }
-    }
-    return result;
-  }
-
-  return String(obj);
-}
-
 // Main session command
 export const sessionCommand: Command = {
   name: 'session',
@@ -860,7 +972,8 @@ export const sessionCommand: Command = {
     { command: 'claude-flow session save -n "checkpoint-1"', description: 'Save current session' },
     { command: 'claude-flow session restore session-123', description: 'Restore a session' },
     { command: 'claude-flow session delete session-123', description: 'Delete a session' },
-    { command: 'claude-flow session export -o backup.json', description: 'Export session to file' },
+    { command: 'claude-flow session export session-123 -o backup.json', description: 'Export a session to file' },
+    { command: 'claude-flow session export --latest -o backup.json', description: 'Export the most recently saved session' },
     { command: 'claude-flow session import backup.json', description: 'Import session from file' },
     { command: 'claude-flow session current', description: 'Show current session' }
   ],

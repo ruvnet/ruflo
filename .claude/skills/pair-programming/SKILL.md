@@ -1,5 +1,5 @@
 ---
-name: Pair Programming
+name: pair-programming
 description: AI-assisted pair programming with multiple modes (driver/navigator/switch), real-time verification, quality monitoring, and comprehensive testing. Supports TDD, debugging, refactoring, and learning sessions. Features automatic role switching, continuous code review, security scanning, and performance optimization with truth-score verification.
 ---
 
@@ -19,10 +19,21 @@ This skill provides professional pair programming capabilities with AI assistanc
 - **Code Review**: Security scanning, performance analysis, best practice enforcement
 - **Session Persistence**: Auto-save, recovery, export, and sharing
 
+## How Claude Code Uses This
+
+The CLI holds the session state; Claude Code reads it. There is no REPL to type into.
+
+1. At the start of every turn run `ruflo pair status --json`. If `active` is `false`, this skill is dormant.
+2. Follow `mode` and `aiRole`. As **driver** you write the code and the human reviews. As **navigator** you review and suggest and never edit unless asked. `tdd`, `review`, `mentor` and `debug` refine that behaviour as described below.
+3. When `switchDue` is `true`, run `ruflo pair switch`, announce the swap, and continue in the new role.
+4. Change mode mid-session with `ruflo pair mode <mode>`. The human can run the same commands from their shell.
+
+State lives in `.claude-flow/sessions/pair/current.json`. `ruflo pair end` archives it to `history.jsonl` next to it.
+
 ## Prerequisites
 
 **Required:**
-- Claude Flow CLI installed (`npm install -g claude-flow@alpha`)
+- Ruflo CLI installed (`npm install -g ruflo`), which provides the `ruflo pair` command
 - Git repository (optional but recommended)
 
 **Recommended:**
@@ -35,13 +46,13 @@ This skill provides professional pair programming capabilities with AI assistanc
 ### Basic Session
 ```bash
 # Start simple pair programming
-claude-flow pair --start
+ruflo pair start
 ```
 
 ### TDD Session
 ```bash
 # Test-driven development
-claude-flow pair --start \
+ruflo pair start \
   --mode tdd \
   --test-first \
   --coverage 90
@@ -56,23 +67,23 @@ claude-flow pair --start \
 #### Starting Sessions
 ```bash
 # Basic start
-claude-flow pair --start
+ruflo pair start
 
 # Expert refactoring session
-claude-flow pair --start \
+ruflo pair start \
   --agent senior-dev \
   --focus refactor \
   --verify \
   --threshold 0.98
 
 # Debugging session
-claude-flow pair --start \
+ruflo pair start \
   --agent debugger-expert \
   --focus debug \
   --review
 
 # Learning session
-claude-flow pair --start \
+ruflo pair start \
   --mode mentor \
   --pace slow \
   --examples
@@ -81,10 +92,10 @@ claude-flow pair --start \
 #### Session Management
 ```bash
 # Check status
-claude-flow pair --status
+ruflo pair status
 
 # View history
-claude-flow pair --history
+ruflo pair history
 
 # Pause session
 /pause [--reason <reason>]
@@ -93,7 +104,7 @@ claude-flow pair --history
 /resume
 
 # End session
-claude-flow pair --end [--save] [--report]
+ruflo pair end [--save] [--report]
 ```
 
 ### Available Modes
@@ -102,7 +113,7 @@ claude-flow pair --end [--save] [--report]
 You write code while AI provides guidance.
 
 ```bash
-claude-flow pair --start --mode driver
+ruflo pair start --mode driver
 ```
 
 **Your Responsibilities:**
@@ -137,7 +148,7 @@ claude-flow pair --start --mode driver
 AI writes code while you provide direction.
 
 ```bash
-claude-flow pair --start --mode navigator
+ruflo pair start --mode navigator
 ```
 
 **Your Responsibilities:**
@@ -173,13 +184,13 @@ Automatically alternates roles at intervals.
 
 ```bash
 # Default 10-minute intervals
-claude-flow pair --start --mode switch
+ruflo pair start --mode switch
 
 # 5-minute intervals (rapid)
-claude-flow pair --start --mode switch --interval 5m
+ruflo pair start --mode switch --interval 5m
 
 # 15-minute intervals (deep focus)
-claude-flow pair --start --mode switch --interval 15m
+ruflo pair start --mode switch --interval 15m
 ```
 
 **Handoff Process:**
@@ -199,7 +210,7 @@ claude-flow pair --start --mode switch --interval 15m
 
 **TDD Mode** - Test-Driven Development:
 ```bash
-claude-flow pair --start \
+ruflo pair start \
   --mode tdd \
   --test-first \
   --coverage 100
@@ -208,7 +219,7 @@ Workflow: Write failing test → Implement → Refactor → Repeat
 
 **Review Mode** - Continuous code review:
 ```bash
-claude-flow pair --start \
+ruflo pair start \
   --mode review \
   --strict \
   --security
@@ -217,7 +228,7 @@ Features: Real-time feedback, security scanning, performance analysis
 
 **Mentor Mode** - Learning-focused:
 ```bash
-claude-flow pair --start \
+ruflo pair start \
   --mode mentor \
   --explain-all \
   --pace slow
@@ -226,7 +237,7 @@ Features: Detailed explanations, step-by-step guidance, pattern teaching
 
 **Debug Mode** - Problem-solving:
 ```bash
-claude-flow pair --start \
+ruflo pair start \
   --mode debug \
   --verbose \
   --trace
@@ -411,215 +422,23 @@ Features: Issue identification, root cause analysis, fix suggestions
 
 ### Configuration
 
-#### Basic Configuration
-Create `.claude-flow/pair-config.json`:
+A session is configured only by the options you pass to `ruflo pair start`. There is no configuration file, no profiles and no environment variables.
 
-```json
-{
-  "pair": {
-    "enabled": true,
-    "defaultMode": "switch",
-    "defaultAgent": "auto",
-    "autoStart": false,
-    "theme": "professional"
-  }
-}
-```
-
-#### Complete Configuration
-
-```json
-{
-  "pair": {
-    "general": {
-      "enabled": true,
-      "defaultMode": "switch",
-      "defaultAgent": "senior-dev",
-      "language": "javascript",
-      "timezone": "UTC"
-    },
-
-    "modes": {
-      "driver": {
-        "enabled": true,
-        "suggestions": true,
-        "realTimeReview": true,
-        "autoComplete": false
-      },
-      "navigator": {
-        "enabled": true,
-        "codeGeneration": true,
-        "explanations": true,
-        "alternatives": true
-      },
-      "switch": {
-        "enabled": true,
-        "interval": "10m",
-        "warning": "30s",
-        "autoSwitch": true,
-        "pauseOnIdle": true
-      }
-    },
-
-    "verification": {
-      "enabled": true,
-      "threshold": 0.95,
-      "autoRollback": true,
-      "preCommitCheck": true,
-      "continuousMonitoring": true,
-      "blockOnFailure": true
-    },
-
-    "testing": {
-      "enabled": true,
-      "autoRun": true,
-      "framework": "jest",
-      "onSave": true,
-      "coverage": {
-        "enabled": true,
-        "minimum": 80,
-        "enforce": true,
-        "reportFormat": "html"
-      }
-    },
-
-    "review": {
-      "enabled": true,
-      "continuous": true,
-      "preCommit": true,
-      "security": true,
-      "performance": true,
-      "style": true,
-      "complexity": {
-        "maxComplexity": 10,
-        "maxDepth": 4,
-        "maxLines": 100
-      }
-    },
-
-    "git": {
-      "enabled": true,
-      "autoCommit": false,
-      "commitTemplate": "feat: {message}",
-      "signCommits": false,
-      "pushOnEnd": false,
-      "branchProtection": true
-    },
-
-    "session": {
-      "autoSave": true,
-      "saveInterval": "5m",
-      "maxDuration": "4h",
-      "idleTimeout": "15m",
-      "breakReminder": "45m",
-      "metricsInterval": "1m"
-    },
-
-    "ai": {
-      "model": "advanced",
-      "temperature": 0.7,
-      "maxTokens": 4000,
-      "personality": "professional",
-      "expertise": ["backend", "testing", "security"],
-      "learningEnabled": true
-    }
-  }
-}
-```
-
-#### Built-in Agents
-
-```json
-{
-  "agents": {
-    "senior-dev": {
-      "expertise": ["architecture", "patterns", "optimization"],
-      "style": "thorough",
-      "reviewLevel": "strict"
-    },
-    "tdd-specialist": {
-      "expertise": ["testing", "mocks", "coverage"],
-      "style": "test-first",
-      "reviewLevel": "comprehensive"
-    },
-    "debugger-expert": {
-      "expertise": ["debugging", "profiling", "tracing"],
-      "style": "analytical",
-      "reviewLevel": "focused"
-    },
-    "junior-dev": {
-      "expertise": ["learning", "basics", "documentation"],
-      "style": "questioning",
-      "reviewLevel": "educational"
-    }
-  }
-}
-```
-
-#### CLI Configuration
-```bash
-# Set configuration
-claude-flow pair config set defaultMode switch
-claude-flow pair config set verification.threshold 0.98
-
-# Get configuration
-claude-flow pair config get
-claude-flow pair config get defaultMode
-
-# Export/Import
-claude-flow pair config export > config.json
-claude-flow pair config import config.json
-
-# Reset
-claude-flow pair config reset
-```
-
-#### Profile Management
-
-Create reusable profiles:
+| Option | Values | Default |
+|--------|--------|---------|
+| `--mode`, `-m` (or a bare word: `ruflo pair start tdd`) | `driver`, `navigator`, `switch`, `tdd`, `review`, `mentor`, `debug` | `driver` |
+| `--role` | `driver` or `navigator`: the AI's starting role | `navigator` for `navigator` and `review` modes, `driver` otherwise |
+| `--interval`, `-i` | Role switch interval, e.g. `90s`, `10m`, `1h` | `10m` in `switch` mode |
+| `--json` | Print the session as JSON | off |
 
 ```bash
-# Create profile
-claude-flow pair profile create refactoring \
-  --mode driver \
-  --verify true \
-  --threshold 0.98 \
-  --focus refactor
-
-# Use profile
-claude-flow pair --start --profile refactoring
-
-# List profiles
-claude-flow pair profile list
+ruflo pair start --mode switch --interval 15m
+ruflo pair start --mode review --json
 ```
 
-Profile configuration:
-```json
-{
-  "profiles": {
-    "refactoring": {
-      "mode": "driver",
-      "verification": {
-        "enabled": true,
-        "threshold": 0.98
-      },
-      "focus": "refactor"
-    },
-    "debugging": {
-      "mode": "navigator",
-      "agent": "debugger-expert",
-      "trace": true,
-      "verbose": true
-    },
-    "learning": {
-      "mode": "mentor",
-      "pace": "slow",
-      "explanations": "detailed",
-      "examples": true
-    }
-  }
-}
-```
+`status`, `switch`, `mode`, `end` and `history` accept `--json` too. `ruflo pair mode <mode>` changes the mode of the running session.
+
+The active session is stored in `.claude-flow/sessions/pair/current.json`; `ruflo pair end` appends it to `history.jsonl` in the same directory. Only one session can be active per project.
 
 ### Real-World Examples
 
@@ -629,7 +448,7 @@ Implementing user authentication with JWT tokens:
 
 ```bash
 # Session setup
-claude-flow pair --start \
+ruflo pair start \
   --mode switch \
   --agent senior-dev \
   --focus implement \
@@ -676,7 +495,7 @@ Debugging a memory leak in Node.js:
 
 ```bash
 # Session setup
-claude-flow pair --start \
+ruflo pair start \
   --mode navigator \
   --agent debugger-expert \
   --focus debug \
@@ -717,7 +536,7 @@ Building shopping cart with test-driven development:
 
 ```bash
 # Session setup
-claude-flow pair --start \
+ruflo pair start \
   --mode tdd \
   --agent tdd-specialist \
   --test-first
@@ -759,7 +578,7 @@ Modernizing legacy code:
 
 ```bash
 # Session setup
-claude-flow pair --start \
+ruflo pair start \
   --mode driver \
   --focus refactor \
   --verify \
@@ -807,7 +626,7 @@ Optimizing slow React application:
 
 ```bash
 # Session setup
-claude-flow pair --start \
+ruflo pair start \
   --mode switch \
   --agent performance-expert \
   --focus optimize \
@@ -852,7 +671,7 @@ Building RESTful API with Express:
 
 ```bash
 # Session setup
-claude-flow pair --start \
+ruflo pair start \
   --mode navigator \
   --agent backend-expert \
   --focus implement \
@@ -897,28 +716,28 @@ claude-flow pair --start \
 
 ```bash
 # Refactoring template
-claude-flow pair --template refactor
+ruflo pair --template refactor
 # Focus: Code improvement
 # Verification: High (0.98)
 # Testing: After each change
 # Review: Continuous
 
 # Feature template
-claude-flow pair --template feature
+ruflo pair --template feature
 # Focus: Implementation
 # Verification: Standard (0.95)
 # Testing: On completion
 # Review: Pre-commit
 
 # Debug template
-claude-flow pair --template debug
+ruflo pair --template debug
 # Focus: Problem solving
 # Verification: Moderate (0.90)
 # Testing: Regression tests
 # Review: Root cause
 
 # Learning template
-claude-flow pair --template learn
+ruflo pair --template learn
 # Mode: Mentor
 # Pace: Slow
 # Explanations: Detailed
@@ -930,7 +749,7 @@ claude-flow pair --template learn
 #### Session Status
 
 ```bash
-claude-flow pair --status
+ruflo pair status
 ```
 
 **Output:**
@@ -962,7 +781,7 @@ Next Switch: in 3 minutes
 #### Session History
 
 ```bash
-claude-flow pair --history
+ruflo pair history
 ```
 
 **Output:**
@@ -993,55 +812,35 @@ claude-flow pair --history
 
 ```bash
 # Save session
-claude-flow pair --save [--name <name>]
+ruflo pair --save [--name <name>]
 
 # Load session
-claude-flow pair --load <session-id>
+ruflo pair --load <session-id>
 
 # Export session
-claude-flow pair --export <session-id> [--format json|md]
+ruflo pair --export <session-id> [--format json|md]
 
 # Generate report
-claude-flow pair --report <session-id>
+ruflo pair --report <session-id>
 ```
 
 #### Background Sessions
 
 ```bash
 # Start in background
-claude-flow pair --start --background
+ruflo pair start --background
 
 # Monitor background session
-claude-flow pair --monitor
+ruflo pair --monitor
 
 # Attach to background session
-claude-flow pair --attach <session-id>
+ruflo pair --attach <session-id>
 
 # End background session
-claude-flow pair --end <session-id>
+ruflo pair end <session-id>
 ```
 
 ### Advanced Features
-
-#### Custom Commands
-
-Define in configuration:
-
-```json
-{
-  "customCommands": {
-    "tdd": "/test-gen && /test --watch",
-    "full-review": "/lint --fix && /test && /review --strict",
-    "quick-fix": "/suggest --type fix && /implement && /test"
-  }
-}
-```
-
-Use custom commands:
-```
-/custom tdd
-/custom full-review
-```
 
 #### Command Chaining
 
@@ -1054,30 +853,30 @@ Use custom commands:
 
 ```bash
 # Start with recording
-claude-flow pair --start --record
+ruflo pair start --record
 
 # Replay session
-claude-flow pair --replay <session-id>
+ruflo pair --replay <session-id>
 
 # Session analytics
-claude-flow pair --analytics <session-id>
+ruflo pair --analytics <session-id>
 ```
 
 #### Integration Options
 
 **With Git:**
 ```bash
-claude-flow pair --start --git --auto-commit
+ruflo pair start --git --auto-commit
 ```
 
 **With CI/CD:**
 ```bash
-claude-flow pair --start --ci --non-interactive
+ruflo pair start --ci --non-interactive
 ```
 
 **With IDE:**
 ```bash
-claude-flow pair --start --ide vscode
+ruflo pair start --ide vscode
 ```
 
 ### Best Practices
@@ -1111,7 +910,6 @@ claude-flow pair --start --ide vscode
 
 #### Session Won't Start
 - Check agent availability
-- Verify configuration file syntax
 - Ensure clean workspace
 - Review log files
 
@@ -1126,12 +924,6 @@ claude-flow pair --start --ide vscode
 - Disable continuous testing
 - Check system resources
 - Use lighter AI model
-
-#### Configuration Issues
-- Validate JSON syntax
-- Check file permissions
-- Review priority order (CLI > env > project > user > global)
-- Run `claude-flow pair config validate`
 
 ### Quality Metrics
 
@@ -1159,18 +951,6 @@ Good:    5 - 10 ✅
 Excellent: < 5 🌟
 ```
 
-### Environment Variables
-
-Override configuration via environment:
-
-```bash
-export CLAUDE_PAIR_MODE=driver
-export CLAUDE_PAIR_VERIFY=true
-export CLAUDE_PAIR_THRESHOLD=0.98
-export CLAUDE_PAIR_AGENT=senior-dev
-export CLAUDE_PAIR_AUTO_TEST=true
-```
-
 ### Command History
 
 Navigate history:
@@ -1195,8 +975,10 @@ Default shortcuts:
 
 ### Related Commands
 
-- `claude-flow pair --help` - Show help
-- `claude-flow pair config` - Manage configuration
-- `claude-flow pair profile` - Manage profiles
-- `claude-flow pair templates` - List templates
-- `claude-flow pair agents` - List available agents
+- `ruflo pair --help` - Show help
+- `ruflo pair start` - Start a session (`--mode`, `--role`, `--interval`, `--json`)
+- `ruflo pair status` - Show the active session
+- `ruflo pair switch` - Swap driver and navigator roles
+- `ruflo pair mode <mode>` - Change the mode of the active session
+- `ruflo pair end` - End the session and append it to the history
+- `ruflo pair history` - List past sessions

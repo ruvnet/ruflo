@@ -7,6 +7,10 @@
  * - Singleton router instance
  */
 
+import * as pathMod from 'node:path';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+
 // ============================================================================
 // Caching for Performance
 // ============================================================================
@@ -78,8 +82,7 @@ const DEFAULT_CONFIG: CoverageRouterConfig = {
 
 export class CoverageRouter {
   private config: CoverageRouterConfig;
-  private ruvectorEngine: unknown = null;
-  private useNative = false;
+  private readonly useNative = false;
   private coverageHistory: CoverageReport[] = [];
 
   constructor(config: Partial<CoverageRouterConfig> = {}) {
@@ -87,14 +90,10 @@ export class CoverageRouter {
   }
 
   async initialize(): Promise<void> {
-    try {
-      // @ruvector/coverage is optional - gracefully fallback if not installed
-      const ruvector = await import('@ruvector/coverage' as string).catch(() => null);
-      if (ruvector) {
-        this.ruvectorEngine = (ruvector as any).createCoverageRouter?.(this.config);
-        this.useNative = !!this.ruvectorEngine;
-      }
-    } catch { this.useNative = false; }
+    // Pure-JS analysis. This used to try `import('@ruvector/coverage')`, a package that
+    // has never been published (npm 404), so it always fell through to here.
+    // ruvector@0.3's parseIstanbulCoverage is a plain-JS parser equivalent to the parsers
+    // below.
   }
 
   parseCoverage(data: unknown, format: 'lcov' | 'istanbul' | 'cobertura' | 'json' = 'json'): CoverageReport {
@@ -138,7 +137,8 @@ export class CoverageRouter {
     const files: FileCoverage[] = [];
     let currentFile: Partial<FileCoverage> | null = null;
     const lines = data.split('\n');
-    for (const line of lines) {
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
       if (line.startsWith('SF:')) {
         if (currentFile?.path) files.push(this.finalizeFileCoverage(currentFile));
         currentFile = { path: line.substring(3), uncoveredLines: [], totalLines: 0, coveredLines: 0 };
@@ -147,6 +147,7 @@ export class CoverageRouter {
       else if (line.startsWith('DA:')) { const [lineNum, hits] = line.substring(3).split(',').map(Number); if (currentFile && hits === 0) currentFile.uncoveredLines?.push(lineNum); }
       else if (line === 'end_of_record') { if (currentFile?.path) files.push(this.finalizeFileCoverage(currentFile)); currentFile = null; }
     }
+    if (currentFile?.path) files.push(this.finalizeFileCoverage(currentFile));
     return this.buildReport(files);
   }
 
@@ -488,7 +489,8 @@ export async function coverageGaps(
  * Returns null if path is invalid or attempts traversal
  */
 function validateProjectPath(inputPath: string | undefined): string | null {
-  const { resolve, normalize, isAbsolute } = require('path');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires -- sync function, top-level import at file head
+  const { resolve, normalize, isAbsolute } = pathMod;
 
   // Default to cwd if not provided
   const basePath = inputPath || process.cwd();
@@ -536,9 +538,7 @@ async function loadProjectCoverage(projectRoot?: string, skipCache?: boolean): P
     }
   }
 
-  const { existsSync } = require('fs');
-  const { readFile } = require('fs/promises');
-  const { join, normalize } = require('path');
+  const { join, normalize } = pathMod;
 
   // Try common coverage locations (all relative to validated root)
   const coverageLocations = [

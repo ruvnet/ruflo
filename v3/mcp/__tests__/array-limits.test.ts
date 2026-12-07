@@ -88,8 +88,8 @@ function unboundedArrays(schema: JSONSchema, path: string): string[] {
 const cases: Array<{ tool: MCPTool; field: string; limit: number; base: Record<string, unknown>; valid?: string }> = [
   { tool: spawnEphemeralTool, field: 'capabilities', limit: 50, base: { type: 'coder', task: 't' } },
   { tool: registerSwarmTool, field: 'capabilities', limit: 100, base: { swarmId: 's', name: 'n' } },
-  { tool: routeTool, field: 'preferredAgents', limit: 100, base: { task: 't' } },
-  { tool: storeMemoryTool, field: 'tags', limit: 50, base: { content: 'c' } },
+  { tool: routeTool, field: 'preferredAgents', limit: 100, base: { task: 't', constraints: { priority: 'high' } } },
+  { tool: storeMemoryTool, field: 'tags', limit: 50, base: { content: 'c', metadata: { source: 'test' } } },
   { tool: searchMemoryTool, field: 'tags', limit: 20, base: { query: 'q' } },
   { tool: listMemoryTool, field: 'tags', limit: 20, base: {} },
   { tool: saveSessionTool, field: 'tags', limit: 50, base: {} },

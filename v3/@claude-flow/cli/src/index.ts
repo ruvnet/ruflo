@@ -5,15 +5,25 @@
  * Created with ❤️ by ruv.io
  */
 
+// MUST be the first import — installs console filter for the cosmetic
+// "[AgentDB Patch] Controller index not found" warning before any
+// agentic-flow / agentdb code can load. ES module imports are evaluated
+// in source order, so this file runs its side effects before any other
+// import in this module's import graph (including transitive imports of
+// agentic-flow via commands/index.js).
+import './log-filters.js';
+
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import type { Command, CommandContext, CommandResult, V3Config, CLIError } from './types.js';
 import { CommandParser, commandParser } from './parser.js';
 import { OutputFormatter, output } from './output.js';
-import { commands, commandsByCategory, commandRegistry, getCommand, getCommandAsync, getCommandNames, hasCommand } from './commands/index.js';
+import { findUnknownSubcommand, resolveTargetCommand } from './command-resolution.js';
+import { commands, commandsByCategory, getCommandsByCategory, commandRegistry, getCommand, getCommandAsync, getCommandNames, getLazyCommandNames, hasCommand } from './commands/index.js';
 import { suggestCommand } from './suggest.js';
 import { runStartupUpdateCheck } from './update/index.js';
+import { ensureBlockingStdio } from './blocking-stdio.js';
 
 // Read version from package.json at runtime
 function getPackageVersion(): string {
@@ -30,6 +40,13 @@ function getPackageVersion(): string {
 }
 
 export const VERSION = getPackageVersion();
+
+/** Commands that only observe the running system and must not start or write anything. */
+export const OBSERVE_ONLY_COMMANDS: ReadonlySet<string> = new Set(['harness']);
+
+export function isObserveOnlyCommand(name: string | undefined): boolean {
+  return name !== undefined && OBSERVE_ONLY_COMMANDS.has(name);
+}
 
 export interface CLIOptions {
   name?: string;
@@ -57,9 +74,16 @@ export class CLI {
     this.output = output;
     this.interactive = options.interactive ?? process.stdin.isTTY ?? false;
 
-    // Register all commands
+    // Register all core (synchronously loaded) commands with full definitions
     for (const cmd of commands) {
       this.parser.registerCommand(cmd);
+    }
+
+    // Register lazy command names so the parser can recognize them during
+    // argument resolution without importing their modules. Fix for #1596:
+    // prevents `daemon start` from being mis-routed to the `start` command.
+    for (const name of getLazyCommandNames()) {
+      this.parser.registerLazyCommandName(name);
     }
   }
 
@@ -67,19 +91,40 @@ export class CLI {
    * Run the CLI with given arguments
    */
   async run(args: string[] = process.argv.slice(2)): Promise<void> {
+    // #3851: keep piped output intact across the process.exit() calls below
+    ensureBlockingStdio();
     try {
+      // #1791.2 — If the user invoked a lazy command (e.g. `hive-mind task`),
+      // pre-load it BEFORE parsing so the parser can build scoped flag
+      // aliases for its subcommands. Without this, short flags defined on
+      // the lazy command's subcommand options (`-d` for description, etc.)
+      // never get into the alias map and silently fall through to global
+      // resolution — the user sees `[ERROR] Task description is required`
+      // even though they passed `-d "smoke"`.
+      for (const arg of args) {
+        if (arg.startsWith('-')) continue;
+        if (this.parser.isLazyOnly(arg)) {
+          const cmd = await getCommandAsync(arg);
+          if (cmd) this.parser.registerCommand(cmd);
+        }
+        break; // only the first non-flag positional is the command name
+      }
+
       // Parse arguments
       const parseResult = this.parser.parse(args);
       const { command: commandPath, flags, positional } = parseResult;
 
       // Handle global flags
-      if (flags.version || flags.V) {
-        this.showVersion();
-        return;
+      if (flags.noColor || flags.color === false) {
+        this.output.setColorEnabled(false);
       }
 
-      if (flags.noColor) {
-        this.output.setColorEnabled(false);
+      // A subcommand may declare its own string --version (`plugins install --version 1.2.3`,
+      // `phone setup --version 1.0.0`); only a bare --version asks for the CLI version.
+      const commandVersionValue = typeof flags.version === 'string' && commandPath.length > 0;
+      if ((flags.version || flags.V) && !commandVersionValue) {
+        this.showVersion();
+        return;
       }
 
       // Set verbosity level based on flags
@@ -97,9 +142,110 @@ export class CLI {
         this.output.printDebug(`CWD: ${process.cwd()}`);
       }
 
+      // Observe-only commands (e.g. `harness`, run from SessionStart hooks)
+      // report on the running system, so they must not change it: no update
+      // check, no policy migration, no helper refresh, no proven-config
+      // adoption, no daemon autostart.
+      const observeOnly = isObserveOnlyCommand(commandPath[0] ?? positional[0]);
+
       // Run startup update check (non-blocking, silent on skip)
-      if (!flags.noUpdate && commandPath[0] !== 'update') {
+      if (!flags.noUpdate && flags.update !== false && commandPath[0] !== 'update' && !(commandPath[0] === 'doctor' && flags.json) && !observeOnly) {
         this.checkForUpdatesOnStartup().catch(() => {/* silent */});
+      }
+
+      // Version-stamped helper auto-refresh — propagate hook fixes to an already
+      // initialized project without a manual re-init. Skip for init/upgrade
+      // (they refresh explicitly). AWAITED (not fire-and-forget) so a fast
+      // command can't exit before the copy lands; the fast path is a single
+      // stamp read + string compare (sub-ms), and the copy runs at most once per
+      // version bump. Best-effort + silent — never blocks or fails a command.
+      if (commandPath[0] !== 'init' && commandPath[0] !== 'update' && !observeOnly) {
+        // ADR-324: existing installations acquire a versioned policy state on
+        // first use. Migration is additive and starts in legacy mode, so older
+        // AgentDB, MCP, hooks, and swarm workflows keep their exact behavior.
+        try {
+          const { autoMigratePolicyStateIfNeeded } = await import('./services/policy-runtime.js');
+          const migration = await autoMigratePolicyStateIfNeeded(process.cwd());
+          if (migration.migrated && this.output.isVerbose()) {
+            this.output.printDebug(`Initialized agentic policy compatibility state (${migration.mode})`);
+          }
+        } catch (error) {
+          // Legacy compatibility requires startup to remain available if the
+          // policy state cannot be initialized. Enforce-mode actions still
+          // fail at their authoritative dispatcher when state is unreadable.
+          if (this.output.isVerbose()) {
+            this.output.printDebug(`Policy compatibility migration skipped: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+
+        try {
+          const { autoRefreshHelpersIfStale } = await import('./init/helper-refresh.js');
+          // alsoRefreshGlobal:true — refresh ~/.claude/helpers too, not just
+          // <cwd>/.claude/helpers. Fixes the "promo row missing on remote
+          // installs" bug where Claude Code's global settings.json falls back
+          // to ~/.claude/helpers/statusline.cjs (executor.ts:460-462) and that
+          // file was frozen at whatever version was current when the user
+          // last ran `ruflo init` — pre-3.31.3 nothing refreshed it, so any
+          // helpers change (e.g. the 2026-07-13 Line-3 funnel row addition)
+          // never reached existing installs. Same forward-only semver.gte
+          // guard applies to the global pass.
+          const r = await autoRefreshHelpersIfStale(process.cwd(), { alsoRefreshGlobal: true });
+          if (r.blocked) {
+            // Integrity failure = potential on-disk tampering of hook code. Warn
+            // loudly (not silent) — the existing project helpers were left intact.
+            this.output.printWarning(`Skipped helper auto-refresh — ${r.blocked}. Reinstall @claude-flow/cli from a trusted source.`);
+          } else if (r.healed) {
+            // #3565: a critical helper's stamp matched but its on-disk content
+            // didn't hash-match the signed manifest — restored, but always
+            // surfaced (not verbose-gated like a routine version-bump refresh).
+            this.output.printWarning(`Detected tampered critical helper(s) in .claude/helpers (${(r.tampered || []).join(', ')}) — restored verified content from the installed package. If this wasn't expected, find out what modified them.`);
+          } else if (r.refreshed && this.output.isVerbose()) {
+            this.output.printDebug(`Refreshed .claude/helpers (${r.from} → ${r.to})`);
+          }
+          if (r.global?.healed) {
+            this.output.printWarning(`Detected tampered critical helper(s) in ~/.claude/helpers (${(r.global.tampered || []).join(', ')}) — restored verified content.`);
+          } else if (r.global?.refreshed && this.output.isVerbose()) {
+            this.output.printDebug(`Refreshed ~/.claude/helpers (${r.global.from} → ${r.global.to})`);
+          } else if (r.global?.blocked && r.global.blocked !== r.blocked) {
+            this.output.printWarning(`Skipped ~/.claude/helpers auto-refresh — ${r.global.blocked}.`);
+          }
+        } catch { /* silent */ }
+
+        // ADR-177: adopt a signed proven-configuration champion if the package
+        // ships one newer than this project's stamp AND it is authentic +
+        // suitable for this environment. Sibling of the helper channel above —
+        // its own stamp + trust root; additive no-op when no champion ships.
+        try {
+          const { autoAdoptProvenConfigIfStale } = await import('./config/proven-config-refresh.js');
+          const a = await autoAdoptProvenConfigIfStale(process.cwd());
+          if (a.adopted && this.output.isVerbose()) {
+            this.output.printDebug(`Adopted proven config (${a.from} → ${a.to})`);
+          }
+          // Close the loop (ADR-176 phase 9): promote the adopted champion to the
+          // ACTIVE policy that consumers (neural_patterns retrieval, …) read. A
+          // no-op if nothing is adopted or it is already active; reversible.
+          const { applyChampion } = await import('./config/harness-feedback-applier.js');
+          const ap = applyChampion(process.cwd());
+          if (ap.applied && this.output.isVerbose()) {
+            this.output.printDebug(`Applied proven config to active policy (${ap.from ?? '(none)'} → ${ap.to})`);
+          }
+        } catch { /* silent */ }
+
+        // Self-running daemon: ensure the background workers (distillation,
+        // backup, …) are actually firing without a manual `daemon start`.
+        // Single-instance (only spawns when none is alive; the spawned daemon
+        // re-checks its own lock), bounded (TTL/idle self-shutdown), opt-out via
+        // RUFLO_DAEMON_AUTOSTART=0. Skipped for `daemon` (no recursion). Detached
+        // + fire-and-forget, so it never blocks the command.
+        if (commandPath[0] !== 'daemon') {
+          try {
+            const { ensureDaemonRunning } = await import('./services/daemon-autostart.js');
+            const d = ensureDaemonRunning(process.cwd());
+            if (d.started) {
+              this.output.printInfo(`Started Ruflo background daemon for ${process.cwd()} (stop: ruflo daemon stop)`);
+            }
+          } catch { /* silent */ }
+        }
       }
 
       // Handle lazy-loaded commands that weren't recognized by the parser
@@ -116,8 +262,10 @@ export class CLI {
       // No command - show help or suggest correction
       if (commandPath.length === 0 || flags.help || flags.h) {
         if (commandPath.length > 0) {
-          // Show command-specific help
-          await this.showCommandHelp(commandPath[0]);
+          // #1791.4 — pass the FULL command path so subcommands like
+          // `hive-mind spawn --help` render spawn's own options/examples
+          // instead of falling back to the parent's SUBCOMMANDS list.
+          await this.showCommandHelp(commandPath);
         } else if (positional.length > 0 && !positional[0].startsWith('-')) {
           // First positional looks like an attempted command - suggest correction
           const attemptedCommand = positional[0];
@@ -127,7 +275,7 @@ export class CLI {
           this.output.writeln(this.output.dim(`  ${message}`));
           process.exit(1);
         } else {
-          this.showHelp();
+          await this.showHelp();
         }
         return;
       }
@@ -152,59 +300,28 @@ export class CLI {
         process.exit(1);
       }
 
-      // Handle subcommand (supports nested subcommands)
-      let targetCommand = command;
-      let subcommandArgs = positional;
+      // Handle subcommands at any depth (#4157): walk the parsed command path, or the
+      // positional arguments when the path only names the top-level command.
+      const resolved = resolveTargetCommand(command, commandPath, positional);
+      const targetCommand = resolved.target;
+      const subcommandArgs = resolved.args;
 
-      // Process command path (e.g., ['hooks', 'worker', 'list'])
-      // Note: When parser includes subcommand in commandPath, positional already excludes it
-      if (commandPath.length > 1 && command.subcommands) {
-        const subcommandName = commandPath[1];
-        const subcommand = command.subcommands.find(
-          sc => sc.name === subcommandName || sc.aliases?.includes(subcommandName)
-        );
-
-        if (subcommand) {
-          targetCommand = subcommand;
-          // Parser already extracted subcommand from positional, so use as-is
-          subcommandArgs = positional;
-
-          // Check for nested subcommand (level 2)
-          if (commandPath.length > 2 && subcommand.subcommands) {
-            const nestedName = commandPath[2];
-            const nestedSubcommand = subcommand.subcommands.find(
-              sc => sc.name === nestedName || sc.aliases?.includes(nestedName)
-            );
-            if (nestedSubcommand) {
-              targetCommand = nestedSubcommand;
-              // Parser already extracted nested subcommand too
-              subcommandArgs = positional;
-            }
-          }
+      const unknownSubcommand = findUnknownSubcommand(targetCommand, subcommandArgs, Boolean(flags.start));
+      if (unknownSubcommand) {
+        const resolvedPath = commandPath.length > 1
+          ? commandPath
+          : [...commandPath, ...positional.slice(0, positional.length - subcommandArgs.length)];
+        const typedPath = [...resolvedPath, ...unknownSubcommand.path];
+        this.output.printError(`Unknown subcommand: ${typedPath.join(' ')} ${unknownSubcommand.word}`);
+        const availableSubcommands = unknownSubcommand.target.subcommands!
+          .filter((subcommand) => !subcommand.hidden)
+          .map((subcommand) => subcommand.name);
+        const { message, suggestions } = suggestCommand(unknownSubcommand.word, availableSubcommands);
+        if (suggestions.length > 0) {
+          this.output.writeln(this.output.dim(`  ${message}`));
         }
-      } else if (positional.length > 0 && command.subcommands) {
-        // Check if first positional is a subcommand
-        const subcommandName = positional[0];
-        const subcommand = command.subcommands.find(
-          sc => sc.name === subcommandName || sc.aliases?.includes(subcommandName)
-        );
-
-        if (subcommand) {
-          targetCommand = subcommand;
-          subcommandArgs = positional.slice(1);
-
-          // Check for nested subcommand (level 2 from positional)
-          if (subcommandArgs.length > 0 && subcommand.subcommands) {
-            const nestedName = subcommandArgs[0];
-            const nestedSubcommand = subcommand.subcommands.find(
-              sc => sc.name === nestedName || sc.aliases?.includes(nestedName)
-            );
-            if (nestedSubcommand) {
-              targetCommand = nestedSubcommand;
-              subcommandArgs = subcommandArgs.slice(1);
-            }
-          }
-        }
+        this.output.writeln(this.output.dim(`  Run "${this.name} ${typedPath.join(' ')} --help" for available subcommands.`));
+        process.exit(1);
       }
 
       // Validate flags
@@ -242,8 +359,8 @@ export class CLI {
           process.exit(result.exitCode || 1);
         }
       } else {
-        // No action - show command help
-        this.showCommandHelp(commandName);
+        // No action - show command help (full path so nested subcommands work)
+        await this.showCommandHelp(commandPath);
       }
     } catch (error) {
       // Don't re-handle if this is a process.exit error (from mocked tests)
@@ -258,7 +375,7 @@ export class CLI {
   /**
    * Show main help
    */
-  private showHelp(): void {
+  private async showHelp(): Promise<void> {
     this.output.writeln();
     this.output.writeln(this.output.bold(`${this.name} v${this.version}`));
     this.output.writeln(this.output.dim(this.description));
@@ -268,9 +385,12 @@ export class CLI {
     this.output.writeln(`  ${this.name} <command> [subcommand] [options]`);
     this.output.writeln();
 
+    // PERF-03: Load all commands by category (lazy-loaded on demand)
+    const categories = await getCommandsByCategory();
+
     // Primary Commands
     this.output.writeln(this.output.bold('PRIMARY COMMANDS:'));
-    for (const cmd of commandsByCategory.primary) {
+    for (const cmd of categories.primary) {
       if (cmd.hidden) continue;
       const name = cmd.name.padEnd(12);
       this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
@@ -278,40 +398,48 @@ export class CLI {
     this.output.writeln();
 
     // Advanced Commands
-    this.output.writeln(this.output.bold('ADVANCED COMMANDS:'));
-    for (const cmd of commandsByCategory.advanced) {
-      if (cmd.hidden) continue;
-      const name = cmd.name.padEnd(12);
-      this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+    if (categories.advanced.length > 0) {
+      this.output.writeln(this.output.bold('ADVANCED COMMANDS:'));
+      for (const cmd of categories.advanced) {
+        if (cmd.hidden) continue;
+        const name = cmd.name.padEnd(12);
+        this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+      }
+      this.output.writeln();
     }
-    this.output.writeln();
 
     // Utility Commands
-    this.output.writeln(this.output.bold('UTILITY COMMANDS:'));
-    for (const cmd of commandsByCategory.utility) {
-      if (cmd.hidden) continue;
-      const name = cmd.name.padEnd(12);
-      this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+    if (categories.utility.length > 0) {
+      this.output.writeln(this.output.bold('UTILITY COMMANDS:'));
+      for (const cmd of categories.utility) {
+        if (cmd.hidden) continue;
+        const name = cmd.name.padEnd(12);
+        this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+      }
+      this.output.writeln();
     }
-    this.output.writeln();
 
     // Analysis Commands
-    this.output.writeln(this.output.bold('ANALYSIS COMMANDS:'));
-    for (const cmd of commandsByCategory.analysis) {
-      if (cmd.hidden) continue;
-      const name = cmd.name.padEnd(12);
-      this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+    if (categories.analysis.length > 0) {
+      this.output.writeln(this.output.bold('ANALYSIS COMMANDS:'));
+      for (const cmd of categories.analysis) {
+        if (cmd.hidden) continue;
+        const name = cmd.name.padEnd(12);
+        this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+      }
+      this.output.writeln();
     }
-    this.output.writeln();
 
     // Management Commands
-    this.output.writeln(this.output.bold('MANAGEMENT COMMANDS:'));
-    for (const cmd of commandsByCategory.management) {
-      if (cmd.hidden) continue;
-      const name = cmd.name.padEnd(12);
-      this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+    if (categories.management.length > 0) {
+      this.output.writeln(this.output.bold('MANAGEMENT COMMANDS:'));
+      for (const cmd of categories.management) {
+        if (cmd.hidden) continue;
+        const name = cmd.name.padEnd(12);
+        this.output.writeln(`  ${this.output.highlight(name)} ${cmd.description}`);
+      }
+      this.output.writeln();
     }
-    this.output.writeln();
 
     this.output.writeln(this.output.bold('GLOBAL OPTIONS:'));
     for (const opt of this.parser.getGlobalOptions()) {
@@ -345,29 +473,55 @@ export class CLI {
   }
 
   /**
-   * Show command-specific help
+   * Show command-specific help.
+   *
+   * #1791.4 — accepts a FULL command path (e.g. ['hive-mind', 'spawn']) and
+   * walks subcommands so nested invocations show the leaf's own options /
+   * examples instead of always rendering the parent's SUBCOMMANDS list.
    */
-  private async showCommandHelp(commandName: string): Promise<void> {
-    // Try sync first, then lazy load
-    let command = getCommand(commandName);
-    if (!command && hasCommand(commandName)) {
-      command = await getCommandAsync(commandName);
-    }
-
-    if (!command) {
-      this.output.printError(`Unknown command: ${commandName}`);
+  private async showCommandHelp(commandPathOrName: string | string[]): Promise<void> {
+    const commandPath = Array.isArray(commandPathOrName) ? commandPathOrName : [commandPathOrName];
+    if (commandPath.length === 0) {
+      await this.showHelp();
       return;
     }
 
+    const rootName = commandPath[0];
+
+    // Try sync first, then lazy load
+    let command: Command | undefined = getCommand(rootName);
+    if (!command && hasCommand(rootName)) {
+      command = await getCommandAsync(rootName);
+    }
+
+    if (!command) {
+      this.output.printError(`Unknown command: ${rootName}`);
+      return;
+    }
+
+    // Walk into subcommands following the path so `hive-mind spawn --help`
+    // renders spawn's help, not hive-mind's parent help. We use a non-null
+    // local (`current`) instead of reassigning the optional `command` so
+    // TS can prove the value is defined for the rest of the function.
+    let current: Command = command;
+    const titleParts: string[] = [current.name];
+    for (let i = 1; i < commandPath.length; i++) {
+      const subName = commandPath[i];
+      const sub = current.subcommands?.find(sc => sc.name === subName || sc.aliases?.includes(subName));
+      if (!sub) break; // unknown leaf — fall back to last known
+      current = sub;
+      titleParts.push(sub.name);
+    }
+
     this.output.writeln();
-    this.output.writeln(this.output.bold(`${this.name} ${command.name}`));
-    this.output.writeln(command.description);
+    this.output.writeln(this.output.bold(`${this.name} ${titleParts.join(' ')}`));
+    this.output.writeln(current.description);
     this.output.writeln();
 
     // Subcommands
-    if (command.subcommands && command.subcommands.length > 0) {
+    if (current.subcommands && current.subcommands.length > 0) {
       this.output.writeln(this.output.bold('SUBCOMMANDS:'));
-      for (const sub of command.subcommands) {
+      for (const sub of current.subcommands) {
         if (sub.hidden) continue;
         const name = sub.name.padEnd(15);
         const aliases = sub.aliases ? this.output.dim(` (${sub.aliases.join(', ')})`) : '';
@@ -377,9 +531,9 @@ export class CLI {
     }
 
     // Options
-    if (command.options && command.options.length > 0) {
+    if (current.options && current.options.length > 0) {
       this.output.writeln(this.output.bold('OPTIONS:'));
-      for (const opt of command.options) {
+      for (const opt of current.options) {
         const flags = opt.short ? `-${opt.short}, --${opt.name}` : `    --${opt.name}`;
         const required = opt.required ? this.output.error(' (required)') : '';
         const defaultVal = opt.default !== undefined ? this.output.dim(` [default: ${opt.default}]`) : '';
@@ -389,9 +543,9 @@ export class CLI {
     }
 
     // Examples
-    if (command.examples && command.examples.length > 0) {
+    if (current.examples && current.examples.length > 0) {
       this.output.writeln(this.output.bold('EXAMPLES:'));
-      for (const example of command.examples) {
+      for (const example of current.examples) {
         this.output.writeln(`  ${this.output.dim('$')} ${example.command}`);
         this.output.writeln(`    ${this.output.dim(example.description)}`);
       }
@@ -412,7 +566,7 @@ export class CLI {
    */
   private async checkForUpdatesOnStartup(): Promise<void> {
     try {
-      const result = await runStartupUpdateCheck({ autoUpdate: true });
+      const result = await runStartupUpdateCheck({});
 
       // Show notifications for available updates that weren't auto-applied
       if (result.checked && result.updatesAvailable.length > 0) {
@@ -467,7 +621,7 @@ export class CLI {
     } catch (error) {
       // Config loading is optional - don't fail if it doesn't exist
       if (process.env.DEBUG) {
-        this.output.writeln(
+        this.output.writeErrorln(
           this.output.dim(`Config loading failed: ${(error as Error).message}`)
         );
       }
@@ -537,6 +691,8 @@ export {
 // Memory & Intelligence (V3 Performance Features)
 export {
   initializeMemoryDatabase,
+  repairVectorIndexes,
+  recoverMemoryDatabase,
   generateEmbedding,
   generateBatchEmbeddings,
   storeEntry,
@@ -667,3 +823,10 @@ export type {
 
 // Default export
 export default CLI;
+
+// Bounded, provider-neutral context delegation. Hosts retain policy and budget authority.
+export { planContextRead, delegateContextRead, DEFAULT_CONTEXT_LIMITS } from './services/context-delegation.js';
+export type { ContextMode, ContextIntent, ContextRead, ContextLimits, ContextPlan, ContextSource, ContextEvidence, ContextWorkerRequest, ContextWorkerReply, ContextAdapter, ContextReceipt, ContextResult } from './services/context-delegation.js';
+
+export { createAnthropicContextAdapter } from './services/anthropic-context-adapter.js';
+export type { AnthropicContextAdapterOptions, AnthropicContextAuthorization, AnthropicContextPricing, AnthropicContextUsage, AnthropicContextCallReceipt, GovernedAnthropicContextAdapter } from './services/anthropic-context-adapter.js';

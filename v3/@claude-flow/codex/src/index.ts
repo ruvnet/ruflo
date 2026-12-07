@@ -44,8 +44,38 @@ export {
 export { CodexInitializer, initializeCodexProject } from './initializer.js';
 
 // Dual-mode collaborative execution
-export { DualModeOrchestrator, CollaborationTemplates, createDualModeCommand } from './dual-mode/index.js';
-export type { DualModeConfig, WorkerConfig, WorkerResult, CollaborationResult } from './dual-mode/index.js';
+export {
+  DualModeOrchestrator,
+  CollaborationTemplates,
+  createDualModeCommand,
+  loadSwarmAutomationConfig,
+} from './dual-mode/index.js';
+export type {
+  DualModeConfig,
+  WorkerConfig,
+  WorkerResult,
+  CollaborationResult,
+  LoadedSwarmAutomationConfig,
+  WorkerCapabilityEnvelope,
+} from './dual-mode/index.js';
+
+export { CodexWorktreeCoordinator } from './worktrees/index.js';
+export type { WorktreeAssignment, WorktreeRunRecord } from './worktrees/index.js';
+
+// Repository harness contracts and in-memory reference implementations.
+export * from './harness/index.js';
+
+// Codex /loop-compatible runner
+export {
+  buildCodexLoopPrompt,
+  loadLoopState,
+  normalizeLoopName,
+  requestLoopStop,
+  resolveLoopPaths,
+  runCodexLoop,
+} from './loop/index.js';
+export { createLoopCommand } from './loop/cli.js';
+export type { LoopCommandResult, LoopEvent, LoopPaths, LoopRunOptions, LoopState } from './loop/index.js';
 
 // Template utilities
 export {
@@ -63,7 +93,7 @@ export {
 /**
  * Package version
  */
-export const VERSION = '3.0.0-alpha.8';
+export const VERSION = '3.0.10';
 
 /**
  * Package metadata
@@ -73,7 +103,7 @@ export const PACKAGE_INFO = {
   version: VERSION,
   description: 'Codex CLI integration for Claude Flow',
   futureUmbrella: 'coflow',
-  repository: 'https://github.com/ruvnet/claude-flow',
+  repository: 'https://github.com/ruvnet/ruflo',
 } as const;
 
 /**
