@@ -18,6 +18,7 @@ RUN npm install -g @openai/codex || true
 COPY index.js ./
 COPY mcp-stdio-kernel.js ./
 COPY url-guard.js ./
+COPY tool-policy.js ./
 
 # Create writable directories for MCP backends (ruflo, ruvector, agentic-flow)
 # These tools write state/tasks/memory to the working directory at runtime

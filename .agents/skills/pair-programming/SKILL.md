@@ -422,215 +422,23 @@ $handoff
 
 ### Configuration
 
-#### Basic Configuration
-Create `.claude-flow$pair-config.json`:
+A session is configured only by the options you pass to `ruflo pair start`. There is no configuration file, no profiles and no environment variables.
 
-```json
-{
-  "pair": {
-    "enabled": true,
-    "defaultMode": "switch",
-    "defaultAgent": "auto",
-    "autoStart": false,
-    "theme": "professional"
-  }
-}
-```
-
-#### Complete Configuration
-
-```json
-{
-  "pair": {
-    "general": {
-      "enabled": true,
-      "defaultMode": "switch",
-      "defaultAgent": "senior-dev",
-      "language": "javascript",
-      "timezone": "UTC"
-    },
-
-    "modes": {
-      "driver": {
-        "enabled": true,
-        "suggestions": true,
-        "realTimeReview": true,
-        "autoComplete": false
-      },
-      "navigator": {
-        "enabled": true,
-        "codeGeneration": true,
-        "explanations": true,
-        "alternatives": true
-      },
-      "switch": {
-        "enabled": true,
-        "interval": "10m",
-        "warning": "30s",
-        "autoSwitch": true,
-        "pauseOnIdle": true
-      }
-    },
-
-    "verification": {
-      "enabled": true,
-      "threshold": 0.95,
-      "autoRollback": true,
-      "preCommitCheck": true,
-      "continuousMonitoring": true,
-      "blockOnFailure": true
-    },
-
-    "testing": {
-      "enabled": true,
-      "autoRun": true,
-      "framework": "jest",
-      "onSave": true,
-      "coverage": {
-        "enabled": true,
-        "minimum": 80,
-        "enforce": true,
-        "reportFormat": "html"
-      }
-    },
-
-    "review": {
-      "enabled": true,
-      "continuous": true,
-      "preCommit": true,
-      "security": true,
-      "performance": true,
-      "style": true,
-      "complexity": {
-        "maxComplexity": 10,
-        "maxDepth": 4,
-        "maxLines": 100
-      }
-    },
-
-    "git": {
-      "enabled": true,
-      "autoCommit": false,
-      "commitTemplate": "feat: {message}",
-      "signCommits": false,
-      "pushOnEnd": false,
-      "branchProtection": true
-    },
-
-    "session": {
-      "autoSave": true,
-      "saveInterval": "5m",
-      "maxDuration": "4h",
-      "idleTimeout": "15m",
-      "breakReminder": "45m",
-      "metricsInterval": "1m"
-    },
-
-    "ai": {
-      "model": "advanced",
-      "temperature": 0.7,
-      "maxTokens": 4000,
-      "personality": "professional",
-      "expertise": ["backend", "testing", "security"],
-      "learningEnabled": true
-    }
-  }
-}
-```
-
-#### Built-in Agents
-
-```json
-{
-  "agents": {
-    "senior-dev": {
-      "expertise": ["architecture", "patterns", "optimization"],
-      "style": "thorough",
-      "reviewLevel": "strict"
-    },
-    "tdd-specialist": {
-      "expertise": ["testing", "mocks", "coverage"],
-      "style": "test-first",
-      "reviewLevel": "comprehensive"
-    },
-    "debugger-expert": {
-      "expertise": ["debugging", "profiling", "tracing"],
-      "style": "analytical",
-      "reviewLevel": "focused"
-    },
-    "junior-dev": {
-      "expertise": ["learning", "basics", "documentation"],
-      "style": "questioning",
-      "reviewLevel": "educational"
-    }
-  }
-}
-```
-
-#### CLI Configuration
-```bash
-# Set configuration
-ruflo pair config set defaultMode switch
-ruflo pair config set verification.threshold 0.98
-
-# Get configuration
-ruflo pair config get
-ruflo pair config get defaultMode
-
-# Export/Import
-ruflo pair config export > config.json
-ruflo pair config import config.json
-
-# Reset
-ruflo pair config reset
-```
-
-#### Profile Management
-
-Create reusable profiles:
+| Option | Values | Default |
+|--------|--------|---------|
+| `--mode`, `-m` (or a bare word: `ruflo pair start tdd`) | `driver`, `navigator`, `switch`, `tdd`, `review`, `mentor`, `debug` | `driver` |
+| `--role` | `driver` or `navigator`: the AI's starting role | `navigator` for `navigator` and `review` modes, `driver` otherwise |
+| `--interval`, `-i` | Role switch interval, e.g. `90s`, `10m`, `1h` | `10m` in `switch` mode |
+| `--json` | Print the session as JSON | off |
 
 ```bash
-# Create profile
-ruflo pair profile create refactoring \
-  --mode driver \
-  --verify true \
-  --threshold 0.98 \
-  --focus refactor
-
-# Use profile
-ruflo pair start --profile refactoring
-
-# List profiles
-ruflo pair profile list
+ruflo pair start --mode switch --interval 15m
+ruflo pair start --mode review --json
 ```
 
-Profile configuration:
-```json
-{
-  "profiles": {
-    "refactoring": {
-      "mode": "driver",
-      "verification": {
-        "enabled": true,
-        "threshold": 0.98
-      },
-      "focus": "refactor"
-    },
-    "debugging": {
-      "mode": "navigator",
-      "agent": "debugger-expert",
-      "trace": true,
-      "verbose": true
-    },
-    "learning": {
-      "mode": "mentor",
-      "pace": "slow",
-      "explanations": "detailed",
-      "examples": true
-    }
-  }
-}
-```
+`status`, `switch`, `mode`, `end` and `history` accept `--json` too. `ruflo pair mode <mode>` changes the mode of the running session.
+
+The active session is stored in `.claude-flow/sessions/pair/current.json`; `ruflo pair end` appends it to `history.jsonl` in the same directory. Only one session can be active per project.
 
 ### Real-World Examples
 
@@ -1034,26 +842,6 @@ ruflo pair end <session-id>
 
 ### Advanced Features
 
-#### Custom Commands
-
-Define in configuration:
-
-```json
-{
-  "customCommands": {
-    "tdd": "$test-gen && $test --watch",
-    "full-review": "$lint --fix && $test && $review --strict",
-    "quick-fix": "$suggest --type fix && $implement && $test"
-  }
-}
-```
-
-Use custom commands:
-```
-$custom tdd
-$custom full-review
-```
-
 #### Command Chaining
 
 ```
@@ -1122,7 +910,6 @@ ruflo pair start --ide vscode
 
 #### Session Won't Start
 - Check agent availability
-- Verify configuration file syntax
 - Ensure clean workspace
 - Review log files
 
@@ -1137,12 +924,6 @@ ruflo pair start --ide vscode
 - Disable continuous testing
 - Check system resources
 - Use lighter AI model
-
-#### Configuration Issues
-- Validate JSON syntax
-- Check file permissions
-- Review priority order (CLI > env > project > user > global)
-- Run `ruflo pair config validate`
 
 ### Quality Metrics
 
@@ -1170,18 +951,6 @@ Good:    5 - 10 ✅
 Excellent: < 5 🌟
 ```
 
-### Environment Variables
-
-Override configuration via environment:
-
-```bash
-export CLAUDE_PAIR_MODE=driver
-export CLAUDE_PAIR_VERIFY=true
-export CLAUDE_PAIR_THRESHOLD=0.98
-export CLAUDE_PAIR_AGENT=senior-dev
-export CLAUDE_PAIR_AUTO_TEST=true
-```
-
 ### Command History
 
 Navigate history:
@@ -1207,7 +976,9 @@ Default shortcuts:
 ### Related Commands
 
 - `ruflo pair --help` - Show help
-- `ruflo pair config` - Manage configuration
-- `ruflo pair profile` - Manage profiles
-- `ruflo pair templates` - List templates
-- `ruflo pair agents` - List available agents
+- `ruflo pair start` - Start a session (`--mode`, `--role`, `--interval`, `--json`)
+- `ruflo pair status` - Show the active session
+- `ruflo pair switch` - Swap driver and navigator roles
+- `ruflo pair mode <mode>` - Change the mode of the active session
+- `ruflo pair end` - End the session and append it to the history
+- `ruflo pair history` - List past sessions

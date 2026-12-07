@@ -136,24 +136,6 @@ Examples:
 - Topology optimization for task structure
 - Complexity estimation and time prediction
 
-**pre-search** - Prepare and optimize search operations
-```bash
-npx @claude-flow/cli@latest hooks pre-search --query <query>
-
-Options:
-  --query, -q <text>        Search query
-  --check-cache             Check cache first (default: true)
-  --optimize-query          Optimize search pattern
-
-Examples:
-  npx @claude-flow/cli@latest hooks pre-search -q "authentication middleware"
-```
-
-**Features:**
-- Cache checking for faster results
-- Query optimization
-- Search pattern improvement
-
 #### Post-Operation Hooks
 
 Hooks that execute AFTER operations to process and learn:
@@ -223,100 +205,6 @@ Examples:
 - Decision and implementation choice recording
 - Neural learning pattern export
 - Completion report generation
-
-**post-search** - Cache results and improve patterns
-```bash
-npx @claude-flow/cli@latest hooks post-search --query <query> --results <path>
-
-Options:
-  --query, -q <text>        Original search query
-  --results, -r <path>      Results file path
-  --cache-results           Cache for future use (default: true)
-  --train-patterns          Improve search patterns
-
-Examples:
-  npx @claude-flow/cli@latest hooks post-search -q "auth" -r "results.json" --train-patterns
-```
-
-**Features:**
-- Result caching for faster subsequent searches
-- Search pattern improvement
-- Relevance scoring
-
-#### MCP Integration Hooks
-
-Hooks that coordinate with MCP swarm tools:
-
-**mcp-initialized** - Persist swarm configuration
-```bash
-npx @claude-flow/cli@latest hooks mcp-initialized --swarm-id <id>
-
-Features:
-- Save swarm topology and configuration
-- Store agent roster in memory
-- Initialize coordination namespace
-```
-
-**agent-spawned** - Update agent roster and memory
-```bash
-npx @claude-flow/cli@latest hooks agent-spawned --agent-id <id> --type <type>
-
-Features:
-- Register agent in coordination memory
-- Update agent roster
-- Initialize agent-specific memory namespace
-```
-
-**task-orchestrated** - Monitor task progress
-```bash
-npx @claude-flow/cli@latest hooks task-orchestrated --task-id <id>
-
-Features:
-- Track task progress through memory
-- Monitor agent assignments
-- Update coordination state
-```
-
-**neural-trained** - Save pattern improvements
-```bash
-npx @claude-flow/cli@latest hooks neural-trained --pattern <name>
-
-Features:
-- Export trained neural patterns
-- Update coordination models
-- Share learning across agents
-```
-
-#### Memory Coordination Hooks
-
-**memory-write** - Triggered when agents write to coordination memory
-```bash
-Features:
-- Validate memory key format
-- Update cross-agent indexes
-- Trigger dependent hooks
-- Notify subscribed agents
-```
-
-**memory-read** - Triggered when agents read from coordination memory
-```bash
-Features:
-- Log access patterns
-- Update popularity metrics
-- Preload related data
-- Track usage statistics
-```
-
-**memory-sync** - Synchronize memory across swarm agents
-```bash
-npx @claude-flow/cli@latest hooks memory-sync --namespace <ns>
-
-Features:
-- Sync memory state across agents
-- Resolve conflicts
-- Propagate updates
-- Maintain consistency
-```
 
 #### Session Hooks
 
@@ -477,15 +365,6 @@ Complete hook configuration with all features:
             "async": true
           }
         ]
-      },
-      {
-        "matcher": "^Grep$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "npx @claude-flow/cli@latest hooks pre-search --query '${tool.params.pattern}' --check-cache"
-          }
-        ]
       }
     ],
 
@@ -507,15 +386,6 @@ Complete hook configuration with all features:
             "type": "command",
             "command": "npx @claude-flow/cli@latest hooks post-task --task-id '${result.task_id}' --analyze-performance --store-decisions --export-learnings",
             "async": true
-          }
-        ]
-      },
-      {
-        "matcher": "^Grep$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "npx @claude-flow/cli@latest hooks post-search --query '${tool.params.pattern}' --cache-results --train-patterns"
           }
         ]
       }
@@ -548,21 +418,18 @@ Complete hook configuration with all features:
 
 #### Protected File Patterns
 
-Add protection for sensitive files:
+Protect sensitive files with Claude Code's own permission rules. A `deny` rule blocks the tool call before it runs; a PreToolUse hook only blocks when it exits with code 2, so a failing command is not protection.
 
 ```json
 {
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "^(Write|Edit|MultiEdit)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "npx @claude-flow/cli@latest hooks check-protected --file '${tool.params.file_path}'"
-          }
-        ]
-      }
+  "permissions": {
+    "deny": [
+      "Edit(./.env)",
+      "Edit(./.env.*)",
+      "Edit(./secrets/**)",
+      "Write(./.env)",
+      "Write(./.env.*)",
+      "Write(./secrets/**)"
     ]
   }
 }
@@ -787,21 +654,16 @@ npx @claude-flow/cli@latest hooks notify \
 #!/bin/bash
 # Quality gate before push
 
-# Run full test suite
-npm run test:all
+# Run full test suite; a failing suite blocks the push
+if ! npm run test:all; then
+  echo "Tests failed; push blocked"
+  exit 1
+fi
 
-# Run quality checks
+# Record the session's metrics
 npx @claude-flow/cli@latest hooks session-end \
   --generate-report \
   --export-metrics
-
-# Verify quality thresholds
-TRUTH_SCORE=$(npx @claude-flow/cli@latest metrics score --format json | jq -r '.truth_score')
-
-if (( $(echo "$TRUTH_SCORE < 0.95" | bc -l) )); then
-  echo "Truth score below threshold: $TRUTH_SCORE < 0.95"
-  exit 1
-fi
 
 exit 0
 ```
@@ -998,13 +860,6 @@ npx @claude-flow/cli@latest hooks pre-task \
   --load-memory \
   --estimate-complexity
 
-# Search for event emitters
-npx @claude-flow/cli@latest hooks pre-search --query "EventEmitter"
-# ... search executes ...
-npx @claude-flow/cli@latest hooks post-search \
-  --query "EventEmitter" \
-  --cache-results
-
 # Fix the issue
 npx @claude-flow/cli@latest hooks pre-edit \
   --file "services/events.js" \
@@ -1093,8 +948,8 @@ npx @claude-flow/cli@latest hooks pre-edit --file "test.js" --debug
 # Check hook execution logs
 cat .claude-flow/logs/hooks-$(date +%Y-%m-%d).log
 
-# Validate configuration
-npx @claude-flow/cli@latest hooks validate-config
+# List the registered hooks
+npx @claude-flow/cli@latest hooks list
 ```
 
 ### Benefits

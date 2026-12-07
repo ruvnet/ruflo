@@ -2,6 +2,14 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-console`.
 
+## 0.52.1 — 2026-12-06
+- fix: recall keeps non-Latin words (#5192, from #5175 by @dskarasev). The ranked-memory tokenizer kept only `a-z0-9`, so a Russian, Hindi or Thai prompt reduced to nothing and recalled no lessons. Letters, numbers and combining marks in any script are now kept; entries stored before this change match once they are re-learned.
+
+## 0.52.0 — 2026-12-01
+- feat: shared Ruflo MCP mode (#5214, from #5215 by @brentlee-personal). With `sharedMcp: true` or `RUFLO_CONSOLE_SHARED_MCP=1`, missions, tasks, claims, swarm, agents, memory and Ruflo workflows are read and written through the session’s connected Ruflo MCP, each write read back, with no silent fall back to `.claude-flow/` files. A `task_create` that times out reports “outcome unknown” and is not retried, and a task is confirmed `in_progress` on the server before its prompt is sent.
+- fix: shared mode is opt-in only. A visible `ruflo` server does not turn it on, because `ruflo init` registers a local server with that name, and turning it on would drop a local project’s mission history.
+- fix: a mission opened from the shared server reaches Claude fenced between `<<<shared-mission-text` markers and labelled as data that grants no permissions, and the confirm step shows the whole prompt, not its first 140 characters.
+
 ## 0.51.1 — 2026-11-30
 - fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: the cockpit pane and band need Claude Code's function hooks and do not load on Codex, as before. Claude Code is unchanged.
 

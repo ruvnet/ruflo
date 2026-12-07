@@ -45,7 +45,9 @@ export function workflowsModelOf(state: State, nowMs: number): WorkflowsModel | 
   if (read === null && !state.snapshot?.managed) return null
   if (read === null) return { runs: managedRuns(state.snapshot?.managed, nowMs), root: null, capBytes: 128000, skipped: 0, more: 0 }
 
-  return { runs: allRuns([...read.runs, ...managedRuns(state.snapshot?.managed, nowMs)], state.snapshot?.swarm ?? null, state.snapshot?.agents ?? [], nowMs), root: read.root, capBytes: read.capBytes, skipped: read.skipped, more: read.more }
+  const runs = allRuns([...read.runs, ...managedRuns(state.snapshot?.managed, nowMs)], state.snapshot?.swarm ?? null, state.snapshot?.agents ?? [], nowMs)
+  if (state.options.sharedMcp) for (const run of runs) if (run.kind === 'ruflo-swarm' && run.name === 'ruflo agents on disk') run.name = 'ruflo agents · connected MCP'
+  return { runs, root: read.root, capBytes: read.capBytes, skipped: read.skipped, more: read.more }
 }
 
 /**
