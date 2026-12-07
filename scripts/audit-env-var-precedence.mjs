@@ -91,6 +91,7 @@ const KNOWN_ESCAPE_HATCHES = new Set([
   'RUFLO_PLUGIN_SKIP_PATH_CLI',     // #3558 test-only seam: same resolvers, skips the `ruflo` PATH lookup so tests can force the `npx @claude-flow/cli@latest` fallback. Same no-CLI-surface reasoning as RUFLO_PLUGIN_SKIP_LOCAL_CLI above
   'RUFLO_HELPERS_LOCKED',           // v3.30.0 — env-level opt-out for the .claude/helpers/ auto-refresh (init/helper-refresh.ts). Sibling to the `.LOCKED` marker file; helper-refresh runs from a hook, not a user-typed CLI command — no per-invocation flag surface. See CLAUDE.md "Concurrent-session helper corruption" for rationale
   'CLAUDE_FLOW_DISABLE_NATIVE_ROUTER', // Test/lock-constrained MCP escape hatch: forces hooks routing onto the deterministic pure-JS backend. The router is process-lifetime state, not owned by one CLI invocation.
+  'CLAUDE_FLOW_ROUTER_HASH_EVIDENCE', // Process-wide opt-in for ADR-391 hash evidence candidate F.
   'CLAUDE_FLOW_ROUTER_EMBEDDER',    // ADR-390/391: selects the hooks_route semantic-index embedder (minilm|hash; default hash). Same process-lifetime MCP router state as CLAUDE_FLOW_DISABLE_NATIVE_ROUTER — the index is built once per process, not per CLI invocation; the ADR-391 bench passes the embedder explicitly instead.
   'RUFLO_FLYWHEEL_ALLOW_BUILTIN_ANCHOR', // Explicit compatibility escape hatch for pre-ADR-331 downstream behavior. Intentionally env-only and visibly unsafe-by-choice; normal CLI/MCP use supplies a project anchor path + hash.
 
