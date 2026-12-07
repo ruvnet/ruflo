@@ -38,7 +38,7 @@
  * (windows-latest, macos-latest, ubuntu-latest).
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -213,7 +213,8 @@ run('Cursor PreToolUse (Bash) without turn_id still emits permission-allow JSON'
 // Payload shapes captured from agy 1.5.25 hooks.json events. Plugin hooks get
 // PLUGIN_ROOT/PLUGIN_DATA (no CLAUDE_PLUGIN_ROOT), ANTIGRAVITY_CONVERSATION_ID,
 // and run with the plugin folder as cwd; the project is event.workspacePaths[0].
-const agyWorkspace = mkdtempSync(join(tmpdir(), 'ruflo-agy-ws-'));
+// realpath: macOS tmpdir is /var/… but process.cwd() reports /private/var/…
+const agyWorkspace = realpathSync(mkdtempSync(join(tmpdir(), 'ruflo-agy-ws-')));
 const agyEnv = {
   env: {
     PLUGIN_ROOT,

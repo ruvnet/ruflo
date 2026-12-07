@@ -4,7 +4,7 @@
  * agy 1.5.25 sends (captured from a live session).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,8 @@ const repoRoot = path.resolve(here, '../../../..');
 const recorder = path.join(repoRoot, 'plugins/ruflo-core/scripts/fixtures/hook-cli-recorder.cjs');
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'ruflo-agy-init-')); });
+// realpath: macOS tmpdir is /var/… but process.cwd() reports /private/var/…
+beforeEach(() => { dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'ruflo-agy-init-'))); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 const readJson = (f: string) => JSON.parse(readFileSync(f, 'utf-8'));
