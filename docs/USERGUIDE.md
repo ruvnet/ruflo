@@ -842,6 +842,7 @@ npx ruflo@latest init --antigravity --antigravity-mcp
 | `.agents/hooks.json` | A hook set named `ruflo`. Any other hook sets already in the file are kept. |
 | `.agents/ruflo/ruflo-hook.cjs` | The hook script the `ruflo` set runs. It is refreshed on every run. |
 | `.agents/rules/ruflo.md` | Tells agy what Ruflo provides and how to call it. It is kept if you edited it; use `--force` to replace it. |
+| `.agents/skills/<name>/` | Ruflo's 12 core skills (swarm, hooks, verification, graph-mincut, injection-defense, …). agy loads them with no extra setup. Skills you edited are kept unless you pass `--force`. |
 
 **What the hooks record**
 
@@ -862,9 +863,9 @@ The hooks never block a tool call. Each one takes about 20 ms, and a missing hoo
 **Other ways in**
 
 - `agy plugin install` of the `ruflo-core` Claude Code plugin works too. agy converts it, and the hook script reads agy's events the same way.
-- agy also reads `.agents/skills/`. `npx ruflo@latest init --codex` fills that folder.
+- `npx ruflo@latest init --codex` adds the full skill set to `.agents/skills/`.
 
-**Check it end to end:** from a Ruflo checkout, `node scripts/e2e-antigravity.mjs` sets up a temp project, runs one headless `agy -p` session, and checks that every hook fired. It uses one small model turn, and it prints `SKIP` when agy isn't installed.
+**Check it end to end:** from a Ruflo checkout, `node scripts/e2e-antigravity.mjs` sets up a temp project, runs one headless `agy -p` session, and checks that every hook fired and that agy loaded the skills. It uses one small model turn, and it prints `SKIP` when agy isn't installed.
 
 </details>
 

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ANTIGRAVITY_HOOK_SET,
+  ANTIGRAVITY_SKILLS,
   antigravityHookCommand,
   antigravityMcpAddArgs,
   executeAntigravityInit,
@@ -94,7 +95,7 @@ describe('init --antigravity writes the agy surface', () => {
   });
 
   it('dry run writes nothing', () => {
-    const r = executeAntigravityInit({ targetDir: dir, dryRun: true, registerMcp: true });
+    const r = executeAntigravityInit({ targetDir: dir, dryRun: true, registerMcp: true, skills: false });
     expect(r.filesCreated.length).toBe(3);
     expect(existsSync(path.join(dir, '.agents'))).toBe(false);
     expect(r.mcp.action).toBe('would-register');
@@ -110,6 +111,24 @@ describe('init --antigravity writes the agy surface', () => {
     expect(readJson(log).slice(0, 4)).toEqual(['mcp', 'add', 'ruflo', '--']);
     const bad = executeAntigravityInit({ targetDir: dir, registerMcp: true, agyBin: path.join(dir, 'missing-agy') });
     expect(bad.mcp.action).toBe('failed');
+  });
+
+  it('copies the core skills to .agents/skills, keeping edited ones unless --force', () => {
+    const r = executeAntigravityInit({ targetDir: dir });
+    for (const name of ANTIGRAVITY_SKILLS) {
+      expect(readFileSync(path.join(dir, '.agents/skills', name, 'SKILL.md'), 'utf-8')).toMatch(/^---\nname: /);
+    }
+    expect(r.filesCreated.filter((f) => f.includes(`${path.sep}skills${path.sep}`))).toHaveLength(ANTIGRAVITY_SKILLS.length);
+    const mine = path.join(dir, '.agents/skills', ANTIGRAVITY_SKILLS[0], 'SKILL.md');
+    writeFileSync(mine, 'mine');
+    executeAntigravityInit({ targetDir: dir });
+    expect(readFileSync(mine, 'utf-8')).toBe('mine');
+    executeAntigravityInit({ targetDir: dir, force: true });
+    expect(readFileSync(mine, 'utf-8')).not.toBe('mine');
+    const none = mkdtempSync(path.join(tmpdir(), 'ruflo-agy-noskills-'));
+    executeAntigravityInit({ targetDir: none, skills: false });
+    expect(existsSync(path.join(none, '.agents/skills'))).toBe(false);
+    rmSync(none, { recursive: true, force: true });
   });
 
   it('the MCP command puts args that start with "-" after the -- separator', () => {

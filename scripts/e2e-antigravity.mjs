@@ -45,7 +45,7 @@ try {
   spawnSync('git', ['init', '-q', ws], { stdio: 'ignore' });
   const init = spawnSync(process.execPath, [cli, 'init', '--antigravity'], { cwd: ws, encoding: 'utf-8' });
   check(init.status === 0, 'ruflo init --antigravity exits 0');
-  for (const f of ['.agents/hooks.json', '.agents/ruflo/ruflo-hook.cjs', '.agents/rules/ruflo.md']) {
+  for (const f of ['.agents/hooks.json', '.agents/ruflo/ruflo-hook.cjs', '.agents/rules/ruflo.md', '.agents/skills/swarm-orchestration/SKILL.md']) {
     check(existsSync(path.join(ws, f)), `wrote ${f}`);
   }
 
@@ -57,7 +57,7 @@ try {
     RUFLO_HOOK_SKIP_NPX: '1',
   };
   delete env.RUFLO_MODS_OWNS;
-  const prompt = "Run the shell command 'echo hello' once. Then create a file named notes.txt in the workspace root containing the single word ok. Do nothing else.";
+  const prompt = "Run the shell command 'echo hello' once. Then create a file named notes.txt in the workspace root containing the single word ok. Finally, reply with the exact names of the skills available to you whose names start with swarm-, comma-separated. Do nothing else.";
   const t0 = Date.now();
   const run = spawnSync(agy, ['-p', prompt, '--dangerously-skip-permissions', '--output-format', 'json',
     '--settings', JSON.stringify({ trustedWorkspaces: [ws] })], {
@@ -79,6 +79,9 @@ try {
   check(!!edit && edit.argv[3] === notes && edit.argv.includes('true'), 'post-edit recorded notes.txt');
   check(!!find('modify-bash'), 'PreToolUse run_command reached modify-bash');
   check(!!find('session-end'), 'Stop reached session-end');
+  let reply = '';
+  try { const o = JSON.parse(run.stdout); reply = String(o.result ?? o.response ?? ''); } catch { reply = run.stdout || ''; }
+  check(reply.includes('swarm-orchestration'), 'agy loaded the skills init copied to .agents/skills');
   check(calls.length > 0 && calls.every((c) => c.cwd === ws), 'every hook ran from the workspace root');
   if (failures.length) {
     console.log('\nrecorded calls:\n' + calls.map((c) => JSON.stringify(c)).join('\n'));

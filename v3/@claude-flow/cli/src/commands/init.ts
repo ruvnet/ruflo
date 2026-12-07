@@ -488,7 +488,10 @@ function initAntigravityAction(
   output.writeln(output.bold(`${dryRun ? 'Would write' : 'Wrote'} (${result.filesCreated.length}):`));
   output.printList(result.filesCreated.map(rel));
   if (result.filesSkipped.length > 0) {
-    output.printInfo(`Skipped ${result.filesSkipped.map(rel).join(', ')} — use --force to overwrite`);
+    const skippedSkills = result.filesSkipped.filter((f) => rel(f).startsWith(path.join('.agents', 'skills')));
+    const other = result.filesSkipped.filter((f) => !skippedSkills.includes(f)).map(rel);
+    if (skippedSkills.length > 0) other.push(`${skippedSkills.length} existing skill(s) in .agents/skills`);
+    output.printInfo(`Kept ${other.join(', ')} — use --force to overwrite`);
   }
   output.writeln();
   const mcpCmd = result.mcp.command.join(' ');
@@ -500,7 +503,7 @@ function initAntigravityAction(
   output.writeln(output.bold('Next steps:'));
   output.printList([
     'Trust this folder in agy (it loads workspace hooks only for trusted folders)',
-    'Skills: agy also reads .agents/skills/ — `ruflo init --codex` fills it',
+    'Skills: agy loads .agents/skills/ on its own; `ruflo init --codex` adds the full set',
     'Check: agy mcp list',
   ]);
   return { success: true, data: { adapter: 'antigravity', dryRun, files: result.filesCreated, mcp: result.mcp.action } };

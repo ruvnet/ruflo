@@ -7,6 +7,7 @@
  *     ships, which understands agy's event shape (toolCall/CommandLine/Path)
  *   - .agents/hooks.json — a `ruflo` hook set (other sets are kept)
  *   - .agents/rules/ruflo.md — what Ruflo provides and how to call it
+ *   - .agents/skills/<name>/ — Ruflo's core skills (same SKILL.md format)
  *
  * agy's MCP servers are user-level only (`agy mcp add` writes
  * ~/.gemini/config/mcp_config.json), so registering the Ruflo server is opt-in
@@ -19,6 +20,10 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rufloMcpLaunch, type GrokMcpLaunch } from './grok-generator.js';
+import { SKILLS_MAP } from './executor.js';
+
+/** Skills copied to .agents/skills/ (agy reads the same SKILL.md format). */
+export const ANTIGRAVITY_SKILLS: readonly string[] = [...SKILLS_MAP.core, ...SKILLS_MAP.ecosystem];
 
 export interface AntigravityInitOptions {
   targetDir: string;
@@ -26,8 +31,12 @@ export interface AntigravityInitOptions {
   dryRun?: boolean;
   /** Run `agy mcp add ruflo …` (writes the user's ~/.gemini config). */
   registerMcp?: boolean;
+  /** Copy Ruflo's core skills to .agents/skills/ (default true). */
+  skills?: boolean;
   /** Test seam: the agy executable. */
   agyBin?: string;
+  /** Test seam: the folder holding the packaged skills. */
+  skillsSourceDir?: string;
 }
 
 export interface AntigravityMcpResult {
@@ -170,6 +179,20 @@ export function executeAntigravityInit(options: AntigravityInitOptions): Antigra
     write(['.agents', 'hooks.json'], mergeAntigravityHooks(existing), true);
 
     write(['.agents', 'rules', 'ruflo.md'], antigravityRules(launch), force);
+
+    if (options.skills !== false) {
+      // Packaged skills live in <package>/.claude/skills (templates/antigravity/../..).
+      const source = options.skillsSourceDir
+        ?? path.join(antigravityTemplatesRoot(), '..', '..', '.claude', 'skills');
+      for (const name of ANTIGRAVITY_SKILLS) {
+        const from = path.join(source, name);
+        if (!fs.existsSync(path.join(from, 'SKILL.md'))) continue;
+        const to = path.join(targetDir, '.agents', 'skills', name);
+        if (fs.existsSync(to) && !force) { result.filesSkipped.push(to); continue; }
+        result.filesCreated.push(to);
+        if (!dryRun) fs.cpSync(from, to, { recursive: true, force: true });
+      }
+    }
   } catch (err) {
     result.success = false;
     result.errors.push(err instanceof Error ? err.message : String(err));
