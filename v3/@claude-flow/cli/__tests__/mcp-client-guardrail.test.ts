@@ -58,7 +58,10 @@ vi.mock('../src/ruvector/coverage-tools.js', () => ({ coverageRouterTools: [] })
 // The probe tool — its handler is rewritten per-test. vi.mock is hoisted
 // so we use vi.hoisted to share the mock fn between the factory and the
 // test body without an initialization-order race.
-const { probeHandler } = vi.hoisted(() => ({ probeHandler: vi.fn() }));
+const { probeHandler, guardrailFactoryCalls } = vi.hoisted(() => ({
+  probeHandler: vi.fn(),
+  guardrailFactoryCalls: { count: 0 },
+}));
 vi.mock('../src/mcp-tools/agent-tools.js', () => ({
   agentTools: [
     {
@@ -70,6 +73,20 @@ vi.mock('../src/mcp-tools/agent-tools.js', () => ({
     },
   ],
 }));
+
+// Count guardrail constructions while delegating to the real class. Vite
+// intercepts only ESM imports, so a regression back to a bare `require()`
+// (undefined in the shipped ESM build) leaves this count at 0.
+vi.mock('@claude-flow/security', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@claude-flow/security')>();
+  return {
+    ...actual,
+    createToolOutputGuardrail: (...args: Parameters<typeof actual.createToolOutputGuardrail>) => {
+      guardrailFactoryCalls.count += 1;
+      return actual.createToolOutputGuardrail(...args);
+    },
+  };
+});
 
 // Defer the SUT import until after the mocks are wired.
 import { callMCPTool } from '../src/mcp-client.js';
@@ -106,6 +123,17 @@ describe('callMCPTool — ADR-146 P2 content-boundary guardrail', () => {
     else process.env.CLAUDE_FLOW_STRICT_GUARDRAIL = ORIG_STRICT;
   });
 
+  it('strict mode: loads the guardrail through an ESM import, not require()', async () => {
+    process.env.CLAUDE_FLOW_STRICT_GUARDRAIL = 'true';
+    probeHandler.mockResolvedValueOnce({ safeField: 'plain text' });
+
+    await callMCPTool('probe', {});
+
+    // A bare require() bypasses Vite's module graph, so it would leave this at 0.
+    // The shipped CLI is `"type": "module"`, where require() is undefined.
+    expect(guardrailFactoryCalls.count).toBe(1);
+  });
+
   it('legacy mode (default): returns the tool result unchanged', async () => {
     delete process.env.CLAUDE_FLOW_STRICT_GUARDRAIL;
     const payload = {
@@ -127,7 +155,9 @@ describe('callMCPTool — ADR-146 P2 content-boundary guardrail', () => {
     });
 
     const got = (await callMCPTool('probe', {})) as Record<string, unknown>;
-    expect(String(got.content)).toMatch(/^<rejected-by-guardrail tool="probe"/);
+    expect(String(got.content)).toMatch(
+      /^<rejected-by-guardrail tool="probe" category=instruction-override>/,
+    );
     expect(got.safeField).toBe('untouched value');
     expect(got.meta).toEqual({ tokens: 42 });
   });

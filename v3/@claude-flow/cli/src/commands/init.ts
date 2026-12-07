@@ -28,6 +28,7 @@ import {
   shouldOfferEnrollment,
 } from '../funnel/enrollment.js';
 import { commandExists } from '../services/harness-hosts.js';
+import { executeAntigravityInit } from '../init/antigravity-generator.js';
 import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
 import { cliDependencySpec, ourSpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
 import { channelFromFlags, repinAction, repinCommand, reportProvenance } from './init-repin.js';
@@ -467,6 +468,45 @@ async function maybeInstallSkillsSh(ctx: CommandContext): Promise<void> {
   } catch {
     // Skills.sh registration is a bonus, never a requirement — swallow everything.
   }
+}
+
+// Google Antigravity CLI (agy) host initialization
+function initAntigravityAction(
+  ctx: CommandContext,
+  options: { force: boolean; dryRun: boolean; registerMcp: boolean }
+): CommandResult {
+  const { force, dryRun, registerMcp } = options;
+  output.writeln();
+  output.writeln(output.bold(dryRun ? 'Antigravity init (dry run — nothing is written)' : 'Initializing RuFlo for Google Antigravity (agy)'));
+  output.writeln();
+  const result = executeAntigravityInit({ targetDir: ctx.cwd, force, dryRun, registerMcp });
+  if (!result.success) {
+    for (const err of result.errors) output.printError(err);
+    return { success: false, exitCode: 1, message: 'Antigravity init failed' };
+  }
+  const rel = (f: string) => (path.relative(ctx.cwd, f).startsWith('..') ? f : path.relative(ctx.cwd, f));
+  output.writeln(output.bold(`${dryRun ? 'Would write' : 'Wrote'} (${result.filesCreated.length}):`));
+  output.printList(result.filesCreated.map(rel));
+  if (result.filesSkipped.length > 0) {
+    const skippedSkills = result.filesSkipped.filter((f) => rel(f).startsWith(path.join('.agents', 'skills')));
+    const other = result.filesSkipped.filter((f) => !skippedSkills.includes(f)).map(rel);
+    if (skippedSkills.length > 0) other.push(`${skippedSkills.length} existing skill(s) in .agents/skills`);
+    output.printInfo(`Kept ${other.join(', ')} — use --force to overwrite`);
+  }
+  output.writeln();
+  const mcpCmd = result.mcp.command.join(' ');
+  if (result.mcp.action === 'registered') output.printSuccess('Registered the ruflo MCP server with agy (user config)');
+  else if (result.mcp.action === 'failed') output.printWarning(`agy mcp add failed: ${result.mcp.error}. Run it yourself: ${mcpCmd}`);
+  else if (result.mcp.action === 'would-register') output.printInfo(`Would run: ${mcpCmd}`);
+  else output.printInfo(`MCP is user-level in agy. To add Ruflo's tools: ${mcpCmd}  (or re-run with --antigravity-mcp)`);
+  output.writeln();
+  output.writeln(output.bold('Next steps:'));
+  output.printList([
+    'Trust this folder in agy (it loads workspace hooks only for trusted folders)',
+    'Skills: agy loads .agents/skills/ on its own; `ruflo init --codex` adds the full set',
+    'Check: agy mcp list',
+  ]);
+  return { success: true, data: { adapter: 'antigravity', dryRun, files: result.filesCreated, mcp: result.mcp.action } };
 }
 
 // Grok Build host initialization (ADR-402)
@@ -1173,6 +1213,7 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const codexMode = ctx.flags.codex as boolean;
   const dualMode = ctx.flags.dual as boolean;
   const grokMode = ctx.flags.grok as boolean;
+  const antigravityMode = ctx.flags.antigravity === true || ctx.flags.agy === true;
 
   // ADR-545 — upgrade path for an existing project; writes nothing else.
   if (ctx.flags.repin === true) return repinAction(ctx);
@@ -1186,11 +1227,20 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
     });
   }
 
+  // Google Antigravity CLI (agy) — .agents/hooks.json + shim + rules
+  if (antigravityMode) {
+    return initAntigravityAction(ctx, {
+      force,
+      dryRun: ctx.flags.dryRun === true || ctx.flags['dry-run'] === true,
+      registerMcp: ctx.flags.antigravityMcp === true || ctx.flags['antigravity-mcp'] === true,
+    });
+  }
+
   // #4994 — only the Grok path implements a preview. For every other mode
   // --dry-run used to be silently ignored and a real init ran (project scaffold,
   // $HOME/.codex, mods enable). Refuse to write anything instead.
   if (ctx.flags.dryRun === true || ctx.flags['dry-run'] === true) {
-    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok; remove --dry-run to run init.');
+    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok or --antigravity; remove --dry-run to run init.');
     return { success: true, data: { dryRun: true, written: [] } };
   }
 
@@ -2081,6 +2131,18 @@ export const initCommand: Command = {
       default: false,
     },
     {
+      name: 'antigravity',
+      description: 'Initialize for Google Antigravity CLI (agy): .agents/hooks.json, hook shim, rules',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'antigravity-mcp',
+      description: 'With --antigravity: also run `agy mcp add ruflo …` (writes your user agy config; off by default)',
+      type: 'boolean',
+      default: false,
+    },
+    {
       name: 'grok-statusline',
       description: 'With --grok: also merge the Ruflo status row into ~/.grok/config.toml (user file; off by default)',
       type: 'boolean',
@@ -2088,7 +2150,7 @@ export const initCommand: Command = {
     },
     {
       name: 'dry-run',
-      description: 'List the files init would write (--grok); for other modes write nothing and exit',
+      description: 'List the files init would write (--grok, --antigravity); for other modes write nothing and exit',
       type: 'boolean',
       default: false,
     },
@@ -2153,6 +2215,8 @@ export const initCommand: Command = {
     { command: 'claude-flow init upgrade --verbose', description: 'Show detailed upgrade info' },
     { command: 'claude-flow init --codex', description: 'Initialize for OpenAI Codex (AGENTS.md)' },
     { command: 'claude-flow init --codex --full', description: 'Codex init with all canonical packaged skills' },
+    { command: 'claude-flow init --antigravity', description: 'Initialize for Google Antigravity CLI (agy hooks + rules)' },
+    { command: 'claude-flow init --antigravity --antigravity-mcp', description: 'Also register the ruflo MCP server with agy' },
     { command: 'claude-flow init --grok', description: 'Initialize for Grok Build (.grok/, team bus, ADR-402)' },
     { command: 'claude-flow init --grok --force', description: 'Overwrite existing Grok host files' },
     { command: 'claude-flow init --grok --dry-run', description: 'Show what init --grok would write' },

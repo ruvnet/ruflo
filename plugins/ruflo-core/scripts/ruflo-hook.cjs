@@ -522,6 +522,56 @@ function isCodexPluginHost(event) {
 }
 
 /**
+ * Google Antigravity CLI (`agy`). Its hooks.json events are not Claude Code
+ * shaped: a tool call arrives as `toolCall: {id, name, args}` with the
+ * built-in tool names (`run_command`, `write_file`, ...) and PascalCase args
+ * (`CommandLine`, `Path`), the output as `result`, the session as
+ * `conversationId`. agy sets ANTIGRAVITY_CONVERSATION_ID for every hook it
+ * runs; plugin hooks also get PLUGIN_ROOT/PLUGIN_DATA (not CLAUDE_PLUGIN_ROOT)
+ * and run with the plugin's own folder as cwd. Verified on agy 1.5.25.
+ */
+function isAntigravityHost(event, env = process.env) {
+  if (envValue(env, 'ANTIGRAVITY_CONVERSATION_ID')) return true;
+  return !!(event && typeof event === 'object' && event.toolCall && typeof event.toolCall === 'object' &&
+    typeof event.conversationId === 'string' && typeof event.hookEventName === 'string');
+}
+
+/** File-path argument names agy's file tools use. */
+const ANTIGRAVITY_PATH_ARGS = ['Path', 'TargetFile', 'AbsolutePath', 'FilePath', 'File'];
+
+/**
+ * Map an agy hook event onto the Claude Code fields the rest of this shim
+ * reads (tool_input.command / file_path, tool_response.exit_code, session_id).
+ * A failed tool becomes PostToolUseFailure, which agy has no separate event for.
+ */
+function normalizeAntigravityEvent(event) {
+  const call = event?.toolCall && typeof event.toolCall === 'object' ? event.toolCall : {};
+  const args = call.args && typeof call.args === 'object' ? call.args : {};
+  const toolInput = {};
+  if (typeof args.CommandLine === 'string') toolInput.command = args.CommandLine;
+  const filePath = ANTIGRAVITY_PATH_ARGS.map((k) => args[k]).find((v) => typeof v === 'string' && v);
+  if (filePath) toolInput.file_path = filePath;
+  const result = typeof event?.result === 'string' ? event.result : '';
+  const error = typeof event?.error === 'string' ? event.error : '';
+  const exitMatch = /Command exited with code (-?\d+)/.exec(result);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : (error ? 1 : 0);
+  let hookEventName = event?.hookEventName;
+  if (hookEventName === 'PostToolUse' && (error || exitCode !== 0)) hookEventName = 'PostToolUseFailure';
+  const workspace = Array.isArray(event?.workspacePaths) ? event.workspacePaths.find((p) => typeof p === 'string') : undefined;
+  return {
+    hook_event_name: hookEventName,
+    session_id: event?.conversationId,
+    ...(call.id ? { tool_use_id: call.id } : {}),
+    ...(call.name ? { tool_name: call.name } : {}),
+    tool_input: toolInput,
+    tool_response: { exit_code: exitCode },
+    ...(error ? { error: /^Exit code \d/.test(error) ? error : `Exit code ${exitCode || 1}: ${error}` } : {}),
+    ...(workspace ? { cwd: workspace } : {}),
+    host: 'antigravity',
+  };
+}
+
+/**
  * PreCompact guidance text — matches the bash `echo` lines verbatim.
  * Not a CLI call at all; pure stdout guidance for the transcript/context.
  */
@@ -589,8 +639,16 @@ function main() {
     done();
   }
 
-  const stdinData = readStdinRaw();
-  const event = parseEventJson(stdinData);
+  let stdinData = readStdinRaw();
+  let event = parseEventJson(stdinData);
+  const antigravity = isAntigravityHost(event);
+  if (antigravity) {
+    event = normalizeAntigravityEvent(event);
+    stdinData = JSON.stringify(event);
+    // agy runs plugin hooks inside the plugin folder; the project is the
+    // event's workspace (projectCwd() still checks it is an absolute dir).
+    if (!envValue(process.env, 'CLAUDE_PROJECT_DIR') && event.cwd) process.env.CLAUDE_PROJECT_DIR = event.cwd;
+  }
 
   if ((subcommand === 'post-edit' || subcommand === 'session-end') &&
       !claimSideEffectEvent(subcommand, stdinData, event)) {
@@ -631,7 +689,8 @@ function main() {
   // Codex unconditional allow is exit 0 with empty stdout (#2816).
   if (subcommand === 'modify-bash' || subcommand === 'modify-file') {
     invokeCli(subcommand, [], stdinData);
-    if (!isCodexPluginHost(event)) {
+    // agy reads `{"decision": ...}`; empty stdout is its "no opinion" allow.
+    if (!antigravity && !isCodexPluginHost(event)) {
       process.stdout.write('{"permission":"allow"}');
     }
     done();
@@ -654,4 +713,4 @@ if (process.env.RUFLO_HOOK_UNIT_TEST !== '1') {
   main();
 }
 
-module.exports = { acquireSlot, backgroundEnabled, commandRecordingOff, escapeCmdArg, projectCwd, invokeHook, npxPrefix, resolveCommandPath, resolveInvocation, resolveNpmShim };
+module.exports = { acquireSlot, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, normalizeAntigravityEvent, projectCwd, invokeHook, npxPrefix, resolveCommandPath, resolveInvocation, resolveNpmShim };

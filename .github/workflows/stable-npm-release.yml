@@ -191,6 +191,16 @@ jobs:
           fs.mkdirSync('v3/@claude-flow/cli/plugins', { recursive: true });
           fs.cpSync('plugins/ruflo-metaharness', target, { recursive: true });
           NODE
+          # #5289: `ruflo tui` loads plugins/ruflo-console/dist/tui.mjs from the CLI's
+          # own install. prepare-publish.mjs builds it, but this job packs with
+          # --ignore-scripts, so build it here (esbuild alone, as e2e-host-matrix does).
+          esbuild_dir="$RUNNER_TEMP/esbuild-tui"
+          mkdir -p "$esbuild_dir"
+          npm install --prefix "$esbuild_dir" --ignore-scripts --no-audit --no-fund esbuild@0.27.2
+          rm -rf v3/@claude-flow/cli/plugins/ruflo-console
+          RUFLO_ESBUILD_DIR="$esbuild_dir" node plugins/ruflo-console/scripts/build-tui.mjs \
+            --outfile v3/@claude-flow/cli/plugins/ruflo-console/dist/tui.mjs
+          test -s v3/@claude-flow/cli/plugins/ruflo-console/dist/tui.mjs
           # npm resolves relative README URLs against repository.directory, so the
           # cli and ruflo pages need absolute URLs pinned to this commit.
           node --input-type=module - <<'NODE'
@@ -284,6 +294,8 @@ jobs:
             npm ls --all || echo "::warning::npm ls reports an invalid dependency tree (see #5047)"
             node node_modules/@claude-flow/cli/bin/cli.js --version
             node node_modules/@claude-flow/cli/bin/cli.js policy status
+            # #5289: the package must carry the console bundle `ruflo tui` loads.
+            test -s node_modules/@claude-flow/cli/plugins/ruflo-console/dist/tui.mjs
             node --input-type=module - <<'NODE'
           const base = './node_modules/@claude-flow/cli/node_modules/@claude-flow';
           const security = await import(base + '/security/dist/index.js');
@@ -566,6 +578,8 @@ jobs:
             npm ls --all || echo "::warning::npm ls reports an invalid dependency tree (see #5047)"
             node node_modules/@claude-flow/cli/bin/cli.js --version
             node node_modules/@claude-flow/cli/bin/cli.js policy status
+            # #5289: the package must carry the console bundle `ruflo tui` loads.
+            test -s node_modules/@claude-flow/cli/plugins/ruflo-console/dist/tui.mjs
             node --input-type=module - <<'NODE'
           const base = './node_modules/@claude-flow/cli/node_modules/@claude-flow';
           const security = await import(base + '/security/dist/index.js');
