@@ -819,6 +819,56 @@ The **Intelligence Loop** (ADR-050) automates this cycle through hooks. Each ses
 
 </details>
 
+<details>
+<summary>🛰️ <strong>Google Antigravity CLI (agy) Support</strong> — hooks, rules and MCP for <code>agy</code></summary>
+
+Ruflo can run its learning hooks and MCP tools inside Google's Antigravity CLI (`agy`). agy reads a project's `.agents/` folder, and `init --antigravity` fills it.
+
+```bash
+# Set up the current project for agy (alias: --agy)
+npx ruflo@latest init --antigravity
+
+# Preview without writing anything
+npx ruflo@latest init --antigravity --dry-run
+
+# Also register Ruflo's MCP server with agy
+npx ruflo@latest init --antigravity --antigravity-mcp
+```
+
+**What it writes**
+
+| File | Purpose |
+|------|---------|
+| `.agents/hooks.json` | A hook set named `ruflo`. Any other hook sets already in the file are kept. |
+| `.agents/ruflo/ruflo-hook.cjs` | The hook script the `ruflo` set runs. It is refreshed on every run. |
+| `.agents/rules/ruflo.md` | Tells agy what Ruflo provides and how to call it. It is kept if you edited it; use `--force` to replace it. |
+| `.agents/skills/<name>/` | Ruflo's 12 core skills (swarm, hooks, verification, graph-mincut, injection-defense, …). agy loads them with no extra setup. Skills you edited are kept unless you pass `--force`. |
+
+**What the hooks record**
+
+| agy event | Tool | Ruflo hook |
+|-----------|------|------------|
+| `PreToolUse` | `run_command` / file-writing tools | `modify-bash` / `modify-file` |
+| `PostToolUse` | `run_command` | `post-command`, with the command, exit code and success |
+| `PostToolUse` | `write_file`, `replace_file_content`, … | `post-edit`, with the file path and success |
+| `Stop` | — | `session-end` |
+
+The hooks never block a tool call. Each one takes about 20 ms, and a missing hook script exits quietly.
+
+**Two things to know about agy**
+
+- **Trust the folder.** agy loads a workspace's hooks only when the folder is trusted. Trust it when agy asks. For a single headless run, pass `--settings '{"trustedWorkspaces":["/path/to/project"]}'`, which does not change your saved settings.
+- **MCP servers are per-user.** `agy mcp add` writes `~/.gemini/config/mcp_config.json`, not the project. That's why registering needs `--antigravity-mcp`; without it, init prints the exact `agy mcp add ruflo -- …` command. Check it with `agy mcp list`.
+
+**Other ways in**
+
+- `agy plugin install` of the `ruflo-core` Claude Code plugin works too. agy converts it, and the hook script reads agy's events the same way.
+- `npx ruflo@latest init --codex` adds the full skill set to `.agents/skills/`.
+
+**Check it end to end:** from a Ruflo checkout, `node scripts/e2e-antigravity.mjs` sets up a temp project, runs one headless `agy -p` session, and checks that every hook fired and that agy loaded the skills. It uses one small model turn, and it prints `SKIP` when agy isn't installed.
+
+</details>
+
 ### Basic Usage
 
 ```bash

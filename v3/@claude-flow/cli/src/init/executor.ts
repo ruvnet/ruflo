@@ -58,7 +58,7 @@ async function withInstallManifest<T>(targetDir: string, fn: () => Promise<T>): 
 /**
  * Skills to copy based on configuration
  */
-const SKILLS_MAP: Record<string, string[]> = {
+export const SKILLS_MAP: Record<string, string[]> = {
   core: [
     'swarm-orchestration',
     'swarm-advanced',
