@@ -216,6 +216,22 @@ fix); flagged as a small, self-contained candidate for a future memory
 night. Separately re-confirmed: 2026-11-18's Darwin-tuned cache-eviction
 weight is still not in production defaults (governance item, unchanged).
 
+## Publishing Blocker (disclosed, not resolved)
+
+CI's `Plugin package install-safety` job now red for a different, expected
+reason: the `@claude-flow/memory` version bump (3.4.2→3.4.3, required
+because this PR changes that non-bundled leaf's source — confirmed by
+`audit-leaf-package-publish.mjs`) can't satisfy the live-registry check
+(`audit-leaf-versions-published.mjs`) until a human actually publishes
+`@claude-flow/memory@3.4.3` to npm — the same ADR/#4303 precedent
+CLAUDE.md's own publishing rules describe, and a separate,
+explicitly-authorized step (signing keys, authenticated npm session) this
+session cannot and should not perform on its own. Flagged on the PR
+rather than worked around. **This is expected for every future dream-cycle
+PR that bumps a non-bundled leaf's version** — a real, recurring release
+gap worth a human decision (e.g. a CI exception for draft PRs, or a
+faster leaf-publish cadence), not a one-off.
+
 ## Recommended Next Steps
 
 1. **Fix `HNSWIndex.getStats().buildTime`** (scan finding above) — small,
