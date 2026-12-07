@@ -17,7 +17,9 @@ import type { InstallManifest } from '../init/install-manifest.js';
 import { output } from '../output.js';
 
 /** Server keys init has used for ruflo's own MCP server (#2206, #2369, #2612). */
-const RUFLO_MCP_KEYS = ['claude-flow', 'ruflo', 'claude-flow@alpha', 'claude-flow@v3alpha'];
+// Legacy dist-tag keys older inits wrote (same list writeMCPConfig treats as stale).
+const LEGACY_MCP_KEYS = ['claude-flow@alpha', 'claude-flow@v3alpha'];
+const RUFLO_MCP_KEYS = ['claude-flow', 'ruflo', ...LEGACY_MCP_KEYS];
 /** Other servers some init presets add; they run third-party packages, so they are only reported. */
 const PRESET_MCP_KEYS = ['ruv-swarm', 'flow-nexus'];
 const RUFLO_PACKAGE_TOKEN = /^(?:ruflo|claude-flow|@claude-flow\/cli)(?:@\S*)?$/;
