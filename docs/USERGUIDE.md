@@ -3110,12 +3110,14 @@ Real-world scenarios and pre-built workflows for common tasks.
 
 ## 🧠 Infinite Context & Memory Optimization
 
-Ruflo eliminates Claude Code's context window ceiling with a real-time memory management system that archives, optimizes, and restores conversation context automatically.
+This section describes an experimental context-archiving helper that lives in the ruflo repository. It is **not** part of what `npx ruflo init` installs; see the note inside the section.
 
 <details>
 <summary>♾️ <strong>Context Autopilot</strong> — Never lose context to compaction again</summary>
 
-> **Not installed by `ruflo init`.** This section describes the ruflo repository's own setup. The helper it uses, `.claude/helpers/context-persistence-hook.mjs`, lives in the [ruflo repo](https://github.com/ruvnet/ruflo/tree/main/.claude/helpers) and is not in the npm package, so `init` never writes it and no installed code reads the `CLAUDE_FLOW_CONTEXT_AUTOPILOT` settings below. What `init` does wire is simpler: both `PreCompact` matchers (`manual` and `auto`) run `hook-handler.cjs session-end`, which ends the session before compaction and does not block it. To use the Context Autopilot in your own project, copy that helper from the repo into `.claude/helpers/` and point your `UserPromptSubmit`, `PreCompact` and `SessionStart` hooks at it yourself. (Not to be confused with `ruflo autopilot`, the unrelated swarm-completion command, which does ship.)
+> **Not installed by `ruflo init`.** The helper this section describes, `.claude/helpers/context-persistence-hook.mjs`, exists only in the [ruflo repository](https://github.com/ruvnet/ruflo/blob/main/.claude/helpers/context-persistence-hook.mjs). It is not in the npm package, `init` never writes it, and no hook in `init`'s settings (or in the repository's own `.claude/settings.json`) calls it, so nothing reads the `CLAUDE_FLOW_CONTEXT_AUTOPILOT` settings below and the `status` command fails with "module not found" in a normal project. What `init` does wire is simpler: both `PreCompact` matchers (`manual` and `auto`) run `hook-handler.cjs session-end`, which ends the session before compaction and does not block it.
+>
+> Treat the rest of this section as a design description (ADR-051), not a shipped feature. The helper takes the subcommands `user-prompt-submit`, `pre-compact`, `session-start` and `status`, and needs `better-sqlite3` for the SQLite tier. Wiring it into your own hooks by hand is untested. (Not to be confused with `ruflo autopilot`, the unrelated swarm-completion command, which does ship.)
 
 ### The Problem
 
@@ -4266,7 +4268,7 @@ Skills are **reusable workflows** that combine agents, hooks, and patterns into 
 |-------|--------------|-------------|
 | `pair-programming` | Driver/navigator modes, TDD, real-time verification | Collaborative coding |
 | `verification-quality` | Truth scoring, automatic rollback (0.95 threshold) | Quality assurance |
-| `stream-chain` | JSON pipeline chaining for multi-agent workflows (opt-in: `ruflo init skills --legacy`) | Data transformation |
+| `stream-chain` | JSON pipeline chaining for multi-agent workflows (legacy, opt-in via `ruflo init skills --legacy`; its CLI examples do not run in v3) | Data transformation |
 | `skill-builder` | Create new skills with YAML frontmatter | Extending the system |
 | `hooks-automation` | Pre/post hooks, Git integration, memory coordination | Workflow automation |
 | `sparc-methodology` | Specification, Pseudocode, Architecture, Refinement, Completion | Structured development |
@@ -5915,7 +5917,7 @@ Flow Nexus is a **cloud platform** for deploying and scaling Ruflo beyond your l
 | `/flow-nexus-swarm` | Deploy swarms to cloud with event-driven workflows |
 | `/flow-nexus-neural` | Train neural networks on distributed infrastructure |
 
-Flow Nexus is reached through these Claude Code skills and the separate `flow-nexus` MCP server. There is no `ruflo nexus` shell command. The skills are not installed by default: install them with `npx ruflo@latest init skills --all`, or pick "Flow Nexus" in `npx ruflo@latest init --wizard`.
+Flow Nexus is reached through these Claude Code skills and the separate `flow-nexus` MCP server. There is no `ruflo nexus` shell command. The skills are not installed by default: install them with `npx ruflo@latest init skills --all`, or pick "Flow Nexus" in `npx ruflo@latest init wizard`.
 
 ### Cloud Swarm Deployment
 
@@ -5954,14 +5956,17 @@ steps:
 
 ```bash
 # 1. Sign up at flow-nexus.io
-# 2. Add the Flow Nexus MCP server to Claude Code
+# 2. Register and log in
+npx flow-nexus@latest register
+npx flow-nexus@latest login
+
+# 3. Add the Flow Nexus MCP server to Claude Code
 claude mcp add flow-nexus -- npx -y flow-nexus@latest mcp start
 
-# 3. Install the Flow Nexus skills
+# 4. Install the Flow Nexus skills
 npx ruflo@latest init skills --all
 
-# 4. In Claude Code, log in and deploy
-/flow-nexus-platform
+# 5. In Claude Code, deploy
 /flow-nexus-swarm
 ```
 
@@ -5974,7 +5979,7 @@ npx ruflo@latest init skills --all
 
 Stream-Chain enables **sequential processing** where the output of one agent becomes the input of the next.
 
-> **Claude Code skill only.** There is no `ruflo stream-chain` shell command (`npx ruflo stream-chain ...` answers `Unknown command`). Stream-Chain is the `/stream-chain` skill, which `init` does not install by default because it documents v2-era verbs; add it with `npx ruflo@latest init skills --legacy`. The pipeline below describes what the skill asks Claude to do.
+> **Not available as a command in v3.** There is no `ruflo stream-chain` shell command (`npx ruflo stream-chain ...` answers `Unknown command`; see [#642](https://github.com/ruvnet/ruflo/issues/642)). A `/stream-chain` skill exists, but `init` does not install it by default because its own examples call the same missing `stream-chain run` / `stream-chain pipeline` commands. You can still add it with `npx ruflo@latest init skills --legacy` and follow its prompts by hand. The rest of this section describes the pipeline design, not a shipped command.
 
 ### Pipeline Concept
 
@@ -6033,7 +6038,7 @@ stages:
 
 ### Running Pipelines
 
-Give the `/stream-chain` skill the stages and the input in Claude Code, for example: `/stream-chain research → design → implement → test → review: Add user dashboard with analytics`. There is no CLI for creating, running or monitoring pipelines.
+There is no CLI for creating, running or monitoring pipelines in v3. For sequential multi-agent work today, use a swarm or a workflow (`npx ruflo@latest workflow --help`).
 
 ### Use Cases
 
@@ -6305,7 +6310,7 @@ const consensus = calculateSecurityConsensus(assessments);
 | Block PII in outputs | Post-task validation | `aidefence_has_pii` |
 | Learn from detections | Feedback loop | `aidefence_learn` |
 | Audit security events | Regular review | `security defend --stats` |
-| Update patterns | Pull from store | `transfer store-download --id security-essentials` |
+| Update patterns | Pull from store | `transfer-store download --name security-essentials` |
 
 </details>
 
