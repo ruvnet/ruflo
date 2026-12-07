@@ -491,7 +491,7 @@ jobs:
           fi
 
       - name: Upload Report
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: verification-report
           path: verification.json
