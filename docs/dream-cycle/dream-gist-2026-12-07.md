@@ -121,6 +121,33 @@ baseline-vs-candidate — repo convention for this bug class.
   escalation loop's early-exit (`filtered.length >= k`) is the literal
   stated acceptance criterion, not a disguised shortcut.
 
+## Adversarial Critique
+
+An independent fresh-context critic reproduced every load-bearing number
+in this report from scratch (own `git show` reconstruction of the
+pre-fix file to re-run the stash-isolated baseline, since the diff was
+already committed by the time of review): candidate 6/6, baseline 4
+failed/2 passed exactly on the 4 discriminating tests, full suite
+757/758 with the same 1 pre-existing root-execution-environment failure,
+`tsc --noEmit` clean, zero in-repo callers. No test weakening, no
+gold-data tampering, no vacuous assertions. Independently stress-tested
+termination (k=0, empty index, k>n, negative k, duplicate ids, a
+2000-node single-match-filter case) — no hangs, worst case 7ms.
+**Verdict: CONFIRMED-WITH-CAVEATS**:
+1. Zero production reachability today (already disclosed above).
+2. **New finding**: negative `k` is unvalidated — inherited from
+   `search()`'s `candidates.slice(0, k)`, which on a negative `k` returns
+   a nonsensical non-empty, non-`k`-sized slice (JS `Array.slice`'s
+   "drop from the end" semantics) instead of `[]` or a thrown error.
+   Pre-existing in `search()`, not introduced or worsened by tonight's
+   fix — flagged as a separate, small follow-up (input validation at
+   the `search()`/`searchWithFilters()` boundary), not fixed tonight.
+3. Worst case now does up to 4 full HNSW traversals per call (vs. 1
+   before) under a highly selective filter — an intentional, disclosed
+   correctness-over-latency tradeoff, matching the Darwin lineage's own
+   finding that cost/latency, not recall, is where further tuning headroom
+   exists.
+
 ## Darwin Results
 
 `searchWithFilters`'s new escalation loop has 3 real tunable parameters
