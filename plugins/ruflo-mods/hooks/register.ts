@@ -7,7 +7,7 @@ import { registerCompactSnapshot } from './compact-snapshot'
 import { registerContextDelegate } from './context-delegate'
 import { registerCost } from './cost'
 import { registerDelivery } from './delivery'
-import { registerDescribe } from './describe'
+import { registerDescribe, registerLanguageHints } from './describe'
 import { registerGuard } from './guard'
 import { createGuidance } from './guidance'
 import { registerLearn } from './learn'
@@ -50,6 +50,7 @@ export const register: Register = (on, options) => {
   registerLearn(on, state, guidance)
   registerCost(on, state, opts)
   if (opts.toolHints) registerDescribe(on, state)
+  if (opts.translatePrompts) registerLanguageHints(on)
   if (opts.agentTrim) registerAgents(on, state, opts)
   state.agentModels.types = opts.agentModels.size
   if (opts.agentModels.size > 0) registerAgentModels(on, opts.agentModels, state.agentModels)

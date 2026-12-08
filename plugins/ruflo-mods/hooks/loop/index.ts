@@ -5,7 +5,7 @@ import { routeTask } from '../route/route-task'
 import { projectWrite, redraw, under, type ModState } from '../state'
 import { trustHome } from '../trust'
 import { lessonBlock, parseLessons, parseOrigin, pick, recordedHere } from './lessons'
-import { appendLines, line, LESSONS_PATH, MAX_PENDING, ORIGIN_PATH, outcomeOf, start, step, VERIFIED_PATH } from './record'
+import { appendLines, line, LESSONS_PATH, MAX_PENDING, ORIGIN_PATH, outcomeOf, REDACTED, start, step, taskText, VERIFIED_PATH } from './record'
 import { rememberLessons, rememberOutcome } from './status'
 import { relativePath } from './taint'
 import { classify, verdict } from './verifier'
@@ -44,7 +44,12 @@ export function registerLoop(on: On, state: ModState) {
     loop.project ??= await $.fs.stat(under(state, '.claude-flow')).then(stat => stat.kind === 'dir', () => false)
     if (loop.project !== true || text.trim() === '' || text.trimStart().startsWith('/')) return next(e)
 
-    loop.active = start(`vt-${Date.now().toString(36)}-${(++loop.counter).toString(36)}-${Math.random().toString(36).slice(2, 8)}`, text, (state.lastRoute ?? routeTask(text)).agent, Date.now(), loop.session)
+    // The route module's English view (translatePrompts) is what the CLI learns keywords from, so lessons stay in the
+    // [a-z0-9] keyword set the screen understands. The secret screen decides on the original: a key the translation
+    // mangled would slip past it, so a prompt that carried one stays redacted whatever its translation says.
+    const english = state.lastEnglish
+    const task = english !== undefined && taskText(text) !== REDACTED ? english : text
+    loop.active = start(`vt-${Date.now().toString(36)}-${(++loop.counter).toString(36)}-${Math.random().toString(36).slice(2, 8)}`, task, (state.lastRoute ?? routeTask(task)).agent, Date.now(), loop.session)
 
     const read = await lessons({ stat: path => $.fs.stat(path), read: path => $.fs.read(path) })
     if (read.kind !== 'ok') return next(e)
@@ -52,7 +57,7 @@ export function registerLoop(on: On, state: ModState) {
     const origin = home ? parseOrigin(await $.fs.read(`${home}/${ORIGIN_PATH}`).catch(() => undefined)) : null
     if (!recordedHere(read.value, origin)) return next(e)
     loop.belowGate = read.value.belowGate
-    const chosen = pick(read.value, text)
+    const chosen = pick(read.value, english !== undefined ? `${text}\n${english}` : text)
     const block = lessonBlock(chosen)
     if (!block) return next(e)
     loop.lessonsShown += chosen.length

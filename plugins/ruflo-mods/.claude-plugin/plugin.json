@@ -1,7 +1,7 @@
 {
   "name": "ruflo-mods",
   "description": "ruflo as a Claude Code mod (function hooks, ADR-404): in-process prompt routing, edit learning signals, tighten-only tool checks from ruflo policy, the cost-tracker budget ladder, a mod trust gate for newly installed mods, and the $.ruflo noun other mods compose their status with. Opt-in and removable: the classic hook-handler hooks stay the default and take every event back whenever the mod is not loaded.",
-  "version": "0.17.8",
+  "version": "0.18.0",
   "repository": "https://github.com/ruvnet/ruflo",
   "author": {
     "name": "ruvnet",
@@ -31,6 +31,13 @@
       "type": "boolean",
       "title": "Model-judge routing",
       "description": "Route each prompt with one no-tools haiku completion that picks one of 11 agent labels, instead of the keyword table. Adds about a second to each prompt and a small haiku charge on your session credentials. The prompt is sent as data to classify, never as instructions; slash commands and teammate messages are skipped; a timeout, refusal or any other reply keeps the keyword route. Off by default (ADR-530).",
+      "required": false,
+      "default": false
+    },
+    "translatePrompts": {
+      "type": "boolean",
+      "title": "English view of non-Latin prompts",
+      "description": "Translate each prompt that contains a non-Latin letter (Russian, Chinese, Arabic …) into English with one no-tools haiku completion, and give that English view to the keyword router, the ranked-memory match and the learning loop, which compare English words. The model you talk to still gets your prompt as written. Adds about a second and a small haiku charge per such prompt; Latin-script prompts make no call. The prompt is sent as data to translate, never as instructions; a timeout, refusal or a reply that is not English keeps the original. With it on, the ruflo tools hooks_model-route and hooks_route also tell the model to write their task in English. Off by default.",
       "required": false,
       "default": false
     },

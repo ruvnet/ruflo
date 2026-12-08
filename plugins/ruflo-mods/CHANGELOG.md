@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.18.0 — 2026-12-08
+- feat: `translatePrompts` (off by default) gives the word matchers an English view of each prompt that contains a non-Latin letter and at least three words (one no-tools haiku call, run alongside `routeJudge`). The keyword router, the ranked-memory match and the learning loop (the trajectory task and the lesson pick) compare English words, so a Russian, Chinese or Arabic prompt matched none of them; on 20 real Russian prompts the right memory entry was recalled for 12 of 15 instead of 1. The model still gets the prompt as written, the secret screen decides on the original, and a timeout, refusal or non-English reply keeps the original. With the option on, `hooks_model-route` and `hooks_route` also tell the model to write their task in English.
+
 ## 0.17.8 — 2026-12-06
 - fix: recall keeps non-Latin words (#5192, from #5175 by @dskarasev). The ranked-memory tokenizer kept only `a-z0-9`, so a Russian, Hindi or Thai prompt reduced to nothing and recalled no lessons. Letters, numbers and combining marks in any script are now kept; entries stored before this change match once they are re-learned.
 
