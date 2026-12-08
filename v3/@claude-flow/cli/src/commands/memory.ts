@@ -1616,7 +1616,7 @@ const cleanupCommand: Command = {
         ],
         data: [
           { category: 'Expired (TTL)', count: result.candidates.expired },
-          { category: 'Stale (unused)', count: result.candidates.stale },
+          { category: 'Stale (age)', count: result.candidates.stale },
           { category: 'Low Quality', count: result.candidates.lowQuality },
           { category: output.bold('Total'), count: output.bold(String(result.candidates.total)) }
         ]

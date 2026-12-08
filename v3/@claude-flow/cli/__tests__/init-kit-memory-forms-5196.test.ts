@@ -151,14 +151,15 @@ describe('init command kit memory forms', () => {
     expect(option('export', 'output')?.required).toBe(true);
     expect(option('import', 'input')?.required).toBe(true);
     expect(option('cleanup', 'days')).toBeUndefined();
+    expect(option('cleanup', 'older-than')).toBeDefined();
     const cleanupAgeSelectors = readMarkdownFiles(kitDir).flatMap((file) => file.lines.flatMap(
-      (line, index) => /\bmemory\s+cleanup\b/.test(line) && /--(?:older-than|days)\b/.test(line)
+      (line, index) => /\bmemory\s+cleanup\b/.test(line) && /--days\b/.test(line)
         ? [`${relative(kitDir, file.path)}:${index + 1}: ${line}`]
         : [],
     ));
     expect(
       cleanupAgeSelectors,
-      `memory cleanup age selectors are ignored by memory_cleanup:\n${cleanupAgeSelectors.join('\n')}`,
+      `memory cleanup uses unsupported --days selectors:\n${cleanupAgeSelectors.join('\n')}`,
     ).toEqual([]);
     expect(option('stats', 'namespace')).toBeUndefined();
     expect(option('list', 'namespace')).toBeDefined();
