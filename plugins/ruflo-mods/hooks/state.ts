@@ -27,6 +27,8 @@ export type ModState = {
   /** Whether ruflo's own parts are shown (off where the ruflo statusLine helper runs). */
   statusLine: boolean
   lastRoute?: RouteResult
+  /** This prompt's English view (`translatePrompts`), for the word matchers only; undefined when off, Latin or failed. */
+  lastEnglish?: string
   routed: number
   tightened: number
   observed: number

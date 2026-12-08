@@ -149,7 +149,17 @@ export interface AnthropicCallResult {
   messageId?: string;
   stopReason?: string;
   output?: string;
-  usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
+  // #5205 — cacheCreationInputTokens/cacheReadInputTokens are only present
+  // when Anthropic's response actually reports a nonzero cache write/read
+  // (mirrors the already-correct `anthropic-provider.ts` convention: omit
+  // rather than report 0, so callers can tell "no cache" from "unmeasured").
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    cacheCreationInputTokens?: number;
+    cacheReadInputTokens?: number;
+  };
   durationMs?: number;
   error?: string;
 }
@@ -298,12 +308,23 @@ export async function callAnthropicMessages(input: AnthropicCallInput): Promise<
       model: string;
       content: Array<{ type: string; text?: string }>;
       stop_reason: string;
-      usage: { input_tokens: number; output_tokens: number };
+      usage: {
+        input_tokens: number;
+        output_tokens: number;
+        cache_creation_input_tokens?: number;
+        cache_read_input_tokens?: number;
+      };
     };
     const textOut = data.content
       .filter(c => c.type === 'text' && typeof c.text === 'string')
       .map(c => c.text as string)
       .join('');
+    // #5205 — this call opts into prompt caching (see `cache_control` above),
+    // so the response routinely carries cache_creation/cache_read token
+    // counts. Previously only input_tokens/output_tokens were read, so every
+    // cached call's totalTokens silently excluded the cached portion.
+    const cacheCreation = data.usage.cache_creation_input_tokens ?? 0;
+    const cacheRead = data.usage.cache_read_input_tokens ?? 0;
     return {
       success: true,
       model: data.model,
@@ -313,7 +334,9 @@ export async function callAnthropicMessages(input: AnthropicCallInput): Promise<
       usage: {
         inputTokens: data.usage.input_tokens,
         outputTokens: data.usage.output_tokens,
-        totalTokens: data.usage.input_tokens + data.usage.output_tokens,
+        totalTokens: data.usage.input_tokens + data.usage.output_tokens + cacheCreation + cacheRead,
+        ...(cacheCreation > 0 ? { cacheCreationInputTokens: cacheCreation } : {}),
+        ...(cacheRead > 0 ? { cacheReadInputTokens: cacheRead } : {}),
       },
       durationMs: Date.now() - startedAt,
     };
@@ -794,12 +817,21 @@ export async function executeAgentTask(input: AgentExecuteInput): Promise<AgentE
         // iter 31 — pass token usage + modelId so the recorder can compute
         // USD spend at write time. Consumers (`router decisions`, cost-
         // savings reports) get cost without their own price table.
+        // #5205 — also forward cache tokens so cached calls aren't priced
+        // as if caching never happened (see AnthropicCallResult.usage).
         recordTrajectoryOutcome({
           task: input.prompt,
           quality: outcome === 'success' ? 1.0 : 0.0,
           scores,
           source: 'agent-execute',
-          tokens: result.usage ? { input: result.usage.inputTokens, output: result.usage.outputTokens } : undefined,
+          tokens: result.usage
+            ? {
+                input: result.usage.inputTokens,
+                output: result.usage.outputTokens,
+                ...(result.usage.cacheCreationInputTokens ? { cacheCreation: result.usage.cacheCreationInputTokens } : {}),
+                ...(result.usage.cacheReadInputTokens ? { cacheRead: result.usage.cacheReadInputTokens } : {}),
+              }
+            : undefined,
           modelId: agent.modelId,
         });
       } catch { /* never break execution */ }

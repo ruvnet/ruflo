@@ -35,3 +35,23 @@ export function withHint(tool: string, description: unknown): unknown {
   const hint = hintFor(tool)
   return hint === undefined ? description : `${description}${MARK}${hint}`
 }
+
+/**
+ * `translatePrompts`: ruflo tools that match English keywords in a free-text task the model writes. The mod's English
+ * view only reaches the hooks it runs; these calls are written by the model, so the tool tells it which language works.
+ */
+export const LANGUAGE_HINTS: Readonly<Record<string, string>> = {
+  'hooks_model-route': 'Write task in English: the model router scores English keywords, so a task in another language is tiered by its length alone.',
+  hooks_route: 'Write task in English: the agent router matches English keywords, so a task in another language gets the default route.',
+}
+
+/** The separator that marks a description the language hint was already added to (independent of `toolHints`). */
+export const LANGUAGE_MARK = '\n\nruflo (language): '
+
+/** The description with the language hint added once; anything unexpected is returned as it came. */
+export function withLanguageHint(tool: string, description: unknown): unknown {
+  if (typeof description !== 'string' || description.includes(LANGUAGE_MARK)) return description
+  const name = RUFLO_TOOL_NAME.exec(tool)?.[1]
+  const hint = name !== undefined && Object.hasOwn(LANGUAGE_HINTS, name) ? LANGUAGE_HINTS[name] : undefined
+  return hint === undefined || hint.length > MAX_HINT_CHARS ? description : `${description}${LANGUAGE_MARK}${hint}`
+}

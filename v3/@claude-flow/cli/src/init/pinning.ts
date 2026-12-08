@@ -222,6 +222,18 @@ export function rewriteOurRefs(
 }
 
 /**
+ * The bytes `copyFilePinned` writes for a packaged file with content `raw`.
+ * `cleanup` (#5270) compares project files against this to recognise an
+ * unmodified copy of a shipped template.
+ */
+export function renderPinnedBytes(raw: Buffer, channel: ReleaseChannel = 'pinned', script = false): Buffer {
+  const version = pinnedVersion();
+  if (channel !== 'pinned' || !version || raw.includes(0)) return raw;
+  const { text, changes } = rewriteOurRefs(raw.toString('utf-8'), version, undefined, 'none', script);
+  return changes.length === 0 ? raw : Buffer.from(text, 'utf-8');
+}
+
+/**
  * Copy a packaged file into a project. On the pinned channel, a text file's
  * refs to ruflo's own packages are pinned to the running version on the way
  * (skills, commands and agents document `npx @claude-flow/cli@latest …`);

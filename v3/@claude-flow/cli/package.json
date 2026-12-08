@@ -1,6 +1,6 @@
 {
   "name": "@claude-flow/cli",
-  "version": "3.83.0",
+  "version": "3.85.1",
   "type": "module",
   "description": "Ruflo CLI - Enterprise AI agent orchestration with 60+ specialized agents, swarm coordination, MCP server, self-learning hooks, and vector memory for Claude Code",
   "main": "dist/src/index.js",
@@ -138,12 +138,12 @@
     "ws": "^8.21.0",
     "yaml": "^2.8.0",
     "zod": "^4.6.7",
-    "@claude-flow/memory": "3.4.2"
+    "@claude-flow/memory": "3.4.3"
   },
   "optionalDependencies": {
     "@agntcy/slim-bindings": "2.1.1",
     "@claude-flow/aidefence": "3.2.2",
-    "@claude-flow/memory": "3.4.2",
+    "@claude-flow/memory": "3.4.3",
     "@metaharness/flywheel": "~0.1.10",
     "@metaharness/radio": "~0.1.0",
     "@metaharness/turn-credit": "~0.1.0",

@@ -431,6 +431,46 @@ export async function queryEdgesBySource(
 }
 
 /**
+ * Delete graph_edges rows between two endpoints, optionally filtered by
+ * relation (#5287). Returns the number of rows removed, or -1 when the
+ * database could not be opened, so callers can tell "nothing matched"
+ * apart from "could not look".
+ */
+export async function deleteGraphEdgesByEndpoints(
+  sourceId: string,
+  targetId: string,
+  relation?: string,
+  dbPath?: string,
+): Promise<number> {
+  try {
+    const db = await getBridgeDb(dbPath);
+    if (!db) return -1;
+    const sql = relation
+      ? `DELETE FROM graph_edges WHERE source_id = ? AND target_id = ? AND relation = ?`
+      : `DELETE FROM graph_edges WHERE source_id = ? AND target_id = ?`;
+    const args = relation ? [sourceId, targetId, relation] : [sourceId, targetId];
+    return db.prepare(sql).run(...args)?.changes ?? 0;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Delete every graph_edges row touching a node on either side (#5287).
+ * Same return contract as deleteGraphEdgesByEndpoints.
+ */
+export async function deleteGraphEdgesForNode(nodeId: string, dbPath?: string): Promise<number> {
+  try {
+    const db = await getBridgeDb(dbPath);
+    if (!db) return -1;
+    return db.prepare(`DELETE FROM graph_edges WHERE source_id = ? OR target_id = ?`)
+      .run(nodeId, nodeId)?.changes ?? 0;
+  } catch {
+    return -1;
+  }
+}
+
+/**
  * Count rows in graph_edges (for test assertions).
  */
 export async function countGraphEdges(dbPath?: string): Promise<number> {

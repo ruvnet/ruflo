@@ -90,11 +90,19 @@ console.log('\n[ADR-130 smoke] Phase 3 — SONA trajectory-to-graph hooks\n');
 // (20-46ms locally with a warm cache) across three consecutive CI runs of
 // unmodified code — this is deterministic per-environment, not flakiness.
 // A real long-lived Ruflo session pays this once at startup, never per call.
+//
+// The warm-up passes `agent` and `task` like TEST 2 does: post-task only loads
+// the routing-outcome path when both are set, so a bare warm-up left that
+// import cold and TEST 2 still paid it (204ms on main, run 47759340020, #5282).
 async function warmupRegistry() {
   const mod = await distImport('mcp-tools/hooks-tools.js');
   const postTask = mod.hooksPostTask ?? mod.allHooksTools?.find(t => t.name === 'hooks_post-task');
   if (!postTask) return;
-  try { await postTask.handler({ taskId: '__smoke_warmup__', success: true }); } catch { /* best-effort */ }
+  try {
+    await postTask.handler({
+      taskId: '__smoke_warmup__', success: true, quality: 0.95, agent: 'coder', task: 'warm up post-task',
+    });
+  } catch { /* best-effort */ }
 }
 
 // ─── TEST 1: trajectory-step writes "trajectory-caused" edge ─────────────────

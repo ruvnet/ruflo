@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 
 import type { ModState } from '../state'
-import { withHint } from './hints'
+import { withHint, withLanguageHint } from './hints'
 
 /**
  * `tool.describe` (ADR-451): adds one static usage hint to the description of
@@ -19,5 +19,18 @@ export function registerDescribe(on: On, state: ModState) {
     if (description === result.description || typeof description !== 'string') return result
     state.toolHints.described.add(e.tool)
     return { ...result, description }
+  })
+}
+
+/**
+ * `tool.describe` for `translatePrompts`: tells the model to write the task of ruflo's keyword routers
+ * (`hooks_model-route`, `hooks_route`) in English. Same rules as the hints above: static text, appended once,
+ * placement kept, every other tool left exactly as it came.
+ */
+export function registerLanguageHints(on: On) {
+  on('tool.describe', { tool: /^mcp__(?:plugin_ruflo-core_ruflo|claude-flow|ruflo)__hooks_(?:model-route|route)$/ }, async (_$, e, next) => {
+    const result = await next(e)
+    const description = withLanguageHint(e.tool, result.description)
+    return description === result.description || typeof description !== 'string' ? result : { ...result, description }
   })
 }
