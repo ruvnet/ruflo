@@ -661,7 +661,7 @@ importers:
         specifier: ^1.10.3
         version: 1.13.0
       ws:
-        specifier: ^8.23.0
+        specifier: ^8.21.0
         version: 8.23.1
       zod:
         specifier: ^4.6.7
