@@ -1227,6 +1227,7 @@ const statsCommand: Command = {
       // #5157: show a configured memory.backend beside the effective one —
       // the runtime has no backend selector, so it is never applied.
       const configured = resolveConfiguredMemoryBackend(ctx.cwd);
+      const vectors = statsResult.entriesWithEmbeddings ?? 0;
       const stats = {
         ...(unreadStore ? { unreadStore } : {}),
         ...(statsResult.truncated ? { truncated: true } : {}),
@@ -1234,8 +1235,8 @@ const statsCommand: Command = {
         ...(configured ? { configuredBackend: { ...configured, applied: false } } : {}),
         entries: {
           total: statsResult.totalEntries,
-          vectors: 0, // Would need vector backend support
-          text: statsResult.totalEntries
+          vectors,
+          text: statsResult.totalEntries - vectors
         },
         storage: {
           total: statsResult.totalSize ?? 'unknown',
