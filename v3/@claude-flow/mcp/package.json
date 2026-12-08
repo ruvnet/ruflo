@@ -24,7 +24,7 @@
     "express": "^4.22.3",
     "express-rate-limit": "^8.4.1",
     "helmet": "^7.1.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

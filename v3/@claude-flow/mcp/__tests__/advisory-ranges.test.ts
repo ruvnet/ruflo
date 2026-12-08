@@ -42,7 +42,8 @@ function satisfies(version: string, range: string): boolean {
 }
 
 const rows: Array<[field: string, name: string, advisory: string, rejected: string[], admitted: string[]]> = [
-  ['dependencies', 'ws', 'GHSA-96hv-2xvq-fx4p', ['8.14.2', '8.20.1'], ['8.21.0', '8.22.2']],
+  ['dependencies', 'ws', 'GHSA-96hv-2xvq-fx4p', ['8.14.2', '8.20.1'], ['8.23.0']],
+  ['dependencies', 'ws', 'GHSA-37g9-w4hg-h9qr', ['8.21.0', '8.21.3', '8.22.2'], ['8.23.0', '8.23.1']],
   ['dependencies', 'express', 'GHSA-qw6h-vgh9-j6wx', ['4.18.2', '4.22.2'], ['4.22.3']],
   ['dependencies', 'ajv', 'GHSA-2g4f-4pwh-qvx6', ['8.12.0', '8.17.1'], ['8.20.0']],
 ];
