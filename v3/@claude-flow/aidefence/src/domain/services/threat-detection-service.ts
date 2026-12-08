@@ -316,6 +316,25 @@ const PII_PATTERNS = [
 ];
 
 /**
+ * Run a pattern from the start of the input.
+ *
+ * Several patterns (the PII ones, and possibly caller-supplied ones) carry the
+ * /g flag. exec()/test() on a global regex resume from lastIndex, and these
+ * regexes are shared module-level objects, so a previous call would make the
+ * next one start mid-string and miss a match. Reset before and after use.
+ */
+function execFromStart(regex: RegExp, input: string): RegExpExecArray | null {
+  regex.lastIndex = 0;
+  const match = regex.exec(input);
+  regex.lastIndex = 0;
+  return match;
+}
+
+function testFromStart(regex: RegExp, input: string): boolean {
+  return execFromStart(regex, input) !== null;
+}
+
+/**
  * Options for ThreatDetectionService. Passing a bare ThreatPattern[] (the
  * pre-3.1 signature) is still accepted and means `{ patterns }`.
  */
@@ -362,7 +381,7 @@ export class ThreatDetectionService {
     let threatIndicatorCount = 0;
     const matches: Array<{ pattern: ThreatPattern; match: RegExpExecArray }> = [];
     for (const pattern of this.patterns) {
-      const match = pattern.pattern.exec(normalizedInput);
+      const match = execFromStart(pattern.pattern, normalizedInput);
       if (match) {
         threatIndicatorCount += 1;
         matches.push({ pattern, match });
@@ -421,7 +440,7 @@ export class ThreatDetectionService {
     let threatFound = false;
 
     for (const pattern of this.patterns) {
-      if (pattern.pattern.test(normalizedInput)) {
+      if (testFromStart(pattern.pattern, normalizedInput)) {
         threatFound = true;
         maxConfidence = Math.max(maxConfidence, pattern.baseConfidence);
 
@@ -447,7 +466,7 @@ export class ThreatDetectionService {
    */
   detectPII(input: string): boolean {
     for (const pii of PII_PATTERNS) {
-      if (pii.pattern.test(input)) {
+      if (testFromStart(pii.pattern, input)) {
         return true;
       }
     }

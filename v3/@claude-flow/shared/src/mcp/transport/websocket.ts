@@ -29,6 +29,7 @@ import {
   ILogger,
   AuthConfig,
 } from '../types.js';
+import { resolveMaxMessageBytes } from './limits.js';
 
 /**
  * WebSocket Transport Configuration
@@ -82,12 +83,14 @@ export class WebSocketTransport extends EventEmitter implements ITransport {
   private messagesSent = 0;
   private errors = 0;
   private totalConnections = 0;
+  private readonly maxMessageBytes: number;
 
   constructor(
     private readonly logger: ILogger,
     private readonly config: WebSocketTransportConfig
   ) {
     super();
+    this.maxMessageBytes = resolveMaxMessageBytes(config.maxMessageSize);
   }
 
   /**
@@ -117,7 +120,8 @@ export class WebSocketTransport extends EventEmitter implements ITransport {
     this.wss = new WebSocketServer({
       server: this.server,
       path: this.config.path || '/ws',
-      maxPayload: this.config.maxMessageSize || 10 * 1024 * 1024,
+      // ws applies maxPayload to the inflated size, so deflate cannot bypass it.
+      maxPayload: this.maxMessageBytes,
       perMessageDeflate: true, // Enable compression
       verifyClient: (info: { req: IncomingMessage }) =>
         this.config.auth?.enabled === true

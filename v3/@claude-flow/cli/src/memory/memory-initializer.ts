@@ -2510,7 +2510,12 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     }
 
     // Fallback: Check for agentic-flow ReasoningBank embeddings (v3)
-    const reasoningBank = await import('agentic-flow/reasoningbank').catch(() => null);
+    // importOptional, not import().catch(): see services/optional-import.ts (Node 20 crash)
+    const { importOptional, TRANSFORMERS_NATIVE_PROBE } = await import('../services/optional-import.js');
+    const reasoningBank = await importOptional<typeof import('agentic-flow/reasoningbank')>(
+      'agentic-flow/reasoningbank',
+      TRANSFORMERS_NATIVE_PROBE,
+    );
 
     if (bundledMiniLmFits && reasoningBank?.computeEmbedding) {
       if (verbose) {
@@ -3352,7 +3357,10 @@ export async function searchEntries(options: {
 
   try {
     if (!fs.existsSync(dbPath)) {
-      return { success: false, results: [], searchTime: 0, error: 'Database not found' };
+      // No store yet means nothing to match. Same contract as the AgentDB
+      // bridge path, which treats a missing store as empty rather than an
+      // error; this path is the one taken when that bridge is unavailable.
+      return { success: true, results: [], searchTime: 0 };
     }
 
     // #5065: a search never migrates, locks or persists anything. A store that
@@ -3694,7 +3702,8 @@ export async function listEntries(options: {
 
   try {
     if (!fs.existsSync(dbPath)) {
-      return { success: false, entries: [], total: 0, error: 'Database not found' };
+      // Empty, not an error: same contract as the AgentDB bridge (see searchEntries).
+      return { success: true, entries: [], total: 0 };
     }
 
     // Listing can migrate/backfill the schema, so it is also a whole-image

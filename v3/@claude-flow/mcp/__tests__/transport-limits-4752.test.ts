@@ -66,14 +66,8 @@ describe('/ws on the HTTP transport (#4752)', () => {
     expect(code).toBe(1009);
   });
 
-  it('ignores a non-positive maxMessageSize and keeps the default cap', async () => {
-    const port = await open({ maxMessageSize: -1 });
-    const wss = await new Promise<string>((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-      ws.on('open', () => { ws.send('x'.repeat(4096)); setTimeout(() => { resolve(ws.readyState === WebSocket.OPEN ? 'open' : 'closed'); ws.close(); }, 200); });
-      ws.on('error', () => undefined);
-    });
-    expect(wss).toBe('open');
+  it('rejects a non-positive maxMessageSize instead of silently using the default cap', async () => {
+    await expect(open({ maxMessageSize: -1 })).rejects.toThrow(/positive/);
   });
 });
 

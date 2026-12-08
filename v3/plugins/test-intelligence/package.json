@@ -78,5 +78,10 @@
   "homepage": "https://ruv.io",
   "bugs": {
     "url": "https://github.com/ruvnet/ruflo/issues"
+  },
+  "overrides": {
+    "vite": ">=7.3.2",
+    "brace-expansion": ">=2.0.3",
+    "minimatch": ">=9.0.7"
   }
 }

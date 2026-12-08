@@ -476,30 +476,36 @@ describe('RuVector Quantization', () => {
     });
 
     it('should perform search with binary quantization', () => {
-      const query = normalizedVector(dimensions);
+      // Random independent vectors have no guaranteed recall after discarding
+      // their magnitudes. Use known sign distances instead of a probabilistic
+      // recall threshold: each flipped sign adds one Hamming-distance unit.
+      const query = Array.from({ length: dimensions }, (_, i) =>
+        (i % 2 === 0 ? 1 : -1) / Math.sqrt(dimensions)
+      );
+      store = createQuantizedStore();
+      // Reverse insertion order so returning the first k entries cannot pass.
+      for (let flips = 23; flips >= 0; flips--) {
+        addVector(store, `neighbor-${flips}`, query.map((value, i) =>
+          i < flips ? -value : value
+        ));
+      }
       const k = 10;
 
-      // Random top-k neighbors need not survive one-bit quantization. Put a
-      // known match first so even a Hamming-distance tie has a stable winner.
-      const searchStore = createQuantizedStore();
-      addVector(searchStore, 'exact-match', query);
-      for (const [id, vector] of store.vectors) {
-        addVector(searchStore, id, vector);
-      }
-
-      const exactResults = searchExact(searchStore, query, k);
-      const binaryResults = searchQuantizedBinary(searchStore, query, k);
+      const exactResults = searchExact(store, query, k);
+      const binaryResults = searchQuantizedBinary(store, query, k);
 
       expect(binaryResults).toHaveLength(k);
-      expect(exactResults[0].id).toBe('exact-match');
-      expect(binaryResults[0].id).toBe('exact-match');
 
-      // Calculate recall (binary is less accurate but much faster)
+      // Equal magnitudes make cosine and Hamming rankings agree exactly.
       const exactIds = exactResults.map((r) => r.id);
       const binaryIds = binaryResults.map((r) => r.id);
       const recall = calculateRecall(exactIds, binaryIds, k);
 
-      expect(recall).toBeGreaterThanOrEqual(1 / k);
+      expect(binaryIds).toEqual(Array.from({ length: k }, (_, i) => `neighbor-${i}`));
+      expect(binaryResults.map((r) => r.distance)).toEqual(
+        Array.from({ length: k }, (_, i) => i)
+      );
+      expect(recall).toBe(1);
     });
 
     it('should reduce memory by ~32x with binary', () => {

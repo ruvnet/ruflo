@@ -323,7 +323,9 @@ describe('InputValidator', () => {
       });
 
       it('should remove traversal patterns', () => {
-        // '../etc/passwd' → remove '..' → '/etc/passwd' → remove leading '/' → 'etc/passwd'
+        // Removing '..' leaves '/etc/passwd'; sanitizePath then strips the
+        // leading slash by design (see 'should remove leading slash'), so the
+        // result is a relative path that cannot escape the base directory.
         expect(sanitizePath('../etc/passwd')).toBe('etc/passwd');
       });
 

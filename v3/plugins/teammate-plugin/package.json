@@ -79,8 +79,8 @@
   "devDependencies": {
     "@types/node": "^20.10.0",
     "typescript": "^5.3.0",
-    "vitest": "^1.0.0",
-    "@vitest/coverage-v8": "^1.0.0",
+    "vitest": "^4.1.4",
+    "@vitest/coverage-v8": "^4.1.4",
     "eslint": "^8.55.0",
     "@typescript-eslint/eslint-plugin": "^6.13.0",
     "@typescript-eslint/parser": "^6.13.0"
@@ -97,5 +97,15 @@
       "delegate_mode",
       "teleport"
     ]
+  },
+  "overrides": {
+    "vite": ">=7.3.2",
+    "brace-expansion": ">=2.0.3",
+    "minimatch": ">=9.0.7",
+    "esbuild": ">=0.25.0",
+    "rollup": ">=4.58.1",
+    "flatted": ">=3.4.2",
+    "picomatch": ">=4.0.4",
+    "ajv": ">=6.14.0"
   }
 }

@@ -34,7 +34,7 @@ import { ConnectionPool, createConnectionPool } from './connection-pool.js';
 import { ResourceRegistry, createResourceRegistry } from './resource-registry.js';
 import { PromptRegistry, createPromptRegistry } from './prompt-registry.js';
 import { TaskManager, createTaskManager } from './task-manager.js';
-import { createTransport, TransportManager, createTransportManager } from './transport/index.js';
+import { createTransport, TransportManager, createTransportManager, DEFAULT_MAX_MESSAGE_BYTES } from './transport/index.js';
 import { RateLimiter, createRateLimiter, type RateLimitConfig } from './rate-limiter.js';
 import { SamplingManager, createSamplingManager, type SamplingConfig, type LLMProvider } from './sampling.js';
 
@@ -49,7 +49,7 @@ const DEFAULT_CONFIG: Partial<MCPServerConfig> = {
   cacheTTL: 10000,
   logLevel: 'info',
   requestTimeout: 30000,
-  maxRequestSize: 10 * 1024 * 1024,
+  maxRequestSize: DEFAULT_MAX_MESSAGE_BYTES,
 };
 
 export interface IMCPServer {
@@ -230,7 +230,9 @@ export class MCPServer extends EventEmitter implements IMCPServer {
         auth: this.config.auth,
         allowUnauthenticated: this.config.allowUnauthenticated,
         allowedOrigins: this.config.corsOrigins,
-        maxRequestSize: String(this.config.maxRequestSize),
+        // One setting caps every transport: HTTP body, stdio line, ws frame.
+        maxRequestSize: this.config.maxRequestSize,
+        maxMessageSize: this.config.maxRequestSize,
         requestTimeout: this.config.requestTimeout,
         rateLimit: this.config.rateLimit,
       } as any));

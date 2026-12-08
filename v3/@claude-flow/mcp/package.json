@@ -56,5 +56,13 @@
   },
   "bugs": {
     "url": "https://github.com/ruvnet/ruflo/issues"
+  },
+  "pnpm": {
+    "overrides": {
+      "vite": "8.3.4"
+    }
+  },
+  "overrides": {
+    "vite": "8.3.4"
   }
 }

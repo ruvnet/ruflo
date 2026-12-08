@@ -114,6 +114,9 @@ describe('Similarity Functions', () => {
     it('should support euclidean metric', () => {
       const result = computeSimilarity(vec1, vec3, 'euclidean');
       expect(result.metric).toBe('euclidean');
+      // computeSimilarity converts distance to similarity (closer = higher
+      // score) via 1 / (1 + distance); it intentionally does not return the
+      // raw euclidean distance (see embedding-service.ts computeSimilarity).
       expect(result.score).toBeCloseTo(1 / (1 + Math.sqrt(2)));
     });
 

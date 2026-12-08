@@ -202,22 +202,19 @@ export class SwarmCoordinator {
     }
 
     const startTime = Date.now();
-    // ruflo#1872 — `agent.executeTask` can throw (mock rejection in
-    // tests, real broker/network errors in production). Previously the
-    // throw propagated up to the caller, defeating the
-    // "TaskResult{status:'failed', error}" contract callers rely on
-    // for graceful degradation. Wrap in try/catch so a crashed agent
-    // produces a structured failure result instead of an unhandled
-    // promise rejection.
     let result: TaskResult;
     try {
       result = await agent.executeTask(task);
-    } catch (err) {
+    } catch (error) {
+      // An agent that rejects (crash, unexpected throw) must not take the
+      // caller down with it: report a failed task, and record it in the
+      // agent's failure metrics like any other failure (below).
       result = {
         taskId: task.id,
         status: 'failed',
-        error: err instanceof Error ? err.message : String(err),
-        agentId,
+        error: error instanceof Error ? error.message : String(error),
+        duration: Date.now() - startTime,
+        agentId
       };
     }
     const duration = Date.now() - startTime;

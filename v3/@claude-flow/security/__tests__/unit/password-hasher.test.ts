@@ -5,7 +5,7 @@
  * Tests password hashing and verification behavior
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createMock, createMockWithBehavior, type MockedInterface } from '../helpers/create-mock';
+import { createMock, type MockedInterface } from '../helpers/create-mock';
 import { securityConfigs } from '../fixtures/configurations';
 
 /**

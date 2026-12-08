@@ -182,6 +182,8 @@ if (isHarness) {
 } else if (isMCPMode) {
   // Run MCP server mode
   const { listMCPTools, callMCPTool, hasTool } = await import('../dist/src/mcp-client.js');
+  const { createLineSplitter } = await import('../dist/src/mcp-stdio-splitter.js');
+  const { guardToolInput } = await import('../dist/src/mcp-input-guard.js');
   const { isPolicyEnforcementEnabled, loadMcpPolicy, evaluateToolCall } =
     await import('../dist/src/mcp-tools/policy-enforcer.js');
   // ADR-524: shared MCP revision handling (2026-07-28 + legacy initialize).
@@ -195,35 +197,24 @@ if (isHarness) {
     `[${new Date().toISOString()}] INFO [claude-flow-mcp] (${sessionId}) Starting in stdio mode`
   );
 
-  // Audit-flagged DoS protection (audit_1776483149979): cap the
-  // newline-buffered stdin parser so a malicious client cannot pipe
-  // gigabytes of un-newlined data and exhaust memory before
-  // JSON.parse runs. 10MB is far above any legitimate MCP message
-  // (the protocol's largest realistic payloads — tool descriptions,
-  // batch search results — top out at ~1MB).
-  const MCP_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
-  let buffer = '';
+  // S-5: cap each newline-delimited message at 1 MiB (counted in bytes)
+  const MAX_BUFFER_SIZE = 1024 * 1024;
+  const splitter = createLineSplitter(MAX_BUFFER_SIZE);
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', async (chunk) => {
-    buffer += chunk;
-    if (buffer.length > MCP_MAX_BUFFER_BYTES) {
-      // Drop the buffer + emit a protocol-level error so the client
-      // sees the rejection rather than a silent OOM.
-      console.log(JSON.stringify({
-        jsonrpc: '2.0',
-        id: null,
-        error: {
-          code: -32700,
-          message: `Buffered stdin exceeds ${MCP_MAX_BUFFER_BYTES} bytes without newline; resetting`,
-        },
-      }));
-      buffer = '';
-      return;
-    }
-    let lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-
-    for (const line of lines) {
+    for (const event of splitter.push(chunk)) {
+      if (event.type === 'oversize') {
+        console.error(
+          `[${new Date().toISOString()}] ERROR [claude-flow-mcp] (${sessionId}) Message exceeded ${MAX_BUFFER_SIZE} bytes, discarding`
+        );
+        console.log(JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Request too large' },
+        }));
+        continue;
+      }
+      const line = event.line;
       if (line.trim()) {
         let message;
         try {
@@ -299,6 +290,16 @@ if (isHarness) {
             jsonrpc: '2.0',
             id: message.id,
             error: { code: -32601, message: `Tool not found: ${toolName}` },
+          };
+        }
+
+        // S-5: bound the shape of the arguments before the handler runs
+        const guard = guardToolInput(toolParams);
+        if (!guard.ok) {
+          return {
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32602, message: `Invalid params: ${guard.reason}` },
           };
         }
 

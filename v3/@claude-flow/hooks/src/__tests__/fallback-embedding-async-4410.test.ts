@@ -17,14 +17,16 @@ vi.mock('child_process', () => ({
   },
 }));
 
-import { FallbackEmbeddingService } from '../reasoningbank/index.js';
+import { AGENTIC_EMBEDDINGS_ENV, FallbackEmbeddingService } from '../reasoningbank/index.js';
 
 afterEach(() => {
   vi.clearAllTimers();
+  vi.unstubAllEnvs();
 });
 
 describe('FallbackEmbeddingService embed is non-blocking (#4410)', () => {
   it('lets a timer run while the fallback embedding process is pending', async () => {
+    vi.stubEnv(AGENTIC_EMBEDDINGS_ENV, '1');
     const service = new FallbackEmbeddingService(2);
     let timerFired = false;
     const timer = setTimeout(() => { timerFired = true; }, 10);

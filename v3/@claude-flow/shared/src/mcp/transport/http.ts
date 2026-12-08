@@ -32,6 +32,7 @@ import {
   ILogger,
   AuthConfig,
 } from '../types.js';
+import { resolveMaxMessageBytes } from './limits.js';
 
 /**
  * HTTP Transport Configuration
@@ -47,13 +48,29 @@ export interface HttpTransportConfig {
   auth?: AuthConfig;
   /** Accept a non-loopback bind with no token (the operator's own risk). */
   allowUnauthenticated?: boolean;
-  maxRequestSize?: string;
-  /** Largest WebSocket frame accepted on /ws, in bytes (default 10 MiB). */
+  /** HTTP body limit: bytes, or a string such as '1mb'. Defaults to 1 MiB. */
+  maxRequestSize?: string | number;
+  /** /ws frame limit in bytes. Defaults to maxRequestSize, then 1 MiB. */
   maxMessageSize?: number;
   requestTimeout?: number;
 }
 
-const DEFAULT_MAX_WS_PAYLOAD = 10 * 1024 * 1024;
+/**
+ * Map a body-parser error to an HTTP status and JSON-RPC error.
+ * Returns undefined for anything else, which falls through to the 500 handler.
+ */
+export function mapBodyParserError(
+  err: unknown
+): { status: number; code: number; message: string } | undefined {
+  const e = err as { status?: number; type?: string } | null | undefined;
+  if (e?.status === 413 || e?.type === 'entity.too.large') {
+    return { status: 413, code: -32600, message: 'Request body too large' };
+  }
+  if (e?.type === 'entity.parse.failed') {
+    return { status: 400, code: -32700, message: 'Parse error' };
+  }
+  return undefined;
+}
 
 /**
  * HTTP Transport Implementation
@@ -76,11 +93,22 @@ export class HttpTransport extends EventEmitter implements ITransport {
   private httpRequests = 0;
   private wsMessages = 0;
 
+  private readonly maxRequestBytes: number;
+  private readonly maxMessageBytes: number;
+
   constructor(
     private readonly logger: ILogger,
     private readonly config: HttpTransportConfig
   ) {
     super();
+    this.maxRequestBytes = resolveMaxMessageBytes(
+      config.maxRequestSize ?? config.maxMessageSize,
+      'maxRequestSize'
+    );
+    this.maxMessageBytes = resolveMaxMessageBytes(
+      config.maxMessageSize ?? config.maxRequestSize,
+      'maxMessageSize'
+    );
     this.app = express();
     this.setupMiddleware();
     this.setupRoutes();
@@ -110,10 +138,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
     this.wss = new WebSocketServer({
       server: this.server,
       path: '/ws',
-      maxPayload:
-        typeof this.config.maxMessageSize === 'number' && this.config.maxMessageSize > 0
-          ? this.config.maxMessageSize
-          : DEFAULT_MAX_WS_PAYLOAD,
+      maxPayload: this.maxMessageBytes,
       verifyClient: (info: { req: IncomingMessage }) =>
         this.config.auth?.enabled === true
           ? this.validateUpgradeAuth(info.req)
@@ -283,7 +308,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
     // Body parsing
     this.app.use(express.json({
-      limit: this.config.maxRequestSize || '10mb',
+      limit: this.maxRequestBytes,
     }));
 
     // Request timeout
@@ -362,17 +387,19 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
     // Error handler
     this.app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
-      // body-parser marks a malformed JSON body: that is the client's JSON-RPC parse error, not ours.
-      if ((err as { type?: string }).type === 'entity.parse.failed') {
-        res.status(400).json({
+      this.errors++;
+      const mapped = mapBodyParserError(err);
+      if (mapped) {
+        this.logger.warn('Rejected request body', { status: mapped.status, path: req.path });
+        res.status(mapped.status).json({
           jsonrpc: '2.0',
           id: null,
-          error: { code: -32700, message: 'Parse error' },
+          error: { code: mapped.code, message: mapped.message },
         });
         return;
       }
-      this.logger.error('Express error', { error: err });
-      this.errors++;
+      // Log only the message: the error object can carry the request body.
+      this.logger.error('Express error', { message: err?.message });
       res.status(500).json({
         jsonrpc: '2.0',
         id: null,

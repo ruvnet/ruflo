@@ -14,6 +14,7 @@ import {
   HookEvent,
   HookPriority,
   type PluginMetadata,
+  type PluginDependencySpec,
   type PluginContext,
   type PluginConfig,
   type ILogger,
@@ -105,7 +106,7 @@ export class PluginBuilder {
     return this;
   }
 
-  withDependencies(dependencies: string[]): this {
+  withDependencies(dependencies: Array<string | PluginDependencySpec>): this {
     this.metadata = { ...this.metadata, dependencies };
     return this;
   }
@@ -393,97 +394,14 @@ export class MCPToolBuilder {
 // ============================================================================
 
 /**
- * Builder for creating hooks with validation.
+ * Builder for creating hooks.
+ *
+ * The SDK used to ship a reduced copy of this builder without when(),
+ * transform() and handle(). It now re-exports the full builder from the hooks
+ * module (also exported as HookBuilderAdvanced), which keeps withHandler() as
+ * an alias of handle(), so existing SDK callers keep working.
  */
-export class HookBuilder {
-  private event: HookEvent;
-  private name?: string;
-  private description?: string;
-  private priority: HookPriority = HookPriority.Normal;
-  private async: boolean = true;
-  private handler?: HookHandler;
-  private condition?: (ctx: HookContext) => boolean;
-  private transformer?: (data: unknown) => unknown;
-
-  constructor(event: HookEvent) {
-    this.event = event;
-  }
-
-  withName(name: string): this {
-    this.name = name;
-    return this;
-  }
-
-  withDescription(description: string): this {
-    this.description = description;
-    return this;
-  }
-
-  withPriority(priority: HookPriority): this {
-    this.priority = priority;
-    return this;
-  }
-
-  synchronous(): this {
-    this.async = false;
-    return this;
-  }
-
-  when(condition: (ctx: HookContext) => boolean): this {
-    this.condition = condition;
-    return this;
-  }
-
-  transform(transformer: (data: unknown) => unknown): this {
-    this.transformer = transformer;
-    return this;
-  }
-
-  handle(handler: HookHandler): this {
-    this.handler = handler;
-    return this;
-  }
-
-  withHandler(handler: HookHandler): this {
-    this.handler = handler;
-    return this;
-  }
-
-  build(): HookDefinition {
-    if (!this.handler) {
-      throw new Error(`Hook for event ${this.event} requires a handler`);
-    }
-
-    let finalHandler = this.handler;
-
-    if (this.transformer) {
-      const innerHandler = finalHandler;
-      const xform = this.transformer;
-      finalHandler = (ctx: HookContext) => {
-        const transformed = { ...ctx, data: xform(ctx.data) };
-        return innerHandler(transformed);
-      };
-    }
-
-    if (this.condition) {
-      const innerHandler = finalHandler;
-      const cond = this.condition;
-      finalHandler = (ctx: HookContext) => {
-        if (!cond(ctx)) return { success: true };
-        return innerHandler(ctx);
-      };
-    }
-
-    return {
-      event: this.event,
-      handler: finalHandler,
-      priority: this.priority,
-      name: this.name,
-      description: this.description,
-      async: this.async,
-    };
-  }
-}
+export { HookBuilder } from '../hooks/index.js';
 
 // ============================================================================
 // Worker Builder
@@ -566,6 +484,7 @@ export class WorkerBuilder {
 export {
   // Types
   type PluginMetadata,
+  type PluginDependencySpec,
   type PluginContext,
   type PluginConfig,
   type ILogger,

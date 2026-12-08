@@ -319,6 +319,23 @@ async function getRegistry(dbPath?: string): Promise<any | null> {
     registryPromise = (async () => {
       let registry: any;
       try {
+        // On Node 20, AgentDB's own caught import of transformers.js still
+        // crashes the process when sharp/onnxruntime-node cannot load (see
+        // services/optional-import.ts). Use the sql.js fallback there instead.
+        const {
+          esmLoaderDoubleReportsCjsErrors,
+          nativeDepsLoadable,
+          AGENTDB_TRANSFORMERS_NATIVE_PROBE,
+        } = await import('../services/optional-import.js');
+        if (
+          !testRegistryFactory &&
+          esmLoaderDoubleReportsCjsErrors() &&
+          !nativeDepsLoadable('@claude-flow/memory', AGENTDB_TRANSFORMERS_NATIVE_PROBE)
+        ) {
+          bridgeFailureReasons.set(resolvedPath, 'Optional native embedding dependencies could not load');
+          return null;
+        }
+
         registry = testRegistryFactory
           ? testRegistryFactory()
           : new (await import('@claude-flow/memory')).ControllerRegistry();

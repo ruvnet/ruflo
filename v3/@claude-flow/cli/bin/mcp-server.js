@@ -8,6 +8,8 @@
  */
 
 import { randomUUID } from 'crypto';
+import { createLineSplitter } from '../dist/src/mcp-stdio-splitter.js';
+import { guardToolInput } from '../dist/src/mcp-input-guard.js';
 
 // Suppress the SPECIFIC cosmetic "[AgentDB Patch] Controller index not found"
 // noise. Tight match (both prefix AND "Controller index not found") so other
@@ -55,34 +57,26 @@ console.error(JSON.stringify({
   version: VERSION,
 }));
 
-// Handle stdin messages
-// Audit-flagged DoS protection (audit_1776483149979): cap stdin buffer
-// to 10MB. See bin/cli.js for the same protection on the auto-detect path.
-const MCP_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
-let buffer = '';
+// Handle stdin messages (S-5: each message is capped at 1 MiB, counted in bytes)
+const MAX_BUFFER_SIZE = 1024 * 1024;
+const splitter = createLineSplitter(MAX_BUFFER_SIZE);
 
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', async (chunk) => {
-  buffer += chunk;
-
-  if (buffer.length > MCP_MAX_BUFFER_BYTES) {
-    console.log(JSON.stringify({
-      jsonrpc: '2.0',
-      id: null,
-      error: {
-        code: -32700,
-        message: `Buffered stdin exceeds ${MCP_MAX_BUFFER_BYTES} bytes without newline; resetting`,
-      },
-    }));
-    buffer = '';
-    return;
-  }
-
   // Process complete JSON messages (newline-delimited)
-  let lines = buffer.split('\n');
-  buffer = lines.pop() || ''; // Keep incomplete line in buffer
-
-  for (const line of lines) {
+  for (const event of splitter.push(chunk)) {
+    if (event.type === 'oversize') {
+      console.error(
+        `[${new Date().toISOString()}] ERROR [claude-flow-mcp] Message exceeded ${MAX_BUFFER_SIZE} bytes, discarding`
+      );
+      console.log(JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Request too large' },
+      }));
+      continue;
+    }
+    const line = event.line;
     if (line.trim()) {
       try {
         const message = JSON.parse(line);
@@ -170,6 +164,16 @@ async function dispatchMessage(message, protocol) {
             jsonrpc: '2.0',
             id: message.id,
             error: { code: -32601, message: `Tool not found: ${toolName}` },
+          };
+        }
+
+        // S-5: bound the shape of the arguments before the handler runs
+        const guard = guardToolInput(toolParams);
+        if (!guard.ok) {
+          return {
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32602, message: `Invalid params: ${guard.reason}` },
           };
         }
 

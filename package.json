@@ -147,6 +147,7 @@
     "@opentelemetry/otlp-grpc-exporter-base": ">=0.220.0",
     "@opentelemetry/otlp-transformer": ">=0.220.0",
     "axios": ">=1.19.0",
+    "follow-redirects": ">=1.16.0",
     "fast-uri": "$fast-uri",
     "vite": ">=8.0.16",
     "ws": ">=8.21.0",
@@ -163,7 +164,7 @@
     "eslint": "^8.0.0",
     "tsx": "^4.21.0",
     "typescript": "^5.0.0",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.4"
   },
   "pnpm": {
     "overrides": {

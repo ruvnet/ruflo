@@ -14,7 +14,8 @@
 import { ConfigFileManager } from './config-file-manager.js';
 import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync, renameSync, statSync } from 'fs';
-import { cpus, homedir } from 'os';
+// Default import lets resource tests stub the host readings.
+import os, { cpus, homedir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'node:module';
 import { writeFileAtomic } from '../fs-secure.js';
@@ -809,7 +810,6 @@ export class WorkerDaemon extends EventEmitter {
    * Check if system resources allow worker execution
    */
   private async canRunWorker(): Promise<{ allowed: boolean; reason?: string }> {
-    const os = await import('os');
     const cpuLoad = os.loadavg()[0];
     const memory = await this.memoryReader.read();
 

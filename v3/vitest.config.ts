@@ -6,7 +6,7 @@
  * - Behavior verification over state testing
  * - Clear isolation between units
  */
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
 
 // Quarantine: files that fail on main once the whole suite actually runs. Until
@@ -88,6 +88,7 @@ export default defineConfig({
     // '@claude-flow/**' globs collect the same files again through those links
     // (3,228 files collected, 608 distinct).
     exclude: [
+      ...configDefaults.exclude,
       '**/node_modules/**',
       '**/dist/**',
       '**/.git/**',
@@ -163,6 +164,7 @@ export default defineConfig({
     // process.chdir(), which the old router-bandit poolMatchGlobs entry (an
     // option vitest 4 removed, along with poolOptions) existed for.
     pool: 'forks',
+    isolate: true,
 
     // Globals for easier testing
     globals: true,

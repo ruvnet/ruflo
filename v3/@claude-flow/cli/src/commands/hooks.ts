@@ -4802,7 +4802,9 @@ const tokenOptimizeCommand: Command = {
 
     try {
       // Check if agentic-flow v3 is available
-      const rb = await import('agentic-flow/reasoningbank').catch(() => null);
+      // importOptional, not import().catch(): see services/optional-import.ts (Node 20 crash)
+      const { importOptional, TRANSFORMERS_NATIVE_PROBE } = await import('../services/optional-import.js');
+      const rb = await importOptional<any>('agentic-flow/reasoningbank', TRANSFORMERS_NATIVE_PROBE);
       // No root-entry fallback: importing 'agentic-flow' runs its CLI main()
       // in 3.0.0-alpha.x, and the root re-exports this same reasoningbank
       // module, so it cannot load when this subpath did not.

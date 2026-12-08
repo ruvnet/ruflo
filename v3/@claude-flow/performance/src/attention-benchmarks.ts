@@ -22,18 +22,25 @@ export interface ComparisonBenchmark {
   name: string;
   dimension: number;
   numKeys: number;
+  /**
+   * Timed iterations per implementation. An untimed warmup runs first and is
+   * not counted here.
+   */
   iterations: number;
   results: {
     flash: {
+      /** Per-iteration time: median of the per-batch averages (see runComparison). */
       averageTimeMs: number;
       opsPerSecond: number;
       memoryUsageBytes?: number;
     };
     baseline: {
+      /** Per-iteration time: median of the per-batch averages (see runComparison). */
       averageTimeMs: number;
       opsPerSecond: number;
       memoryUsageBytes?: number;
     };
+    /** baseline.averageTimeMs / flash.averageTimeMs */
     speedup: number;
     memoryReduction?: number; // Percentage
   };
@@ -65,17 +72,39 @@ export interface MemoryProfile {
 }
 
 // ============================================================================
-// Benchmark Runner
+// Timing helpers
 // ============================================================================
 
-/** Number of interleaved timing trials per comparison (median is reported). */
-const BENCH_TRIALS = 5;
+/** Upper bound on timed batches per implementation. Odd, so the median is a real sample. */
+const MAX_TIMED_BATCHES = 9;
+/** Minimum untimed warmup iterations per implementation. */
+const MIN_WARMUP_ITERATIONS = 10;
 
-function median(xs: number[]): number {
-  const s = [...xs].sort((a, b) => a - b);
-  const mid = s.length >> 1;
-  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
+
+/** Split `total` iterations into `batches` sizes that differ by at most one and sum to `total`. */
+function splitIterations(total: number, batches: number): number[] {
+  const base = Math.floor(total / batches);
+  const remainder = total % batches;
+  return Array.from({ length: batches }, (_, i) => base + (i < remainder ? 1 : 0));
+}
+
+/** Run `run` `count` times and return the average time per run in ms. */
+function timeBatch(run: () => void, count: number): number {
+  const start = performance.now();
+  for (let i = 0; i < count; i++) {
+    run();
+  }
+  return (performance.now() - start) / count;
+}
+
+// ============================================================================
+// Benchmark Runner
+// ============================================================================
 
 export class AttentionBenchmarkRunner {
   /**
@@ -129,39 +158,45 @@ export class AttentionBenchmarkRunner {
       }
     }
 
-    // Warm up both paths (untimed) so JIT / native-binding first-call cost
-    // does not land on whichever method happens to be timed first.
-    const warmup = Math.max(1, Math.min(iterations, Math.ceil(iterations / 10)));
-    for (let i = 0; i < warmup; i++) {
+    const runFlash = () => {
       flash.computeRaw(query, keys, values);
+    };
+    const runBaseline = () => {
       baseline.computeRaw(query, keys, values);
+    };
+
+    // Untimed warmup of both implementations, so neither side pays for JIT
+    // compilation, the native binding's first-call cost or cold caches.
+    const warmupIterations = Math.min(
+      iterations,
+      Math.max(MIN_WARMUP_ITERATIONS, Math.ceil(iterations / 10))
+    );
+    for (let i = 0; i < warmupIterations; i++) {
+      runFlash();
+      runBaseline();
     }
 
-    // Split the timed iterations into interleaved trials with alternating
-    // order, and report the median per-call time of each method. This removes
-    // the order bias of timing one method in a single block before the other.
-    const trials = Math.min(BENCH_TRIALS, iterations);
-    const flashTrialMs: number[] = [];
-    const baselineTrialMs: number[] = [];
-    for (let t = 0; t < trials; t++) {
-      const n = Math.floor(iterations / trials) + (t < iterations % trials ? 1 : 0);
-      const flashFirst = t % 2 === 0;
-      for (const which of flashFirst ? ['flash', 'baseline'] : ['baseline', 'flash']) {
-        const impl = which === 'flash' ? flash : baseline;
-        const start = performance.now();
-        for (let i = 0; i < n; i++) {
-          impl.computeRaw(query, keys, values);
-        }
-        (which === 'flash' ? flashTrialMs : baselineTrialMs).push(
-          (performance.now() - start) / n
-        );
+    // Timed phase: the `iterations` runs are split into batches, and flash and
+    // baseline batches alternate (the order flips on every batch), so a burst
+    // of host load lands on both sides instead of one. Each side's time is the
+    // median of its per-batch averages, so a single slow batch (a GC pause, a
+    // descheduled worker) cannot move the result.
+    const batchSizes = splitIterations(iterations, Math.min(MAX_TIMED_BATCHES, iterations));
+    const flashSamples: number[] = [];
+    const baselineSamples: number[] = [];
+    batchSizes.forEach((size, batch) => {
+      if (batch % 2 === 0) {
+        flashSamples.push(timeBatch(runFlash, size));
+        baselineSamples.push(timeBatch(runBaseline, size));
+      } else {
+        baselineSamples.push(timeBatch(runBaseline, size));
+        flashSamples.push(timeBatch(runFlash, size));
       }
-    }
+    });
 
-    // Guard against a 0ms reading on a coarse timer (would make speedup Infinity/NaN).
-    const flashAvgMs = Math.max(median(flashTrialMs), Number.EPSILON);
+    const flashAvgMs = Math.max(median(flashSamples), Number.EPSILON);
     const flashOps = 1000 / flashAvgMs;
-    const baselineAvgMs = Math.max(median(baselineTrialMs), Number.EPSILON);
+    const baselineAvgMs = Math.max(median(baselineSamples), Number.EPSILON);
     const baselineOps = 1000 / baselineAvgMs;
 
     const speedup = baselineAvgMs / flashAvgMs;

@@ -27,9 +27,11 @@ import type {
   WorkerDefinition,
   LLMProviderDefinition,
   HealthCheckResult,
+  PluginDependencySpec,
 } from '../types/index.js';
 import type { IPlugin, PluginFactory } from '../core/plugin-interface.js';
 import { validatePlugin, PLUGIN_EVENTS } from '../core/plugin-interface.js';
+import { BasePlugin } from '../core/base-plugin.js';
 import {
   DependencyGraph,
   type PluginDependency,
@@ -140,6 +142,28 @@ export interface ServiceMetadata {
   deprecated?: boolean;
   replacement?: string;
 }
+
+/**
+ * Raised when two plugins register the same agent type, task type, MCP tool
+ * or CLI command and the conflict strategy is 'error' (the default).
+ *
+ * Unlike an ordinary plugin initialization failure (recorded on the plugin's
+ * entry and logged), a conflict makes EnhancedPluginRegistry.initialize()
+ * reject: silently dropping one of two same-named tools is not safe.
+ */
+export class PluginConflictError extends Error {
+  constructor(
+    public readonly category: string,
+    public readonly identifier: string,
+    public readonly existingPlugin: string,
+    public readonly conflictingPlugin: string
+  ) {
+    super(`${category}: ${identifier} conflict between ${existingPlugin} and ${conflictingPlugin}`);
+    this.name = 'PluginConflictError';
+  }
+}
+
+type ConflictCategory = 'agentTypes' | 'taskTypes' | 'mcpTools' | 'cliCommands';
 
 // ============================================================================
 // Enhanced Service Container
@@ -472,13 +496,8 @@ export class EnhancedPluginRegistry extends EventEmitter {
         continue;
       }
 
-      try {
-        await this.initializePlugin(entry);
-        this.logger.info(`Plugin initialized: ${name}`);
-      } catch (error) {
-        entry.error = error instanceof Error ? error.message : String(error);
-        this.logger.error(`Failed to initialize plugin ${name}: ${entry.error}`);
-      }
+      const conflict = await this.initializeAndRecord(entry);
+      if (conflict) throw conflict;
     }
   }
 
@@ -489,12 +508,9 @@ export class EnhancedPluginRegistry extends EventEmitter {
     // Initialize in batches
     for (let i = 0; i < entries.length; i += maxParallel) {
       const batch = entries.slice(i, i + maxParallel);
-      const promises = batch.map(entry => this.initializePlugin(entry).catch(err => {
-        entry.error = err instanceof Error ? err.message : String(err);
-        this.logger.error(`Failed to initialize plugin ${entry.plugin.metadata.name}: ${entry.error}`);
-      }));
-
-      await Promise.all(promises);
+      const conflicts = await Promise.all(batch.map(entry => this.initializeAndRecord(entry)));
+      const conflict = conflicts.find(c => c !== undefined);
+      if (conflict) throw conflict;
     }
   }
 
@@ -506,21 +522,38 @@ export class EnhancedPluginRegistry extends EventEmitter {
       // Initialize each level in parallel, but levels are sequential
       for (let i = 0; i < level.length; i += maxParallel) {
         const batch = level.slice(i, i + maxParallel);
-        const promises = batch.map(async name => {
+        const conflicts = await Promise.all(batch.map(async name => {
           const entry = this.plugins.get(name);
-          if (!entry || !entry.config.enabled) return;
-
-          try {
-            await this.initializePlugin(entry);
-            this.logger.info(`Plugin initialized: ${name}`);
-          } catch (error) {
-            entry.error = error instanceof Error ? error.message : String(error);
-            this.logger.error(`Failed to initialize plugin ${name}: ${entry.error}`);
-          }
-        });
-
-        await Promise.all(promises);
+          if (!entry || !entry.config.enabled) return undefined;
+          return this.initializeAndRecord(entry);
+        }));
+        const conflict = conflicts.find(c => c !== undefined);
+        if (conflict) throw conflict;
       }
+    }
+  }
+
+  /**
+   * Initialize one plugin. Ordinary failures are recorded on the entry and
+   * logged, as before. An extension-point conflict is also recorded, the
+   * plugin is shut down again (none of its extensions were registered), and
+   * the error is returned so initialize() can reject with it.
+   */
+  private async initializeAndRecord(entry: PluginEntry): Promise<PluginConflictError | undefined> {
+    const name = entry.plugin.metadata.name;
+    try {
+      await this.initializePlugin(entry);
+      this.logger.info(`Plugin initialized: ${name}`);
+      return undefined;
+    } catch (error) {
+      entry.error = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Failed to initialize plugin ${name}: ${entry.error}`);
+      if (error instanceof PluginConflictError) {
+        this.eventBus.emit(PLUGIN_EVENTS.ERROR, { plugin: name, error: entry.error });
+        await this.shutdownPlugin(name);
+        return error;
+      }
+      return undefined;
     }
   }
 
@@ -574,8 +607,11 @@ export class EnhancedPluginRegistry extends EventEmitter {
 
     // Capture state if preserving
     let state: unknown;
-    if (options?.preserveState && (entry.plugin as any).getState) {
-      state = await (entry.plugin as any).getState();
+    let hasState = false;
+    if (options?.preserveState) {
+      const captured = await this.exportPluginState(entry.plugin);
+      hasState = captured.found;
+      state = captured.state;
     }
 
     // Shutdown old plugin
@@ -611,11 +647,11 @@ export class EnhancedPluginRegistry extends EventEmitter {
     ]);
 
     // Restore state if applicable
-    if (state && options?.migrateState) {
+    if (hasState && options?.migrateState) {
       state = options.migrateState(state, resolved.metadata.version);
     }
-    if (state && (resolved as any).restoreState) {
-      await (resolved as any).restoreState(state);
+    if (hasState) {
+      await this.importPluginState(resolved, state);
     }
 
     // Update entry
@@ -630,6 +666,54 @@ export class EnhancedPluginRegistry extends EventEmitter {
 
     this.logger.info(`Plugin hot reloaded: ${name} -> v${resolved.metadata.version}`);
     this.eventBus.emit(PLUGIN_EVENTS.INITIALIZED, { plugin: name, reloaded: true });
+  }
+
+  /**
+   * Read a plugin's reload state via exportState(). Falls back to the
+   * deprecated duck-typed getState() for plugins written against the old
+   * reload contract.
+   */
+  private async exportPluginState(plugin: IPlugin): Promise<{ found: boolean; state: unknown }> {
+    if (typeof plugin.exportState === 'function') {
+      return { found: true, state: await plugin.exportState() };
+    }
+    const legacy = plugin as IPlugin & { getState?: () => unknown };
+    if (typeof legacy.getState === 'function') {
+      this.logger.warn(
+        `Plugin ${plugin.metadata.name}: getState() for hot reload is deprecated, implement exportState()`
+      );
+      return { found: true, state: await legacy.getState() };
+    }
+    return { found: false, state: undefined };
+  }
+
+  /**
+   * Hand reload state to the replacement plugin via importState(). The
+   * deprecated setState() fallback is used only for plugins that are not a
+   * BasePlugin: on BasePlugin, setState() is the protected lifecycle-state
+   * setter and must never receive user state.
+   */
+  private async importPluginState(plugin: IPlugin, state: unknown): Promise<void> {
+    if (typeof plugin.importState === 'function') {
+      await plugin.importState(state);
+      return;
+    }
+    const legacy = plugin as IPlugin & {
+      restoreState?: (state: unknown) => unknown;
+      setState?: (state: unknown) => unknown;
+    };
+    if (typeof legacy.restoreState === 'function') {
+      await legacy.restoreState(state);
+      return;
+    }
+    if (!(plugin instanceof BasePlugin) && typeof legacy.setState === 'function') {
+      this.logger.warn(
+        `Plugin ${plugin.metadata.name}: setState() for hot reload is deprecated, implement importState()`
+      );
+      await legacy.setState(state);
+      return;
+    }
+    this.logger.warn(`Plugin ${plugin.metadata.name} has no importState(); preserved state was dropped`);
   }
 
   // =========================================================================
@@ -692,6 +776,12 @@ export class EnhancedPluginRegistry extends EventEmitter {
    */
   private applyExtensionPoints(points: ExtensionPointCollection, name: string): void {
     const resolution = this.config.conflictResolution;
+
+    // Reject all error-strategy conflicts before mutating any cache.
+    this.assertNoErrorConflicts('agentTypes', points.agentTypes.map(t => t.type), name, this.agentTypeOwners, resolution?.agentTypes);
+    this.assertNoErrorConflicts('taskTypes', points.taskTypes.map(t => t.type), name, this.taskTypeOwners, resolution?.taskTypes);
+    this.assertNoErrorConflicts('mcpTools', points.mcpTools.map(t => t.name), name, this.toolOwners, resolution?.mcpTools);
+    this.assertNoErrorConflicts('cliCommands', points.cliCommands.map(c => c.name), name, this.commandOwners, resolution?.cliCommands);
 
     // Collect agent types
     for (const type of points.agentTypes) {
@@ -760,8 +850,27 @@ export class EnhancedPluginRegistry extends EventEmitter {
     this.providersCache.push(...points.providers);
   }
 
+  private assertNoErrorConflicts(
+    category: ConflictCategory,
+    identifiers: string[],
+    pluginName: string,
+    owners: Map<string, string>,
+    resolution?: ConflictResolution
+  ): void {
+    if ((resolution?.strategy ?? 'error') !== 'error') return;
+
+    const seen = new Set<string>();
+    for (const identifier of identifiers) {
+      const existing = owners.get(identifier) ?? (seen.has(identifier) ? pluginName : undefined);
+      if (existing) {
+        throw new PluginConflictError(category, identifier, existing, pluginName);
+      }
+      seen.add(identifier);
+    }
+  }
+
   private resolveConflict<T extends { name?: string; type?: string }>(
-    category: string,
+    category: ConflictCategory,
     identifier: string,
     item: T,
     pluginName: string,
@@ -791,53 +900,64 @@ export class EnhancedPluginRegistry extends EventEmitter {
 
       case 'namespace': {
         const template = resolution?.namespaceTemplate ?? '{plugin}:{name}';
-
-        // Namespace the existing entry too (on first conflict)
-        const existingNs = template
-          .replace('{plugin}', existing)
-          .replace('{name}', identifier);
-        if (!owners.has(existingNs)) {
-          this.renameInCache(category, identifier, existingNs);
-          owners.delete(identifier);
-          owners.set(existingNs, existing);
+        // On the first conflict the existing owner still holds the bare
+        // identifier; namespace it too, so no plugin silently "wins" the
+        // unqualified name. The bare identifier stays in owners so later
+        // conflicts are still detected.
+        const existingName = this.applyNamespace(template, existing, identifier);
+        if (this.renameInCache(category, identifier, existingName)) {
+          owners.set(existingName, existing);
         }
-
-        const newName = template
-          .replace('{plugin}', pluginName)
-          .replace('{name}', identifier);
+        const newName = this.applyNamespace(template, pluginName, identifier);
         owners.set(newName, pluginName);
-        return { ...item, name: newName, type: newName } as T;
+        return this.withIdentifier(category, item, newName);
       }
 
       case 'error':
       default:
-        throw new Error(`${category}: ${identifier} conflict between ${existing} and ${pluginName}`);
+        throw new PluginConflictError(category, identifier, existing, pluginName);
     }
   }
 
-  private renameInCache(category: string, oldName: string, newName: string): void {
+  private applyNamespace(template: string, pluginName: string, identifier: string): string {
+    return template.replace('{plugin}', pluginName).replace('{name}', identifier);
+  }
+
+  /** Agent and task types are keyed by `type`; tools and commands by `name`. */
+  private withIdentifier<T extends { name?: string; type?: string }>(
+    category: ConflictCategory,
+    item: T,
+    identifier: string
+  ): T {
+    return category === 'agentTypes' || category === 'taskTypes'
+      ? { ...item, type: identifier }
+      : { ...item, name: identifier };
+  }
+
+  private renameInCache(category: ConflictCategory, identifier: string, newIdentifier: string): boolean {
+    let renamed = false;
+    const rename = <T extends { name?: string; type?: string }>(items: T[], key: 'name' | 'type'): T[] =>
+      items.map(item => {
+        if (item[key] !== identifier) return item;
+        renamed = true;
+        return this.withIdentifier(category, item, newIdentifier);
+      });
+
     switch (category) {
       case 'agentTypes':
-        this.agentTypesCache = this.agentTypesCache.map(t =>
-          t.type === oldName ? { ...t, type: newName } : t
-        );
+        this.agentTypesCache = rename(this.agentTypesCache, 'type');
         break;
       case 'taskTypes':
-        this.taskTypesCache = this.taskTypesCache.map(t =>
-          t.type === oldName ? { ...t, type: newName } : t
-        );
+        this.taskTypesCache = rename(this.taskTypesCache, 'type');
         break;
       case 'mcpTools':
-        this.mcpToolsCache = this.mcpToolsCache.map(t =>
-          t.name === oldName ? { ...t, name: newName } : t
-        );
+        this.mcpToolsCache = rename(this.mcpToolsCache, 'name');
         break;
       case 'cliCommands':
-        this.cliCommandsCache = this.cliCommandsCache.map(c =>
-          c.name === oldName ? { ...c, name: newName } : c
-        );
+        this.cliCommandsCache = rename(this.cliCommandsCache, 'name');
         break;
     }
+    return renamed;
   }
 
   private removeFromCache(category: string, identifier: string): void {
@@ -1050,7 +1170,7 @@ export class EnhancedPluginRegistry extends EventEmitter {
     this.invalidateCaches();
   }
 
-  private parseDependencies(deps?: string[] | PluginDependency[]): PluginDependency[] {
+  private parseDependencies(deps?: ReadonlyArray<string | PluginDependencySpec>): PluginDependency[] {
     if (!deps) return [];
 
     return deps.map(dep => {
@@ -1065,7 +1185,7 @@ export class EnhancedPluginRegistry extends EventEmitter {
         }
         return { name: dep, version: '*' };
       }
-      return dep;
+      return { ...dep };
     });
   }
 

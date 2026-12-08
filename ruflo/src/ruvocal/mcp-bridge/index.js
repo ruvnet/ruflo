@@ -1093,7 +1093,7 @@ const GROUP_DISPLAY_NAMES = {
 // =============================================================================
 
 const app = express();
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: "1mb" }));
 
 // Express 4 does not catch a rejected async handler; an uncaught rejection
 // exits the process and takes every tool offline. Route it to next() instead.

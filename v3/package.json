@@ -44,7 +44,8 @@
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^4.1.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.0"
+    "vitest": "^4.1.0",
+    "zod": "^3.25.76"
   },
   "engines": {
     "node": ">=20.0.0",
@@ -53,10 +54,6 @@
   "packageManager": "pnpm@8.15.0",
   "dependencies": {
     "semantic-release": "25.0.2"
-  },
-  "overrides": {
-    "handlebars": ">=4.7.9",
-    "protobufjs": ">=8.6.0"
   },
   "pnpm": {
     "packageExtensions": {
@@ -73,10 +70,31 @@
     "overrides": {
       "@ruvector/gnn": "0.1.25",
       "@ruvector/gnn-linux-x64-gnu": "0.1.25",
+      "@hono/node-server": ">=1.19.13",
+      "@modelcontextprotocol/sdk@1": "1.32.1",
+      "@opentelemetry/propagator-jaeger@<2.9.0": "^2.9.0",
+      "sharp@<0.35.5": "^0.35.5",
+      "toml@<5.0.1": "^5.0.1",
+      "adm-zip@<0.6.1": "^0.6.1",
+      "@opentelemetry/exporter-prometheus@<0.217.0": "^0.217.0",
+      "uuid@9": "^11.1.1",
+      "axios": "^1.20.0",
+      "brace-expansion@1": "^1.1.20",
+      "brace-expansion@2": "^2.1.6",
+      "brace-expansion@5": "^5.0.11",
+      "fastmcp>zod": "^4.6.6",
+      "follow-redirects": "^1.16.1",
+      "handlebars": "^4.7.10",
+      "hono": "^4.12.25",
+      "lodash-es": ">=4.18.0",
+      "path-to-regexp@8": "^8.4.0",
+      "protobufjs": ">=8.6.0",
+      "vite": "8.3.4",
+      "@mapbox/node-pre-gyp": ">=2.0.0",
+      "picomatch": ">=4.0.4",
+      "tar": "^7.5.21",
       "vitest": ">=4.1.0",
       "@vitest/coverage-v8": ">=4.1.0",
-      "handlebars": ">=4.7.9",
-      "protobufjs": ">=8.6.0",
       "@ruvector/ruvllm": "^4.1.0",
       "@ruvector/rvf": "0.3.4",
       "js-yaml": ">=4.3.0",
@@ -88,5 +106,21 @@
       "@opentelemetry/sdk-node": ">=0.220.0",
       "better-sqlite3": "12.9.0"
     }
+  },
+  "overrides": {
+    "@anthropic-ai/claude-code": ">=2.1.75",
+    "@hono/node-server": ">=1.19.13",
+    "axios": ">=1.15.0",
+    "brace-expansion": ">=2.0.3",
+    "follow-redirects": ">=1.16.0",
+    "handlebars": ">=4.7.9",
+    "hono": ">=4.12.14",
+    "lodash-es": ">=4.18.0",
+    "path-to-regexp": ">=8.4.0",
+    "protobufjs": ">=8.6.0",
+    "vite": ">=7.3.2",
+    "@mapbox/node-pre-gyp": ">=2.0.0",
+    "picomatch": ">=4.0.4",
+    "tar": ">=7.5.11"
   }
 }
