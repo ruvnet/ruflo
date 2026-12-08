@@ -194,9 +194,9 @@ export class AttentionBenchmarkRunner {
       }
     });
 
-    const flashAvgMs = median(flashSamples);
+    const flashAvgMs = Math.max(median(flashSamples), Number.EPSILON);
     const flashOps = 1000 / flashAvgMs;
-    const baselineAvgMs = median(baselineSamples);
+    const baselineAvgMs = Math.max(median(baselineSamples), Number.EPSILON);
     const baselineOps = 1000 / baselineAvgMs;
 
     const speedup = baselineAvgMs / flashAvgMs;
@@ -477,7 +477,7 @@ V3 Performance Target Validation
 Target Range:    2.49x - 7.47x
 Actual Speedup:  ${validation.actualSpeedup.toFixed(2)}x
 Meets Minimum:   ${validation.meetsMinimum ? 'YES ✓' : 'NO ✗'}
-Within Range:    ${validation.meetsMaximum ? 'YES ✓' : 'NO ✗'}
+Within Range:    ${validation.meetsMinimum && validation.meetsMaximum ? 'YES ✓' : 'NO ✗'}
   `.trim());
 
   return validation.meetsMinimum && validation.meetsMaximum;

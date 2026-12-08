@@ -5,9 +5,17 @@
  */
 
 import { type MCPTool, getProjectCwd } from './types.js';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { nullPrototypeRecords } from './record-store.js';
+import { existsSync } from 'node:fs';
+import {
+  mkdirRestricted,
+  readFileMaybeEncrypted,
+  writeFileRestricted,
+} from '../fs-secure.js';
+import { validateEnv, validateIdentifier, validatePath, validateText } from './validate-input.js';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 
 // Storage paths
 const STORAGE_DIR = '.claude-flow';
@@ -41,7 +49,7 @@ function getTerminalPath(): string {
 function ensureTerminalDir(): void {
   const dir = getTerminalDir();
   if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+    mkdirRestricted(dir);
   }
 }
 
@@ -49,23 +57,39 @@ function loadTerminalStore(): TerminalStore {
   try {
     const path = getTerminalPath();
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf-8'));
+      // ADR-096 Phase 3: readFileMaybeEncrypted handles both legacy
+      // plaintext stores and post-migration encrypted ones via the RFE1
+      // magic-byte sniff.
+      const parsed = JSON.parse(readFileMaybeEncrypted(path, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed.sessions = nullPrototypeRecords(parsed.sessions);
+        return parsed;
+      }
     }
   } catch {
     // Return empty store
   }
-  return { sessions: {}, version: '3.0.0' };
+  return { sessions: nullPrototypeRecords<TerminalStore['sessions']>(undefined), version: '3.0.0' };
 }
 
 function saveTerminalStore(store: TerminalStore): void {
   ensureTerminalDir();
-  writeFileSync(getTerminalPath(), JSON.stringify(store, null, 2), 'utf-8');
+  // audit_1776853149979: terminal command history can contain credentials
+  // pasted into commands; restrict to owner read/write (mode 0600).
+  // ADR-096 Phase 3: opt-in AES-256-GCM encrypt-at-rest. Honored only
+  // when CLAUDE_FLOW_ENCRYPT_AT_REST is set; otherwise legacy plaintext
+  // path runs unchanged.
+  writeFileRestricted(
+    getTerminalPath(),
+    JSON.stringify(store, null, 2),
+    { encrypt: true },
+  );
 }
 
 export const terminalTools: MCPTool[] = [
   {
     name: 'terminal_create',
-    description: 'Create a new terminal session',
+    description: 'Create a new terminal session Use when native Bash is wrong because you need a persistent terminal session across turns/agents with output capture and replay. For one-shot shell commands, native Bash is fine.',
     category: 'terminal',
     inputSchema: {
       type: 'object',
@@ -76,8 +100,23 @@ export const terminalTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      // Validate user-provided input (#1425, audit_1776853149979)
+      if (input.name) {
+        const v = validateText(input.name, 'name', 256);
+        if (!v.valid) return { success: false, error: v.error };
+      }
+      if (input.workingDir) {
+        const v = validatePath(input.workingDir, 'workingDir');
+        if (!v.valid) return { success: false, error: v.error };
+      }
+      // env is merged into execSync's process env on every command; reject
+      // loader/runtime hijack vars (LD_PRELOAD, NODE_OPTIONS, …) and enforce
+      // POSIX-shaped names + null-byte-free values.
+      const vEnv = validateEnv(input.env, 'env');
+      if (!vEnv.valid) return { success: false, error: vEnv.error };
+
       const store = loadTerminalStore();
-      const id = `term-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const id = `term-${Date.now()}-${randomBytes(4).toString('hex')}`;
 
       const session: TerminalSession = {
         id,
@@ -87,7 +126,7 @@ export const terminalTools: MCPTool[] = [
         lastActivity: new Date().toISOString(),
         workingDir: (input.workingDir as string) || getProjectCwd(),
         history: [],
-        env: (input.env as Record<string, string>) || {},
+        env: vEnv.sanitized,
       };
 
       store.sessions[id] = session;
@@ -105,7 +144,7 @@ export const terminalTools: MCPTool[] = [
   },
   {
     name: 'terminal_execute',
-    description: 'Execute a command in a terminal session',
+    description: 'Execute a command in a terminal session Use when native Bash is wrong because you need a persistent terminal session across turns/agents with output capture and replay. For one-shot shell commands, native Bash is fine.',
     category: 'terminal',
     inputSchema: {
       type: 'object',
@@ -118,16 +157,40 @@ export const terminalTools: MCPTool[] = [
       required: ['command'],
     },
     handler: async (input) => {
+      // Validate user-provided input (#1425)
+      const vCmd = validateText(input.command, 'command', 10_000);
+      if (!vCmd.valid) return { success: false, error: vCmd.error };
+      if (input.sessionId) {
+        const v = validateIdentifier(input.sessionId, 'sessionId');
+        if (!v.valid) return { success: false, error: v.error };
+      }
+
       const store = loadTerminalStore();
       const sessionId = input.sessionId as string;
       const command = input.command as string;
 
+      // An explicit sessionId must name a stored session; only fall back to
+      // (or create) the default session when no sessionId was given.
+      if (sessionId && !store.sessions[sessionId]) {
+        return { success: false, error: 'Session not found' };
+      }
+
       // Find or create default session
       let session = sessionId ? store.sessions[sessionId] : Object.values(store.sessions).find(s => s.status === 'active');
 
+      // #4730: terminal_close only flips status to "closed". Executing anyway
+      // ran the command and then wrote status back to "active", so a closed
+      // session kept accepting commands. Reject anything that is not active
+      // before the process is spawned and before that status write. When no
+      // sessionId was given, the lookup above already selected an active
+      // session (or we create one below).
+      if (session && session.status !== 'active') {
+        return { success: false, error: `Session is not active (${session.status})` };
+      }
+
       if (!session) {
         // Create default session
-        const id = `term-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const id = `term-${Date.now()}-${randomBytes(4).toString('hex')}`;
         session = {
           id,
           name: 'Default Terminal',
@@ -147,6 +210,17 @@ export const terminalTools: MCPTool[] = [
       let output: string;
       let exitCode: number;
 
+      // dream-cycle 2026-09-21 (post-review): session.env was validated once
+      // at terminal_create time and trusted forever after via the on-disk
+      // store — a session persisted before a denylist update (or a store.json
+      // edited/restored out of band) could carry an env that the *current*
+      // validateEnv() would reject, silently bypassing the denylist for every
+      // execute on that pre-existing session. Re-validate at execution time
+      // too; drop (not fail the whole call) on now-invalid env so a stale
+      // session degrades to a clean environment rather than blocking.
+      const vSessionEnv = validateEnv(session.env, 'session.env');
+      const effectiveEnv = vSessionEnv.valid ? vSessionEnv.sanitized : {};
+
       try {
         output = execSync(command, {
           cwd,
@@ -154,7 +228,7 @@ export const terminalTools: MCPTool[] = [
           timeout,
           maxBuffer: 5 * 1024 * 1024,
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...process.env, ...session.env },
+          env: { ...process.env, ...effectiveEnv },
         });
         exitCode = 0;
       } catch (err: any) {
@@ -190,7 +264,7 @@ export const terminalTools: MCPTool[] = [
   },
   {
     name: 'terminal_list',
-    description: 'List all terminal sessions',
+    description: 'List all terminal sessions Use when native Bash is wrong because you need a persistent terminal session across turns/agents with output capture and replay. For one-shot shell commands, native Bash is fine.',
     category: 'terminal',
     inputSchema: {
       type: 'object',
@@ -225,7 +299,7 @@ export const terminalTools: MCPTool[] = [
   },
   {
     name: 'terminal_close',
-    description: 'Close a terminal session',
+    description: 'Close a terminal session Use when native Bash is wrong because you need a persistent terminal session across turns/agents with output capture and replay. For one-shot shell commands, native Bash is fine.',
     category: 'terminal',
     inputSchema: {
       type: 'object',
@@ -236,6 +310,10 @@ export const terminalTools: MCPTool[] = [
       required: ['sessionId'],
     },
     handler: async (input) => {
+      // Validate user-provided input (#1425)
+      const vId = validateIdentifier(input.sessionId, 'sessionId');
+      if (!vId.valid) return { success: false, error: vId.error };
+
       const store = loadTerminalStore();
       const sessionId = input.sessionId as string;
       const session = store.sessions[sessionId];
@@ -256,7 +334,7 @@ export const terminalTools: MCPTool[] = [
   },
   {
     name: 'terminal_history',
-    description: 'Get command history for a terminal session',
+    description: 'Get command history for a terminal session Use when native Bash is wrong because you need a persistent terminal session across turns/agents with output capture and replay. For one-shot shell commands, native Bash is fine.',
     category: 'terminal',
     inputSchema: {
       type: 'object',
@@ -267,6 +345,12 @@ export const terminalTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      // Validate user-provided input (#1425)
+      if (input.sessionId) {
+        const v = validateIdentifier(input.sessionId, 'sessionId');
+        if (!v.valid) return { success: false, error: v.error };
+      }
+
       const store = loadTerminalStore();
       const sessionId = input.sessionId as string;
       const limit = (input.limit as number) || 50;
@@ -289,11 +373,11 @@ export const terminalTools: MCPTool[] = [
       // Return combined history from all sessions
       const allHistory = Object.values(store.sessions)
         .flatMap(s => s.history.map(h => ({ ...h, sessionId: s.id })))
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-        .slice(offset, offset + limit);
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
       return {
-        history: allHistory,
+        history: allHistory.slice(offset, offset + limit),
+        // Every stored entry, like the single-session branch, not just this page.
         total: allHistory.length,
       };
     },

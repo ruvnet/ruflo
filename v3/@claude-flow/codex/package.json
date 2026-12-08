@@ -1,12 +1,12 @@
 {
   "name": "@claude-flow/codex",
-  "version": "3.0.0-alpha.9",
-  "description": "Codex CLI integration for Claude Flow - OpenAI Codex platform adapter",
+  "version": "3.0.10",
+  "description": "Codex CLI integration for Ruflo (claude-flow) - OpenAI Codex platform adapter",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "claude-flow-codex": "./dist/cli.js"
+    "claude-flow-codex": "dist/cli.js"
   },
   "exports": {
     ".": {
@@ -34,11 +34,26 @@
       "types": "./dist/dual-mode/index.d.ts",
       "import": "./dist/dual-mode/index.js",
       "require": "./dist/dual-mode/index.js"
+    },
+    "./loop": {
+      "types": "./dist/loop/index.d.ts",
+      "import": "./dist/loop/index.js",
+      "require": "./dist/loop/index.js"
+    },
+    "./worktrees": {
+      "types": "./dist/worktrees/index.d.ts",
+      "import": "./dist/worktrees/index.js",
+      "require": "./dist/worktrees/index.js"
+    },
+    "./harness": {
+      "types": "./dist/harness/index.d.ts",
+      "import": "./dist/harness/index.js",
+      "require": "./dist/harness/index.js"
     }
   },
   "files": [
     "dist",
-    "templates"
+    ".agents/skills"
   ],
   "scripts": {
     "build": "tsc",
@@ -48,31 +63,33 @@
     "prepublishOnly": "npm run build"
   },
   "keywords": [
+    "ruflo",
+    "claude-flow",
     "codex",
     "openai",
-    "claude-flow",
-    "coflow",
+    "codex-cli",
     "agents",
     "skills",
     "AGENTS.md",
-    "agentic-ai"
+    "agentic-ai",
+    "mcp"
   ],
   "author": "rUv",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ruvnet/claude-flow.git",
+    "url": "git+https://github.com/ruvnet/ruflo.git",
     "directory": "v3/@claude-flow/codex"
   },
-  "homepage": "https://github.com/ruvnet/claude-flow#readme",
+  "homepage": "https://ruv.io",
   "bugs": {
-    "url": "https://github.com/ruvnet/claude-flow/issues"
+    "url": "https://github.com/ruvnet/ruflo/issues"
   },
   "engines": {
     "node": ">=18"
   },
   "peerDependencies": {
-    "@claude-flow/cli": "^3.0.0-alpha.1"
+    "@claude-flow/cli": "^3.0.0"
   },
   "peerDependenciesMeta": {
     "@claude-flow/cli": {
@@ -85,14 +102,18 @@
     "chalk": "^5.3.0",
     "inquirer": "^9.2.0",
     "yaml": "^2.8.4",
-    "toml": "^5.0.1",
-    "@iarna/toml": "^2.2.5"
+    "@iarna/toml": "^2.2.5",
+    "@claude-flow/security": "^3.0.0"
   },
   "devDependencies": {
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^20.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^1.4.0",
+    "vitest": "^4.1.0",
     "eslint": "^8.57.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "latest"
   }
 }

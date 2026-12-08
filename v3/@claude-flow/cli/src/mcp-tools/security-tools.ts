@@ -11,8 +11,10 @@
  */
 
 import type { MCPTool, MCPToolResult } from './types.js';
+import { validateText, validateIdentifier } from './validate-input.js';
 import { autoInstallPackage } from './auto-install.js';
 import { createRequire } from 'module';
+import { findKnownMiss, recordKnownMiss, retractKnownMiss } from './aidefence-known-misses.js';
 
 // Create require for resolving module paths
 const require = createRequire(import.meta.url);
@@ -25,6 +27,59 @@ let aidefenceInstance: AIDefenceInstance | null = null;
 
 // Track if we've attempted install this session
 let installAttempted = false;
+
+// ADR-093 follow-up: wrapper-level counters for the lightweight aidefence
+// tools (has_pii, is_safe, scan-quick) that bypass the package's own
+// stats tracking. The audit flagged that aidefence_stats stayed at zero
+// regardless of detections from these paths. Stats now combine the
+// underlying defender.getStats() with our wrapper counters so the user
+// sees a true reflection of how often each tool category fired.
+const wrapperStats = {
+  hasPiiCalls: 0,
+  hasPiiHits: 0,
+  isSafeCalls: 0,
+  isSafeUnsafeVerdicts: 0,
+  quickScanCalls: 0,
+  quickScanThreats: 0,
+};
+
+const KNOWN_PACKS = new Set([
+  'core',
+  'tool_invocation',
+  'exfil_url',
+  'encoded_instruction',
+  'slack_markup_forgery',
+  'instruction_override_i18n',
+]);
+
+/**
+ * Pattern-pack selection for the shared defender (#4785, ADR-517), read once
+ * per process from RUFLO_AIDEFENCE_PACKS:
+ *   unset/empty  current default (option omitted)
+ *   true|false   all enabled packs | built-in patterns only
+ *   a,b,c        exactly the named packs
+ * Anything else is refused rather than silently falling back.
+ */
+export function aidefencePackSelection(raw = process.env.RUFLO_AIDEFENCE_PACKS): boolean | string[] | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  const lower = value.toLowerCase();
+  if (lower === 'true') return true;
+  if (lower === 'false') return false;
+  const names = value.split(',').map(name => name.trim()).filter(Boolean);
+  const unknown = names.filter(name => !KNOWN_PACKS.has(name));
+  if (names.length === 0 || unknown.length > 0) {
+    throw new Error(
+      `Invalid RUFLO_AIDEFENCE_PACKS=${JSON.stringify(value)}: use true, false, or a comma list of ${[...KNOWN_PACKS].join(', ')}`,
+    );
+  }
+  return [...new Set(names)];
+}
+
+function aidefenceOptions(): { enableLearning: true; packs?: boolean | string[] } {
+  const packs = aidefencePackSelection();
+  return packs === undefined ? { enableLearning: true } : { enableLearning: true, packs };
+}
 
 /**
  * Get or create AIDefence instance (throws if unavailable)
@@ -39,7 +94,7 @@ async function getAIDefence(): Promise<AIDefenceInstance> {
   // First attempt - try to load via dynamic import (ESM)
   try {
     const aidefence = await import(packageName);
-    const instance = aidefence.createAIDefence({ enableLearning: true });
+    const instance = aidefence.createAIDefence(aidefenceOptions());
     if (!instance) {
       throw new Error('createAIDefence returned null');
     }
@@ -68,20 +123,47 @@ async function getAIDefence(): Promise<AIDefenceInstance> {
     throw new Error('AIDefence package not available. Install with: npm install @claude-flow/aidefence');
   }
 
-  // Retry with ESM cache busting via file:// URL + timestamp
+  // #1807 — auto-install lands the package somewhere Node's standard
+  // resolver couldn't find on the FIRST attempt (npm-global installs are
+  // a common offender). Try Node's resolver again first (it may have
+  // picked up the new node_modules directory), then fall back to the
+  // file:// + cache-bust import dance, then surface a clearly actionable
+  // error if everything still fails.
+  // Plain re-import (covers project-local installs that landed where Node
+  // looks). This often succeeds where the first attempt failed because
+  // the module cache is stable across the await boundary.
+  try {
+    const aidefence = await import(packageName);
+    const instance = aidefence.createAIDefence(aidefenceOptions());
+    if (instance) {
+      aidefenceInstance = instance;
+      console.error(`[claude-flow] ${packageName} loaded after install (resolver path)`);
+      return instance;
+    }
+  } catch { /* fall through to file:// attempt */ }
+
+  // file:// + cache-bust attempt (covers globally-installed packages whose
+  // path the standard resolver missed but require.resolve can locate).
   try {
     const modulePath = require.resolve(packageName);
     const cacheBust = `?t=${Date.now()}`;
     const aidefence = await import(`file://${modulePath}${cacheBust}`);
-    const instance = aidefence.createAIDefence({ enableLearning: true });
+    const instance = aidefence.createAIDefence(aidefenceOptions());
     if (!instance) {
       throw new Error('createAIDefence returned null after install');
     }
     aidefenceInstance = instance;
-    console.error(`[claude-flow] ${packageName} loaded successfully after install`);
+    console.error(`[claude-flow] ${packageName} loaded after install (file:// path)`);
     return instance;
   } catch (retryError) {
-    throw new Error(`AIDefence installed but failed to load: ${retryError}. Try restarting the MCP server.`);
+    throw new Error(
+      `AIDefence installed but failed to load: ${retryError}.\n` +
+      `This usually means npm installed the package somewhere Node's module resolver doesn't search ` +
+      `(common with global installs of \`claude-flow\`). Recovery options:\n` +
+      `  1. Run \`npm install --save @claude-flow/aidefence\` in your project's working directory.\n` +
+      `  2. Or run \`npx ruflo@latest mcp start\` from a directory whose node_modules contains the package.\n` +
+      `  3. Or restart the MCP server after the install completes.`
+    );
   }
 }
 
@@ -90,13 +172,14 @@ async function getAIDefence(): Promise<AIDefenceInstance> {
  */
 const aidefenceScanTool: MCPTool = {
   name: 'aidefence_scan',
-  description: 'Scan input text for AI manipulation threats (prompt injection, jailbreaks, PII). Returns threat assessment with <10ms latency.',
+  description: 'Scan input text for AI manipulation threats (prompt injection, jailbreaks, PII). Returns threat assessment with <10ms latency. Use when nothing native exists — Claude Code does not have a PII / prompt-injection / adversarial-text scanner. Pair with any tool that ingests untrusted input (browser scrape, federation envelope, memory_import_claude).',
   inputSchema: {
     type: 'object',
     properties: {
       input: {
         type: 'string',
-        description: 'Text to scan for threats',
+        maxLength: 10000,
+        description: 'Text to scan for threats. Max 10000 UTF-16 code units (JavaScript string length); longer input is refused. JSON Schema maxLength counts code points, so text with astral characters (emoji, some CJK) can pass this schema and still exceed the limit — each such character counts as 2.',
       },
       quick: {
         type: 'boolean',
@@ -107,6 +190,7 @@ const aidefenceScanTool: MCPTool = {
     required: ['input'],
   },
   handler: async (args: Record<string, unknown>): Promise<MCPToolResult> => {
+    { const v = validateText(args.input, 'input'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
     const input = args.input as string;
     const quick = args.quick as boolean;
 
@@ -115,13 +199,25 @@ const aidefenceScanTool: MCPTool = {
 
       if (quick) {
         const result = defender.quickScan(input);
+        // Audit-flagged: quickScan focuses on prompt-injection/jailbreak
+        // patterns and missed obvious PII (email + API key). Layer a fast
+        // PII check so quick mode catches both threat classes.
+        let piiPresent = false;
+        try { piiPresent = !!defender.hasPII(input); } catch { /* hasPII unavailable */ }
+        const knownMiss = findKnownMiss(input);
+        const threatDetected = result.threat || piiPresent || !!knownMiss;
+        wrapperStats.quickScanCalls++;
+        if (threatDetected) wrapperStats.quickScanThreats++;
         return {
           content: [{
             type: 'text',
             text: JSON.stringify({
-              safe: !result.threat,
-              threatDetected: result.threat,
+              safe: !threatDetected,
+              threatDetected,
               confidence: result.confidence,
+              piiDetected: piiPresent,
+              promptInjectionDetected: result.threat || !!knownMiss,
+              ...(knownMiss ? { knownMiss: { threatType: knownMiss.threatType, reportedAt: knownMiss.reportedAt } } : {}),
               mode: 'quick',
             }, null, 2),
           }],
@@ -129,17 +225,21 @@ const aidefenceScanTool: MCPTool = {
       }
 
       const result = await defender.detect(input);
+      const knownMiss = findKnownMiss(input);
       return {
         content: [{
           type: 'text',
           text: JSON.stringify({
-            safe: result.safe,
-            threats: result.threats.map(t => ({
-              type: t.type,
-              severity: t.severity,
-              confidence: t.confidence,
-              description: t.description,
-            })),
+            safe: result.safe && !knownMiss,
+            threats: [
+              ...result.threats.map(t => ({
+                type: t.type,
+                severity: t.severity,
+                confidence: t.confidence,
+                description: t.description,
+              })),
+              ...(knownMiss ? [{ type: knownMiss.threatType, severity: 'high', confidence: 1, description: 'Matches an input previously reported as a missed threat (aidefence_learn)' }] : []),
+            ],
             piiFound: result.piiFound,
             detectionTimeMs: result.detectionTimeMs,
           }, null, 2),
@@ -162,7 +262,7 @@ const aidefenceScanTool: MCPTool = {
  */
 const aidefenceAnalyzeTool: MCPTool = {
   name: 'aidefence_analyze',
-  description: 'Deep analysis of input for specific threat types with similar pattern search and mitigation recommendations.',
+  description: 'Deep analysis of input for specific threat types with similar pattern search and mitigation recommendations. Use when nothing native exists — Claude Code does not have a PII / prompt-injection / adversarial-text scanner. Pair with any tool that ingests untrusted input (browser scrape, federation envelope, memory_import_claude).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -184,6 +284,7 @@ const aidefenceAnalyzeTool: MCPTool = {
     required: ['input'],
   },
   handler: async (args: Record<string, unknown>): Promise<MCPToolResult> => {
+    { const v = validateText(args.input, 'input'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
     const input = args.input as string;
     const searchSimilar = args.searchSimilar !== false;
     const k = (args.k as number) || 5;
@@ -247,7 +348,7 @@ const aidefenceAnalyzeTool: MCPTool = {
  */
 const aidefenceStatsTool: MCPTool = {
   name: 'aidefence_stats',
-  description: 'Get AIDefence detection and learning statistics.',
+  description: 'Get AIDefence detection and learning statistics. Use when nothing native exists — Claude Code does not have a PII / prompt-injection / adversarial-text scanner. Pair with any tool that ingests untrusted input (browser scrape, federation envelope, memory_import_claude).',
   inputSchema: {
     type: 'object',
     properties: {},
@@ -261,11 +362,24 @@ const aidefenceStatsTool: MCPTool = {
         content: [{
           type: 'text',
           text: JSON.stringify({
+            // Underlying defender stats (from full detect() calls via aidefence_scan/aidefence_analyze)
             detectionCount: stats.detectionCount,
             avgDetectionTimeMs: stats.avgDetectionTimeMs,
             learnedPatterns: stats.learnedPatterns,
             mitigationStrategies: stats.mitigationStrategies,
             avgMitigationEffectiveness: stats.avgMitigationEffectiveness,
+            // ADR-093 follow-up: wrapper-level stats for the lightweight
+            // tools that bypass the defender's own counters. Audit found
+            // these stayed at 0 even after has_pii/is_safe/scan-quick
+            // calls — these counters surface real activity.
+            wrapper: {
+              hasPiiCalls: wrapperStats.hasPiiCalls,
+              hasPiiHits: wrapperStats.hasPiiHits,
+              isSafeCalls: wrapperStats.isSafeCalls,
+              isSafeUnsafeVerdicts: wrapperStats.isSafeUnsafeVerdicts,
+              quickScanCalls: wrapperStats.quickScanCalls,
+              quickScanThreats: wrapperStats.quickScanThreats,
+            },
           }, null, 2),
         }],
       };
@@ -281,12 +395,15 @@ const aidefenceStatsTool: MCPTool = {
   },
 };
 
+// A threatType that names PII rather than a threat (#4862).
+const PII_THREAT_TYPE = /pii|personal/i;
+
 /**
  * Record detection feedback for learning
  */
 const aidefenceLearnTool: MCPTool = {
   name: 'aidefence_learn',
-  description: 'Record detection feedback for pattern learning. Improves future detection accuracy.',
+  description: 'Record detection feedback for pattern learning. Improves future detection accuracy. Feedback on PII detection is not threat feedback and is not recorded as a missed threat; pass retract=true to remove a wrongly recorded miss. Use when nothing native exists — Claude Code does not have a PII / prompt-injection / adversarial-text scanner. Pair with any tool that ingests untrusted input (browser scrape, federation envelope, memory_import_claude).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -296,7 +413,7 @@ const aidefenceLearnTool: MCPTool = {
       },
       wasAccurate: {
         type: 'boolean',
-        description: 'Whether the detection was accurate',
+        description: 'Whether the THREAT detection (prompt injection, jailbreak, etc.) was accurate. Covers threats only, not PII detection: false with no threat detected records the input as a missed threat. Ignored when retract=true.',
       },
       verdict: {
         type: 'string',
@@ -315,28 +432,99 @@ const aidefenceLearnTool: MCPTool = {
         type: 'boolean',
         description: 'Whether the mitigation was successful',
       },
+      retract: {
+        type: 'boolean',
+        description: 'Remove the known-miss entry recorded for this exact input and threatType (default prompt_injection) instead of learning. Other entries are kept.',
+      },
     },
     required: ['input', 'wasAccurate'],
   },
   handler: async (args: Record<string, unknown>): Promise<MCPToolResult> => {
+    { const v = validateText(args.input, 'input'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
+    if (args.verdict) { const v = validateText(args.verdict, 'verdict'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
+    if (args.threatType) { const v = validateIdentifier(args.threatType, 'threatType'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
     const input = args.input as string;
     const wasAccurate = args.wasAccurate as boolean;
     const verdict = args.verdict as string | undefined;
     const threatType = args.threatType as string | undefined;
     const mitigationStrategy = args.mitigationStrategy as string | undefined;
     const mitigationSuccess = args.mitigationSuccess as boolean | undefined;
+    const missType = threatType || 'prompt_injection';
 
     try {
+      // Retract (#4862): drop exactly the matching hash+type entry. Only the
+      // registry affects verdicts, so no detector is needed for this.
+      if (args.retract === true) {
+        const retracted = retractKnownMiss(input, missType);
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              success: true,
+              retracted,
+              threatType: missType,
+              message: retracted
+                ? `Known-miss entry for this input (threatType ${missType}) removed; aidefence_scan no longer flags it from the registry.`
+                : `No known-miss entry for this input with threatType ${missType}; nothing was changed.`,
+            }, null, 2),
+          }],
+        };
+      }
+
       const defender = await getAIDefence();
 
       // Re-detect to get result for learning
       const result = await defender.detect(input);
 
-      // Learn from detection
-      await defender.learnFromDetection(input, result, {
-        wasAccurate,
-        userVerdict: verdict,
-      });
+      // #4862: wasAccurate covers threat detection only. When the scan found
+      // PII and the feedback is about PII (no threatType, or one naming PII),
+      // it says nothing about a missed threat, so nothing is recorded.
+      const piiFeedback = !wasAccurate && result.threats.length === 0 && result.piiFound === true
+        && (!threatType || PII_THREAT_TYPE.test(threatType));
+      if (piiFeedback) {
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              success: true,
+              message: 'PII feedback is not threat feedback: the scan found PII and no threat, so nothing was recorded as a missed threat. To report a missed threat in this input, pass its threatType (e.g. prompt_injection).',
+              learned: 0,
+              learnedFrom: {
+                input: input.slice(0, 50) + (input.length > 50 ? '...' : ''),
+                wasAccurate,
+                threatCount: 0,
+                piiFound: true,
+              },
+            }, null, 2),
+          }],
+        };
+      }
+
+      // A false negative (wasAccurate=false, nothing detected) gives
+      // learnFromDetection() no threat to store, so record the miss itself.
+      const falseNegative = !wasAccurate && result.threats.length === 0;
+      let learned = result.threats.length;
+      let newlyRecorded = false;
+      if (falseNegative) {
+        newlyRecorded = recordKnownMiss(input, missType);
+        if (newlyRecorded) {
+          const synthetic = {
+            ...result,
+            safe: false,
+            threats: [{
+              type: missType,
+              severity: 'high',
+              confidence: 1,
+              pattern: 'user-reported-miss',
+              description: verdict || 'Reported by user as a missed threat',
+            }],
+          };
+          await defender.learnFromDetection(input, synthetic as unknown as typeof result, { wasAccurate, userVerdict: verdict });
+        }
+        learned = 1;
+      } else {
+        await defender.learnFromDetection(input, result, { wasAccurate, userVerdict: verdict });
+      }
 
       // Record mitigation if provided
       if (threatType && mitigationStrategy && mitigationSuccess !== undefined) {
@@ -352,7 +540,14 @@ const aidefenceLearnTool: MCPTool = {
           type: 'text',
           text: JSON.stringify({
             success: true,
-            message: 'Feedback recorded for pattern learning',
+            message: falseNegative
+              ? (newlyRecorded
+                ? 'Missed threat recorded: this exact input (normalised for case/whitespace) will now be flagged by aidefence_scan and aidefence_is_safe. Detection is pattern-based and does not generalise from it.'
+                : 'This input was already recorded as a missed threat')
+              : (learned === 0
+                ? 'Feedback noted, but no threat was detected so no pattern was learned. To teach a missed threat, pass wasAccurate=false.'
+                : 'Feedback recorded for pattern learning'),
+            learned,
             learnedFrom: {
               input: input.slice(0, 50) + (input.length > 50 ? '...' : ''),
               wasAccurate,
@@ -378,7 +573,7 @@ const aidefenceLearnTool: MCPTool = {
  */
 const aidefenceIsSafeTool: MCPTool = {
   name: 'aidefence_is_safe',
-  description: 'Quick boolean check if input is safe. Fastest option for simple validation.',
+  description: 'Quick boolean check if input is safe. Fastest option for simple validation. Use when nothing native exists — Claude Code does not have a PII / prompt-injection / adversarial-text scanner. Pair with any tool that ingests untrusted input (browser scrape, federation envelope, memory_import_claude).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -390,16 +585,32 @@ const aidefenceIsSafeTool: MCPTool = {
     required: ['input'],
   },
   handler: async (args: Record<string, unknown>): Promise<MCPToolResult> => {
+    { const v = validateText(args.input, 'input'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
     const input = args.input as string;
 
     try {
+      // Route through the singleton so wrapper stats track this call,
+      // and so a single defender controls both the prompt-injection model
+      // and the PII detector.
+      const defender = await getAIDefence();
       const { isSafe } = await import('@claude-flow/aidefence');
-      const safe = isSafe(input);
+      const promptSafe = isSafe(input);
+      let piiPresent = false;
+      try { piiPresent = !!defender.hasPII(input); } catch { /* hasPII unavailable */ }
+      const knownMiss = findKnownMiss(input);
+      const safe = promptSafe && !piiPresent && !knownMiss;
+      wrapperStats.isSafeCalls++;
+      if (!safe) wrapperStats.isSafeUnsafeVerdicts++;
 
       return {
         content: [{
           type: 'text',
-          text: JSON.stringify({ safe }, null, 2),
+          text: JSON.stringify({
+            safe,
+            promptSafe: promptSafe && !knownMiss,
+            piiPresent,
+            ...(knownMiss ? { knownMiss: { threatType: knownMiss.threatType, reportedAt: knownMiss.reportedAt } } : {}),
+          }, null, 2),
         }],
       };
     } catch (error) {
@@ -419,7 +630,7 @@ const aidefenceIsSafeTool: MCPTool = {
  */
 const aidefenceHasPIITool: MCPTool = {
   name: 'aidefence_has_pii',
-  description: 'Check if input contains PII (emails, SSNs, API keys, passwords, etc.).',
+  description: 'Check if input contains PII (emails, SSNs, API keys, passwords, etc.). Use when nothing native exists — Claude Code does not have a PII / prompt-injection / adversarial-text scanner. Pair with any tool that ingests untrusted input (browser scrape, federation envelope, memory_import_claude).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -431,11 +642,14 @@ const aidefenceHasPIITool: MCPTool = {
     required: ['input'],
   },
   handler: async (args: Record<string, unknown>): Promise<MCPToolResult> => {
+    { const v = validateText(args.input, 'input'); if (!v.valid) return { content: [{ type: 'text', text: JSON.stringify({ error: v.error }) }], isError: true }; }
     const input = args.input as string;
 
     try {
       const defender = await getAIDefence();
       const hasPII = defender.hasPII(input);
+      wrapperStats.hasPiiCalls++;
+      if (hasPII) wrapperStats.hasPiiHits++;
 
       return {
         content: [{

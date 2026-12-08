@@ -42,7 +42,7 @@ describe('TokenOptimizer', () => {
     // The probe's own behaviour is covered by optional-import.test.ts.
     describe('agentic-flow availability detection', () => {
       // Re-import the optimizer after registering mocks so its dynamic
-      // import('agentic-flow') resolves against them, not a cached module.
+      // library subpath imports resolve against them, not cached modules.
       // The probe result is read through a variable rather than baked into each
       // factory: Vitest keeps a mocked module's first instance across
       // vi.resetModules().
@@ -65,15 +65,14 @@ describe('TokenOptimizer', () => {
       });
 
       it('should detect agentic-flow when the module imports', async () => {
-        const agentBooster = { editCode: async () => ({ method: 'agent-booster' }) };
-        // Vitest module mocks throw on access to undeclared exports, so the
-        // optional configTuning export the optimizer probes is declared as absent.
-        vi.doMock('agentic-flow', () => ({ default: {}, configTuning: undefined }));
+        const agentBooster = { apply: async () => ({ success: true, strategy: 'exact', latency: 1 }) };
+        const rootImport = vi.fn(() => { throw new Error('Root entry must not run'); });
+        vi.doMock('agentic-flow', rootImport);
         vi.doMock('agentic-flow/reasoningbank', () => ({
           retrieveMemories: async () => [],
           formatMemoriesForPrompt: () => '',
         }));
-        vi.doMock('agentic-flow/agent-booster', () => ({ agentBooster }));
+        vi.doMock('agentic-flow/agent-booster', () => ({ getAgentBooster: () => agentBooster }));
         const Fresh = await freshTokenOptimizer();
 
         const detected = new Fresh();
@@ -82,6 +81,7 @@ describe('TokenOptimizer', () => {
         await detected.initialize();
 
         expect(detected.getStats().agenticFlowAvailable).toBe(true);
+        expect(rootImport).not.toHaveBeenCalled();
         expect(initEvent).toEqual({
           agenticFlowAvailable: true,
           reasoningBank: true,
@@ -91,8 +91,11 @@ describe('TokenOptimizer', () => {
       });
 
       it('should report agentic-flow unavailable when the import throws', async () => {
-        vi.doMock('agentic-flow', () => {
-          throw new Error('Cannot find module agentic-flow');
+        vi.doMock('agentic-flow/reasoningbank', () => {
+          throw new Error('Cannot find module agentic-flow/reasoningbank');
+        });
+        vi.doMock('agentic-flow/agent-booster', () => {
+          throw new Error('Cannot find module agentic-flow/agent-booster');
         });
         const Fresh = await freshTokenOptimizer();
 
@@ -117,7 +120,8 @@ describe('TokenOptimizer', () => {
       // a native dependency cannot load, agentic-flow must not be imported at all.
       it('should not import agentic-flow when one of its native dependencies cannot load', async () => {
         const factory = vi.fn(() => ({ default: {}, configTuning: undefined }));
-        vi.doMock('agentic-flow', factory);
+        vi.doMock('agentic-flow/reasoningbank', factory);
+        vi.doMock('agentic-flow/agent-booster', factory);
         nativeDepsLoad = false;
         const Fresh = await freshTokenOptimizer();
 
@@ -136,6 +140,7 @@ describe('TokenOptimizer', () => {
         });
       });
     });
+
   });
 
   describe('getCompactContext', () => {
@@ -157,7 +162,7 @@ describe('TokenOptimizer', () => {
       (available as any).reasoningBank = { retrieveMemories, formatMemoriesForPrompt };
       const query = 'a'.repeat(80);
 
-      const result = await available.getCompactContext(query, { limit: 2, threshold: 0.8 });
+      const result = await available.getCompactContext(query, { limit: 2, threshold: 0.8, baselineTokens: 20 });
 
       expect(retrieveMemories).toHaveBeenCalledWith(query, { limit: 2, threshold: 0.8 });
       expect(formatMemoriesForPrompt).toHaveBeenCalledWith(memories);
@@ -173,6 +178,116 @@ describe('TokenOptimizer', () => {
 
       // Should increase (or stay same if no memories found)
       expect(after).toBeGreaterThanOrEqual(before);
+    });
+  });
+
+  describe('getCompactContext savings baseline (#3289)', () => {
+    // The compact prompt is what is RETRIEVED; the baseline is what it
+    // REPLACED. Those are different numbers and only the caller has the
+    // second one, which is the whole reason the old comparison -- against the
+    // query string -- could not be a measurement.
+    //
+    // The retrieval is stubbed rather than left to whatever ReasoningBank this
+    // machine has: with agentic-flow absent the real bank returns an empty
+    // prompt, and every assertion below about `baseline - compactTokens`
+    // would hold for the trivial reason that compactTokens is 0.
+    const PROMPT_CHARS = 400; // -> 100 tokens at the module's 4-chars heuristic
+    const COMPACT_TOKENS = PROMPT_CHARS / 4;
+
+    async function optimizerWithRetrieval(): Promise<TokenOptimizer> {
+      const fresh = new TokenOptimizer();
+      await fresh.initialize();
+      (fresh as unknown as { reasoningBank: unknown }).reasoningBank = {
+        retrieveMemories: async () => [{ content: 'memory', score: 0.9 }],
+        formatMemoriesForPrompt: () => 'x'.repeat(PROMPT_CHARS),
+      };
+      return fresh;
+    }
+
+    it('reports unmeasured rather than zero when no baseline is given', async () => {
+      const fresh = await optimizerWithRetrieval();
+
+      const ctx = await fresh.getCompactContext('authentication patterns');
+
+      expect(ctx.tokensSaved).toBeNull();
+      expect(fresh.getStats().contextsMeasured).toBe(0);
+    });
+
+    it('does not move the running total on an unmeasured call', async () => {
+      const fresh = await optimizerWithRetrieval();
+
+      const before = fresh.getStats().totalTokensSaved;
+      // A long query is the shape that used to manufacture a saving: it beat
+      // the retrieved prompt on length with no replaced context behind it.
+      await fresh.getCompactContext('authentication patterns '.repeat(200));
+
+      expect(fresh.getStats().totalTokensSaved).toBe(before);
+    });
+
+    it('measures against the baseline the caller supplies', async () => {
+      const fresh = await optimizerWithRetrieval();
+
+      const ctx = await fresh.getCompactContext('authentication patterns', {
+        baselineTokens: 8000,
+      });
+
+      expect(ctx.tokensSaved).toBe(8000 - COMPACT_TOKENS);
+      expect(fresh.getStats().totalTokensSaved).toBe(8000 - COMPACT_TOKENS);
+      expect(fresh.getStats().contextsMeasured).toBe(1);
+    });
+
+    it('floors at zero when the compact prompt outgrows the baseline', async () => {
+      const fresh = await optimizerWithRetrieval();
+
+      const ctx = await fresh.getCompactContext('authentication patterns', {
+        baselineTokens: 10,
+      });
+
+      // 10 replaced tokens against a 100-token prompt is not a saving of -90.
+      // It is also not a missing measurement: 10 is a baseline, so the call
+      // counts as measured.
+      expect(ctx.tokensSaved).toBe(0);
+      expect(fresh.getStats().contextsMeasured).toBe(1);
+    });
+
+    it('rejects a baseline that is not a usable count', async () => {
+      const fresh = await optimizerWithRetrieval();
+
+      for (const baselineTokens of [NaN, Infinity, -1]) {
+        const ctx = await fresh.getCompactContext('authentication patterns', {
+          baselineTokens,
+        });
+        expect(ctx.tokensSaved).toBeNull();
+      }
+      expect(fresh.getStats().contextsMeasured).toBe(0);
+    });
+
+    it('the query length is no longer part of the answer', async () => {
+      // Same baseline, same retrieval, queries of wildly different lengths:
+      // the reported saving must not move. This is exactly the property the
+      // old implementation violated.
+      const short = await optimizerWithRetrieval();
+      const long = await optimizerWithRetrieval();
+
+      const a = await short.getCompactContext('auth', { baselineTokens: 5000 });
+      const b = await long.getCompactContext('auth '.repeat(500), {
+        baselineTokens: 5000,
+      });
+
+      expect(a.tokensSaved).toBe(b.tokensSaved);
+    });
+
+    it('a run with no ReasoningBank at all is unmeasured, not a zero saving', async () => {
+      const fresh = new TokenOptimizer();
+      await fresh.initialize();
+      (fresh as unknown as { reasoningBank: unknown }).reasoningBank = null;
+
+      const ctx = await fresh.getCompactContext('authentication patterns', {
+        baselineTokens: 8000,
+      });
+
+      expect(ctx.tokensSaved).toBeNull();
+      expect(fresh.getStats().contextsMeasured).toBe(0);
     });
   });
 
@@ -192,16 +307,16 @@ describe('TokenOptimizer', () => {
     });
 
     it('should count each agent-booster edit exactly once', async () => {
-      const methods = ['agent-booster', 'traditional', 'agent-booster'];
+      const strategies = ['exact', 'fallback', 'exact'];
       const booster = new TokenOptimizer();
       // Inject the Agent Booster dependency directly (the real agentic-flow
       // build may not be importable); only the stats bookkeeping is under test.
       (booster as any).agentBooster = {
-        editCode: async () => ({ method: methods.shift(), speedupFactor: 2, executionTimeMs: 1 }),
+        apply: async () => ({ success: true, strategy: strategies.shift(), latency: 1 }),
       };
 
       const first = await booster.optimizedEdit('/a.ts', 'a', 'b', 'typescript');
-      expect(first).toEqual({ speedupFactor: 2, executionMs: 1, method: 'agent-booster' });
+      expect(first).toEqual({ speedupFactor: 1, executionMs: 1, method: 'agent-booster' });
       expect(booster.getStats().editsOptimized).toBe(1);
 
       // An edit the booster handled the traditional way is not an optimized edit
@@ -238,21 +353,18 @@ describe('TokenOptimizer', () => {
       expect(['mesh', 'hierarchical']).toContain(config.topology);
     });
 
-    // Since #1514 (v3.5.53, commit 0752e5963) the fallback config scales with
-    // agent count: <=6 hierarchical, <=12 hierarchical-mesh, above that mesh;
-    // batch size 2 / 4 / 6 for <=4 / <=8 / more agents.
-    it('should scale to hierarchical-mesh for medium teams', () => {
+    it('should keep hierarchical topology for medium teams', () => {
       const config = optimizer.getOptimalConfig(8);
 
-      expect(config.topology).toBe('hierarchical-mesh');
+      expect(config.topology).toBe('hierarchical');
       expect(config.batchSize).toBe(4);
     });
 
     it('should handle large agent counts', () => {
       const config = optimizer.getOptimalConfig(15);
 
-      expect(config.topology).toBe('mesh');
-      expect(config.batchSize).toBe(6);
+      expect(config.topology).toBe('hierarchical');
+      expect(config.batchSize).toBe(5);
     });
   });
 

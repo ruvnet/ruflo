@@ -17,6 +17,7 @@
 
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 import { DomainEvent, AllDomainEvents } from './domain-events.js';
 
@@ -130,11 +131,19 @@ export class EventStore extends EventEmitter {
     if (this.initialized) return;
 
     // Load sql.js WASM
-    this.SQL = await initSqlJs({
-      locateFile: this.config.wasmPath
-        ? () => this.config.wasmPath!
-        : (file) => `https://sql.js.org/dist/${file}`,
-    });
+    let wasmLocator: ((file: string) => string) | undefined;
+    if (this.config.wasmPath) {
+      wasmLocator = () => this.config.wasmPath!;
+    } else {
+      try {
+        const req = createRequire(import.meta.url);
+        const sqlJsPath = req.resolve('sql.js/dist/sql-wasm.wasm');
+        wasmLocator = () => sqlJsPath;
+      } catch {
+        wasmLocator = (file: string) => `https://sql.js.org/dist/${file}`;
+      }
+    }
+    this.SQL = await initSqlJs({ locateFile: wasmLocator });
 
     // Load existing database if exists
     if (this.config.databasePath !== ':memory:' && existsSync(this.config.databasePath)) {
@@ -339,12 +348,15 @@ export class EventStore extends EventEmitter {
     sql += ' ORDER BY timestamp ASC';
 
     // Pagination
-    if (filter.limit) {
+    if (filter.limit !== undefined) {
       sql += ' LIMIT ?';
       params.push(filter.limit);
+    } else if (filter.offset !== undefined) {
+      // SQLite requires LIMIT before OFFSET; -1 means no upper bound.
+      sql += ' LIMIT -1';
     }
 
-    if (filter.offset) {
+    if (filter.offset !== undefined) {
       sql += ' OFFSET ?';
       params.push(filter.offset);
     }
@@ -369,7 +381,7 @@ export class EventStore extends EventEmitter {
   async *replay(fromVersion: number = 0): AsyncIterable<DomainEvent> {
     this.ensureInitialized();
 
-    const stmt = this.db!.prepare('SELECT * FROM events WHERE version >= ? ORDER BY version ASC');
+    const stmt = this.db!.prepare('SELECT * FROM events WHERE rowid >= ? ORDER BY rowid ASC');
     stmt.bind([fromVersion]);
 
     while (stmt.step()) {
@@ -413,10 +425,13 @@ export class EventStore extends EventEmitter {
       'SELECT * FROM snapshots WHERE aggregate_id = ? ORDER BY version DESC LIMIT 1'
     );
 
-    const row = stmt.getAsObject([aggregateId]);
+    stmt.bind([aggregateId]);
+    // sql.js getAsObject() yields undefined-valued column keys when no row matched,
+    // so step first and treat absence explicitly.
+    const row = stmt.step() ? stmt.getAsObject() : null;
     stmt.free();
 
-    if (!row || Object.keys(row).length === 0) {
+    if (!row) {
       return null;
     }
 
@@ -437,7 +452,7 @@ export class EventStore extends EventEmitter {
 
     // Total events
     const totalStmt = this.db!.prepare('SELECT COUNT(*) as count FROM events');
-    const totalRow = totalStmt.getAsObject();
+    const totalRow = totalStmt.getAsObject([]);
     totalStmt.free();
     const totalEvents = (totalRow.count as number) || 0;
 
@@ -463,12 +478,12 @@ export class EventStore extends EventEmitter {
 
     // Timestamp range
     const rangeStmt = this.db!.prepare('SELECT MIN(timestamp) as oldest, MAX(timestamp) as newest FROM events');
-    const rangeRow = rangeStmt.getAsObject();
+    const rangeRow = rangeStmt.getAsObject([]);
     rangeStmt.free();
 
     // Snapshot count
     const snapshotStmt = this.db!.prepare('SELECT COUNT(*) as count FROM snapshots');
-    const snapshotRow = snapshotStmt.getAsObject();
+    const snapshotRow = snapshotStmt.getAsObject([]);
     snapshotStmt.free();
 
     return {

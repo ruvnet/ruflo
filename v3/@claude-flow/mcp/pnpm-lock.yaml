@@ -9,19 +9,22 @@ overrides:
 
 dependencies:
   ajv:
-    specifier: ^8.18.0
+    specifier: ^8.20.0
     version: 8.20.0
   cors:
     specifier: ^2.8.5
     version: 2.8.6
   express:
-    specifier: ^4.18.2
+    specifier: ^4.22.3
     version: 4.22.3
+  express-rate-limit:
+    specifier: ^8.4.1
+    version: 8.7.5(express@4.22.3)
   helmet:
     specifier: ^7.1.0
     version: 7.2.0
   ws:
-    specifier: ^8.14.2
+    specifier: ^8.21.0
     version: 8.22.0
 
 devDependencies:
@@ -35,7 +38,7 @@ devDependencies:
     specifier: ^8.5.10
     version: 8.18.2
   vitest:
-    specifier: ^4.0.16
+    specifier: ^4.1.0
     version: 4.1.12(vite@8.3.4)
 
 packages:
@@ -470,6 +473,18 @@ packages:
       ms: 2.0.0
     dev: false
 
+  /debug@4.4.3:
+    resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
+    engines: {node: '>=6.0'}
+    peerDependencies:
+      supports-color: '*'
+    peerDependenciesMeta:
+      supports-color:
+        optional: true
+    dependencies:
+      ms: 2.1.3
+    dev: false
+
   /depd@2.0.0:
     resolution: {integrity: sha512-g7nH6P6dyDioJogAAGprGpCtVImJhpPk/roCzdb3fIh61/s/nPsfR6onyMwkCAR/OlC3yBC0lESvUoQEAssIrw==}
     engines: {node: '>= 0.8'}
@@ -543,6 +558,19 @@ packages:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
     dev: true
+
+  /express-rate-limit@8.7.5(express@4.22.3):
+    resolution: {integrity: sha512-wi+v38cx2EqD0JnhE/e74o5tFqKWUOAPFJIgyEiqJ8v2MNpoOAA3kI2hXYOI+YM+HE5yqbdAlVxm2GqOIeYOgA==}
+    engines: {node: '>= 16'}
+    peerDependencies:
+      express: '>= 4.11'
+    dependencies:
+      debug: 4.4.3
+      express: 4.22.3
+      ip-address: 10.7.7
+    transitivePeerDependencies:
+      - supports-color
+    dev: false
 
   /express@4.22.3:
     resolution: {integrity: sha512-Bdcs4+3qlpVlx2NRn6fgX2Ue2/gGRaPeawebgclM0ERSCqDpA+owF1fdPwjJUTAJWMTuAaxjDf+hzb0/4eKvvw==}
@@ -706,6 +734,11 @@ packages:
 
   /inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
+    dev: false
+
+  /ip-address@10.7.7:
+    resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
+    engines: {node: '>= 12'}
     dev: false
 
   /ipaddr.js@1.9.1:

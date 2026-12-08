@@ -61,6 +61,35 @@ export interface ToolResult {
 
 let _wasmReady = false;
 
+/** Shown wherever the optional @ruvector/rvagent-wasm package cannot be loaded. */
+export const AGENT_WASM_NOT_INSTALLED_MESSAGE =
+  '@ruvector/rvagent-wasm is not installed.\n' +
+  'Install it with: npm install @ruvector/rvagent-wasm (or npm install -g @ruvector/rvagent-wasm for a global ruflo)';
+
+/**
+ * True when err is the module-resolution failure for @ruvector/rvagent-wasm itself.
+ * Decided by the error code OR its text, because wrappers (loaders, test harnesses)
+ * can drop `code` while keeping the message.
+ */
+export function isMissingAgentWasm(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  const code = typeof e?.code === 'string' ? e.code : '';
+  const message = typeof e?.message === 'string' ? e.message : String(err);
+  if (!message.includes('@ruvector/rvagent-wasm')) return false;
+  return (
+    code === 'ERR_MODULE_NOT_FOUND' ||
+    code === 'MODULE_NOT_FOUND' ||
+    /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find (package|module)/.test(message)
+  );
+}
+
+/** The error initAgentWasm() throws for a load failure: "not installed" with the fix, or a genuine init failure. */
+export function agentWasmLoadError(err: unknown): Error {
+  return isMissingAgentWasm(err)
+    ? new Error(AGENT_WASM_NOT_INSTALLED_MESSAGE)
+    : new Error(`Failed to initialize @ruvector/rvagent-wasm: ${err}`);
+}
+
 /**
  * Check if @ruvector/rvagent-wasm is installed and loadable.
  */
@@ -88,7 +117,9 @@ export async function initAgentWasm(): Promise<void> {
     mod.initSync(wasmBytes);
     _wasmReady = true;
   } catch (err) {
-    throw new Error(`Failed to initialize @ruvector/rvagent-wasm: ${err}`);
+    // #3979 item 1: a missing optional package is "not installed", with the fix,
+    // not a raw ERR_MODULE_NOT_FOUND trace dressed up as an initialization failure.
+    throw agentWasmLoadError(err);
   }
 }
 
@@ -110,13 +141,22 @@ export async function createWasmAgent(config: WasmAgentConfig = {}): Promise<Was
   await initAgentWasm();
   const mod = await import('@ruvector/rvagent-wasm');
 
+  // #1810 — was hardcoded `anthropic:claude-sonnet-4-20250514`. Updated to
+  // current Sonnet (4.6) so new gallery agents don't silently inherit a
+  // year-old model. Callers can still override via `config.model`.
   const configJson = JSON.stringify({
-    model: config.model ?? 'anthropic:claude-sonnet-4-20250514',
+    model: config.model ?? 'anthropic:claude-sonnet-4-6',
     instructions: config.instructions ?? 'You are a helpful coding assistant.',
     max_turns: config.maxTurns ?? 50,
   });
 
   const agent = new mod.WasmAgent(configJson);
+
+  // ADR-129 P1 — wire JsModelProvider so the WASM runtime routes prompts
+  // through the v3 provider system instead of returning the echo stub.
+  // attachJsModelProvider is a no-op when no provider keys are set.
+  await attachJsModelProvider(agent, config);
+
   const id = generateId();
 
   const info: WasmAgentInfo = {
@@ -135,7 +175,51 @@ export async function createWasmAgent(config: WasmAgentConfig = {}): Promise<Was
 }
 
 /**
- * Send a prompt to a WASM agent. Requires a model provider to be set.
+ * Wire a JsModelProvider to a freshly created WasmAgent so its internal
+ * conversation loop dispatches through the v3 provider system (ADR-129 P1).
+ *
+ * The callback bridges the JsModelProvider JSON contract to
+ * callAnthropicMessages, which already handles Anthropic / OpenRouter /
+ * Ollama routing via RUFLO_PROVIDER + key-presence precedence (#2042).
+ *
+ * Called once at agent-creation time; the provider stays attached for the
+ * agent's lifetime.  No-op (returns false) when no provider keys are
+ * configured so the echo-fallback path below is preserved for keyless
+ * environments.
+ */
+async function attachJsModelProvider(agent: any, config: WasmAgentConfig): Promise<boolean> {
+  const hasAny = !!(process.env.ANTHROPIC_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OLLAMA_API_KEY);
+  if (!hasAny) return false;
+  const mod = await import('@ruvector/rvagent-wasm');
+  const { callAnthropicMessages, resolveAnthropicModel } = await import('../mcp-tools/agent-execute-core.js');
+  const model = resolveAnthropicModel(config.model);
+  const systemPrompt = config.instructions || 'You are a helpful coding assistant running in a Ruflo WASM agent sandbox.';
+
+  const provider = new mod.JsModelProvider(async (messagesJson: string) => {
+    const messages: Array<{ role: string; content: string }> = JSON.parse(messagesJson);
+    const lastUser = [...messages].reverse().find(m => m.role === 'user');
+    const prompt = lastUser?.content ?? messagesJson;
+    const result = await callAnthropicMessages({ prompt, systemPrompt, model, maxTokens: 2048 });
+    if (!result.success) throw new Error(result.error ?? 'provider call failed');
+    return JSON.stringify({ role: 'assistant', content: result.output ?? '' });
+  });
+  agent.set_model_provider(provider);
+  return true;
+}
+
+/**
+ * Send a prompt to a WASM agent.
+ *
+ * ADR-129 P1: JsModelProvider is now wired at creation time so the WASM
+ * agent's internal conversation loop (multi-turn state, turn_count,
+ * stop conditions) runs against a real LLM.  The echo-stub detection
+ * block is kept as a fallback for keyless environments (CI, sandboxed
+ * test runners) — behaviour is identical to the pre-P1 path when no
+ * provider key is set.
+ *
+ * Billing note: every wasm_agent_prompt call with a provider key
+ * configured makes a billable LLM call.  Use a keyless environment to
+ * get the echo stub for cost-free sandboxing.
  */
 export async function promptWasmAgent(agentId: string, input: string): Promise<string> {
   const entry = agents.get(agentId);
@@ -143,10 +227,39 @@ export async function promptWasmAgent(agentId: string, input: string): Promise<s
 
   entry.info.state = 'running';
   try {
-    const result = await entry.agent.prompt(input);
+    const wasmResult = await entry.agent.prompt(input);
     entry.info.state = 'idle';
     syncAgentInfo(entry);
-    return result;
+
+    // Detect the WASM echo stub (present when no JsModelProvider was
+    // attached, i.e. keyless environments).
+    const isEchoStub = typeof wasmResult === 'string' &&
+      (wasmResult === `echo: ${input}` || /^echo: /.test(wasmResult.slice(0, 12)));
+
+    if (!isEchoStub) {
+      // JsModelProvider routed through the v3 provider system — return
+      // the real response.  turn_count was already incremented by the
+      // WASM runtime.
+      return wasmResult;
+    }
+
+    // Echo stub path (keyless fallback — preserved from pre-P1 behaviour).
+    if (!process.env.ANTHROPIC_API_KEY && !process.env.OPENROUTER_API_KEY && !process.env.OLLAMA_API_KEY) {
+      return `${wasmResult}\n[NOTE: bundled WASM agent has no LLM; set ANTHROPIC_API_KEY (or OPENROUTER_API_KEY / OLLAMA_API_KEY) to enable real responses via the v3 provider system]`;
+    }
+
+    // Key present but provider was not attached at creation time (e.g.
+    // agent created before a key was set in the environment).  Fall
+    // through to a direct callAnthropicMessages call as a best-effort
+    // recovery.
+    const { callAnthropicMessages, resolveAnthropicModel } = await import('../mcp-tools/agent-execute-core.js');
+    const model = resolveAnthropicModel(entry.info.config.model);
+    const systemPrompt = entry.info.config.instructions || 'You are a helpful coding assistant running in a Ruflo WASM agent sandbox.';
+    const result = await callAnthropicMessages({ prompt: input, systemPrompt, model, maxTokens: 2048 });
+    if (!result.success) {
+      return `${wasmResult}\n[NOTE: bundled WASM agent has no LLM; provider fallback failed: ${result.error}]`;
+    }
+    return result.output ?? '';
   } catch (err) {
     entry.info.state = 'error';
     throw err;
@@ -346,14 +459,25 @@ export async function createAgentFromTemplate(templateId: string): Promise<WasmA
 
 // ── RVF Container Operations ─────────────────────────────────
 
+export interface McpToolDescriptor {
+  name: string;
+  description: string;
+  input_schema: unknown;
+  group?: string;
+}
+
 /**
- * Build an RVF container with prompts, tools, and skills.
- * Uses the high-level RVF builder API (addPrompt, addTool, addSkill).
+ * Build an RVF container with prompts, tools, skills, and MCP tool descriptors.
+ * Uses the high-level RVF builder API (addPrompt, addTool, addSkill, addMcpTools).
+ *
+ * ADR-129 P2: mcpTools parameter wires builder.addMcpTools() so that
+ * composed agents can declare which of ruflo's 314 MCP tools they need.
  */
 export async function buildRvfContainer(opts: {
   prompts?: Array<{ name: string; system_prompt: string; version: string }>;
   tools?: Array<{ name: string; description: string; parameters: unknown[]; returns: string }>;
   skills?: Array<{ name: string; description: string; trigger: string; content: string }>;
+  mcpTools?: McpToolDescriptor[];
 }): Promise<Uint8Array> {
   await initAgentWasm();
   const mod = await import('@ruvector/rvagent-wasm');
@@ -368,12 +492,89 @@ export async function buildRvfContainer(opts: {
   for (const s of opts.skills ?? []) {
     builder.addSkill(JSON.stringify(s));
   }
+  // ADR-129 P2: pass MCP tool descriptors into the RVF container so
+  // composed agents know which tools are available via the MCP server.
+  if (opts.mcpTools && opts.mcpTools.length > 0) {
+    builder.addMcpTools(JSON.stringify(opts.mcpTools));
+  }
 
   return builder.build();
 }
 
+// ── ADR-129 P3 — Additional gallery methods ──────────────────────────────────
+
+/** Load a template as raw RVF bytes. */
+export async function galleryLoadRvf(id: string): Promise<Uint8Array> {
+  const gallery = await getGallery();
+  return gallery.loadRvf(id);
+}
+
+/** Apply configuration overrides to the active template. */
+export async function galleryConfigure(configJson: string): Promise<void> {
+  const gallery = await getGallery();
+  gallery.configure(configJson);
+}
+
+/** List templates filtered by category. */
+export async function galleryListByCategory(category: string): Promise<GalleryTemplate[]> {
+  const gallery = await getGallery();
+  return gallery.listByCategory(category);
+}
+
+/** Add a custom template to the gallery. */
+export async function galleryAddCustom(templateJson: string): Promise<void> {
+  const gallery = await getGallery();
+  gallery.addCustom(templateJson);
+}
+
+/** Remove a custom template by ID. */
+export async function galleryRemoveCustom(id: string): Promise<void> {
+  const gallery = await getGallery();
+  gallery.removeCustom(id);
+}
+
+/** Import custom templates from JSON. Returns the count imported. */
+export async function galleryImportCustom(templatesJson: string): Promise<number> {
+  const gallery = await getGallery();
+  return gallery.importCustom(templatesJson);
+}
+
+/** Export all custom templates as JSON. */
+export async function galleryExportCustom(): Promise<unknown> {
+  const gallery = await getGallery();
+  return gallery.exportCustom();
+}
+
+/** Get the currently active template ID. */
+export async function galleryGetActive(): Promise<string | undefined> {
+  const gallery = await getGallery();
+  return gallery.getActive();
+}
+
+/** Get configuration overrides for the active template. */
+export async function galleryGetConfig(): Promise<unknown> {
+  const gallery = await getGallery();
+  return gallery.getConfig();
+}
+
+/** Reset a WASM agent — clears messages and turn count. */
+export function resetWasmAgent(agentId: string): boolean {
+  const entry = agents.get(agentId);
+  if (!entry) return false;
+  try {
+    entry.agent.reset();
+    syncAgentInfo(entry);
+  } catch { /* best-effort */ }
+  return true;
+}
+
 /**
  * Build an RVF container from a gallery template.
+ *
+ * ADR-129 P2: template.mcp_tools is now passed to buildRvfContainer so it
+ * is included via builder.addMcpTools().  Previously these descriptors were
+ * silently dropped, leaving gallery-template agents unable to declare their
+ * intended MCP tool access.
  */
 export async function buildRvfFromTemplate(templateId: string): Promise<Uint8Array> {
   const template = await getGalleryTemplate(templateId);
@@ -383,5 +584,6 @@ export async function buildRvfFromTemplate(templateId: string): Promise<Uint8Arr
     prompts: template.prompts,
     tools: template.tools,
     skills: template.skills,
+    mcpTools: template.mcp_tools,  // ADR-129 P2: was silently dropped
   });
 }

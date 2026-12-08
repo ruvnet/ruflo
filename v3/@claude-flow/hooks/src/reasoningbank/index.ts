@@ -593,6 +593,9 @@ export class ReasoningBank extends EventEmitter {
       if (now - pattern.createdAt > maxAge && pattern.usageCount < 2) {
         this.shortTermPatterns.delete(id);
         await this.deleteFromStorage(id);
+        if (this.hnswIndex) {
+          await this.hnswIndex.removePoint(id);
+        }
         patternsPruned++;
       }
     }
@@ -600,14 +603,25 @@ export class ReasoningBank extends EventEmitter {
     // Deduplicate similar patterns
     const patterns = Array.from(this.shortTermPatterns.values());
     for (let i = 0; i < patterns.length; i++) {
+      // A prior comparison may have removed this pattern already. Re-entering
+      // its inner loop would compare a tombstone, double-count
+      // duplicatesRemoved, and issue redundant storage/HNSW deletes (#4410).
+      if (!this.shortTermPatterns.has(patterns[i].id)) continue;
       for (let j = i + 1; j < patterns.length; j++) {
+        if (!this.shortTermPatterns.has(patterns[j].id)) continue;
         const similarity = this.cosineSimilarity(patterns[i].embedding, patterns[j].embedding);
         if (similarity > this.config.dedupThreshold) {
           // Keep the one with higher quality
           const toRemove = patterns[i].quality >= patterns[j].quality ? patterns[j] : patterns[i];
           this.shortTermPatterns.delete(toRemove.id);
           await this.deleteFromStorage(toRemove.id);
+          if (this.hnswIndex) {
+            await this.hnswIndex.removePoint(toRemove.id);
+          }
           duplicatesRemoved++;
+          // If `i` lost, every later comparison would be against a removed
+          // pattern. Stop this inner loop entirely (#4415 review).
+          if (toRemove === patterns[i]) break;
         }
       }
     }
@@ -989,7 +1003,7 @@ function agenticEmbeddingsOptedIn(): boolean {
  * CLAUDE_FLOW_AGENTIC_EMBEDDINGS=1 is set and mock mode is off does it first
  * try agentic-flow ONNX embeddings via an async subprocess.
  */
-class FallbackEmbeddingService implements IEmbeddingService {
+export class FallbackEmbeddingService implements IEmbeddingService {
   private dimensions: number;
   private useMockEmbeddings: boolean;
   private cache: Map<string, Float32Array> = new Map();
@@ -1024,15 +1038,20 @@ class FallbackEmbeddingService implements IEmbeddingService {
   private async agenticFlowEmbed(text: string): Promise<Float32Array | null> {
     try {
       const { execFile } = await import('child_process');
-      const { promisify } = await import('util');
       // shell: false and an argument array prevent command injection
       const safeText = text.slice(0, 500).replace(/[\x00-\x1f]/g, ''); // Remove control chars
-      const { stdout } = await promisify(execFile)(
-        'npx',
-        ['agentic-flow@alpha', 'embeddings', 'generate', safeText, '--format', 'json'],
-        { encoding: 'utf-8', timeout: 10000, shell: false }
-      );
-      const parsed = JSON.parse(String(stdout));
+      const stdout = await new Promise<string>((resolve, reject) => {
+        execFile(
+          process.platform === 'win32' ? 'npx.cmd' : 'npx',
+          ['agentic-flow@alpha', 'embeddings', 'generate', safeText, '--format', 'json'],
+          { encoding: 'utf-8', timeout: 10000, shell: false },
+          (error, output) => {
+            if (error) reject(error);
+            else resolve(String(output));
+          },
+        );
+      });
+      const parsed = JSON.parse(stdout);
       const values = parsed.embedding || parsed;
       if (!Array.isArray(values) || values.length === 0) {
         throw new Error('agentic-flow returned no embedding');

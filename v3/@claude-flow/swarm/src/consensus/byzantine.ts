@@ -4,6 +4,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { createHash } from 'node:crypto';
 import {
   ConsensusProposal,
   ConsensusVote,
@@ -11,6 +12,7 @@ import {
   ConsensusConfig,
   SWARM_CONSTANTS,
 } from '../types.js';
+import type { ConsensusTransport, ConsensusMessage } from './transport.js';
 
 export type ByzantinePhase = 'pre-prepare' | 'prepare' | 'commit' | 'reply';
 
@@ -37,6 +39,15 @@ export interface ByzantineNode {
 export interface ByzantineConfig extends Partial<ConsensusConfig> {
   maxFaultyNodes?: number;
   viewChangeTimeoutMs?: number;
+  /**
+   * ADR-095 G2 — optional pluggable transport. When set, PBFT messages
+   * (pre-prepare/prepare/commit) go over it (and are signed if the
+   * transport has a keypair) instead of being `emit`ted into the void.
+   * When unset, behavior is unchanged: messages are emitted as
+   * `message.broadcast` / `message.sent` events for an external wiring
+   * layer to relay (the legacy single-process path).
+   */
+  transport?: ConsensusTransport;
 }
 
 export class ByzantineConsensus extends EventEmitter {
@@ -47,17 +58,26 @@ export class ByzantineConsensus extends EventEmitter {
   private messageLog: Map<string, ByzantineMessage[]> = new Map();
   private proposalCounter: number = 0;
   private viewChangeTimeout?: NodeJS.Timeout;
+  private readonly transport?: ConsensusTransport;
 
   constructor(nodeId: string, config: ByzantineConfig = {}) {
     super();
+    // awaitConsensus() adds one 'consensus.achieved' listener per in-flight
+    // proposal; uncap so concurrent proposals don't trip MaxListenersExceededWarning.
+    this.setMaxListeners(0);
+    if (config.maxFaultyNodes !== undefined && (!Number.isSafeInteger(config.maxFaultyNodes) || config.maxFaultyNodes < 0)) {
+      throw new RangeError('maxFaultyNodes must be a non-negative safe integer');
+    }
     this.config = {
       threshold: config.threshold ?? SWARM_CONSTANTS.DEFAULT_CONSENSUS_THRESHOLD,
       timeoutMs: config.timeoutMs ?? SWARM_CONSTANTS.DEFAULT_CONSENSUS_TIMEOUT_MS,
       maxRounds: config.maxRounds ?? 10,
       requireQuorum: config.requireQuorum ?? true,
-      maxFaultyNodes: config.maxFaultyNodes ?? 1,
+      maxFaultyNodes: config.maxFaultyNodes, // #G2: undefined → byzantineF() derives from cluster size; a value caps it
       viewChangeTimeoutMs: config.viewChangeTimeoutMs ?? 5000,
+      transport: config.transport,
     };
+    this.transport = config.transport;
 
     this.node = {
       id: nodeId,
@@ -67,6 +87,42 @@ export class ByzantineConsensus extends EventEmitter {
       preparedMessages: new Map(),
       committedMessages: new Map(),
     };
+
+    // ADR-095 G2 — when a transport is wired, route inbound PBFT messages
+    // through the protocol handlers. The transport handles signature
+    // verification (if signing is enabled) before we ever see the message.
+    if (this.transport) {
+      this.transport.onMessage(async (msg: ConsensusMessage) => {
+        await this.handleInboundMessage(msg);
+      });
+    }
+  }
+
+  /**
+   * ADR-095 G2 — dispatch an inbound transport message to the right PBFT
+   * handler. The transport has already verified the signature (if signing
+   * is on); here we only need to demux by type and reconstruct the
+   * ByzantineMessage shape the handlers expect.
+   */
+  private async handleInboundMessage(msg: ConsensusMessage): Promise<void> {
+    const p = msg.payload as Partial<ByzantineMessage> | undefined;
+    if (!p || typeof p.viewNumber !== 'number' || typeof p.sequenceNumber !== 'number' || typeof p.digest !== 'string') return;
+    const bm: ByzantineMessage = {
+      type: (msg.type as ByzantinePhase) ?? p.type ?? 'prepare',
+      viewNumber: p.viewNumber,
+      sequenceNumber: p.sequenceNumber,
+      digest: p.digest,
+      senderId: msg.from,
+      timestamp: p.timestamp ? new Date(p.timestamp as unknown as string) : new Date(),
+      payload: p.payload,
+      signature: msg.signature,
+    };
+    switch (bm.type) {
+      case 'pre-prepare': await this.handlePrePrepare(bm); break;
+      case 'prepare': await this.handlePrepare(bm); break;
+      case 'commit': await this.handleCommit(bm); break;
+      default: break;
+    }
   }
 
   async initialize(): Promise<void> {
@@ -99,6 +155,26 @@ export class ByzantineConsensus extends EventEmitter {
     this.nodes.delete(nodeId);
   }
 
+  /**
+   * ADR-095 G2 — BFT fault tolerance f, derived from the *actual* cluster
+   * size unless explicitly capped via config.maxFaultyNodes. PBFT needs
+   * n ≥ 3f+1, so f = floor((n-1)/3) where n = self + known peers. The
+   * config value (if set) acts as an upper bound — never exceed what the
+   * operator declared the cluster can tolerate.
+   */
+  private byzantineF(): number {
+    const n = this.nodes.size + 1; // self + known peers
+    const derived = Math.floor((n - 1) / 3);
+    const cap = this.config.maxFaultyNodes;
+    return cap === undefined ? derived : Math.min(derived, cap);
+  }
+
+  /** Strictly intersecting quorum for every cluster size, including capped f. */
+  private quorumSize(): number {
+    const n = this.nodes.size + 1;
+    return Math.floor((n + this.byzantineF()) / 2) + 1;
+  }
+
   electPrimary(): string {
     const nodeIds = [this.node.id, ...Array.from(this.nodes.keys())];
     const primaryIndex = this.node.viewNumber % nodeIds.length;
@@ -115,7 +191,10 @@ export class ByzantineConsensus extends EventEmitter {
     return primaryId;
   }
 
-  async propose(value: unknown): Promise<ConsensusProposal> {
+  async propose(
+    value: unknown,
+    weights?: Map<string, number>
+  ): Promise<ConsensusProposal> {
     if (!this.node.isPrimary) {
       throw new Error('Only primary can propose values');
     }
@@ -133,6 +212,7 @@ export class ByzantineConsensus extends EventEmitter {
       timestamp: new Date(),
       votes: new Map(),
       status: 'pending',
+      weights,
     };
 
     this.proposals.set(proposalId, proposal);
@@ -163,6 +243,18 @@ export class ByzantineConsensus extends EventEmitter {
     return proposal;
   }
 
+  // Dream Cycle 2026-08-24 (swarm): per-voter weight for weighted consensus,
+  // clamped to [0,1]. The clamp is a hard safety invariant, not a style
+  // choice: byzantine.ts's f-faulty-node quorum assumes each vote
+  // contributes at most one unit — an unclamped weight >1 would let a
+  // single high-weight node satisfy quorum alone, defeating the BFT
+  // guarantee. Missing weights/voter defaults to 1 (flat vote), reproducing
+  // today's behavior exactly when no weights map is supplied.
+  private voteWeight(proposal: ConsensusProposal, voterId: string): number {
+    const w = proposal.weights?.get(voterId) ?? 1;
+    return Math.max(0, Math.min(1, w));
+  }
+
   async vote(proposalId: string, vote: ConsensusVote): Promise<void> {
     const proposal = this.proposals.get(proposalId);
     if (!proposal || proposal.status !== 'pending') {
@@ -172,18 +264,18 @@ export class ByzantineConsensus extends EventEmitter {
     proposal.votes.set(vote.voterId, vote);
 
     // Check consensus
-    const f = this.config.maxFaultyNodes ?? 1;
     const n = this.nodes.size + 1;
-    const requiredVotes = 2 * f + 1;
+    const requiredVotes = this.quorumSize();
 
-    const approvingVotes = Array.from(proposal.votes.values()).filter(
-      v => v.approve
-    ).length;
+    const castVotes = Array.from(proposal.votes.values());
+    const approvingWeight = castVotes
+      .filter(v => v.approve)
+      .reduce((sum, v) => sum + this.voteWeight(proposal, v.voterId), 0);
 
-    if (approvingVotes >= requiredVotes) {
+    if (approvingWeight >= requiredVotes) {
       proposal.status = 'accepted';
       this.emit('consensus.achieved', { proposalId, approved: true });
-    } else if (proposal.votes.size >= n && approvingVotes < requiredVotes) {
+    } else if (proposal.votes.size >= n && approvingWeight < requiredVotes) {
       proposal.status = 'rejected';
       this.emit('consensus.achieved', { proposalId, approved: false });
     }
@@ -192,27 +284,39 @@ export class ByzantineConsensus extends EventEmitter {
   async awaitConsensus(proposalId: string): Promise<ConsensusResult> {
     const startTime = Date.now();
 
-    return new Promise((resolve, reject) => {
-      const checkInterval = setInterval(() => {
-        const proposal = this.proposals.get(proposalId);
-        if (!proposal) {
-          clearInterval(checkInterval);
-          reject(new Error(`Proposal ${proposalId} not found`));
-          return;
-        }
+    const proposal = this.proposals.get(proposalId);
+    if (!proposal) {
+      throw new Error(`Proposal ${proposalId} not found`);
+    }
 
-        if (proposal.status !== 'pending') {
-          clearInterval(checkInterval);
-          resolve(this.createResult(proposal, Date.now() - startTime));
-          return;
-        }
+    if (proposal.status !== 'pending') {
+      return this.createResult(proposal, Date.now() - startTime);
+    }
 
-        if (Date.now() - startTime > (this.config.timeoutMs ?? 30000)) {
-          clearInterval(checkInterval);
+    // checkConsensus() already emits 'consensus.achieved' on every
+    // accept/reject transition. Wait for that event plus one expiry timer
+    // instead of polling this.proposals with setInterval every 10 ms.
+    return new Promise(resolve => {
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        this.off('consensus.achieved', onAchieved);
+      };
+
+      const onAchieved = (event: { proposalId: string }): void => {
+        if (event.proposalId !== proposalId) return;
+        cleanup();
+        resolve(this.createResult(this.proposals.get(proposalId) ?? proposal, Date.now() - startTime));
+      };
+
+      const timer = setTimeout(() => {
+        cleanup();
+        if (proposal.status === 'pending') {
           proposal.status = 'expired';
-          resolve(this.createResult(proposal, Date.now() - startTime));
         }
-      }, 10);
+        resolve(this.createResult(proposal, Date.now() - startTime));
+      }, this.config.timeoutMs ?? 30000);
+
+      this.on('consensus.achieved', onAchieved);
     });
   }
 
@@ -270,11 +374,11 @@ export class ByzantineConsensus extends EventEmitter {
       messages.push(message);
     }
 
-    // Check if prepared (2f + 1 prepare messages)
-    const f = this.config.maxFaultyNodes ?? 1;
+    // Check the same intersecting quorum used by vote().
+    const requiredMessages = this.quorumSize();
     const prepareCount = messages.filter(m => m.type === 'prepare').length;
 
-    if (prepareCount >= 2 * f + 1) {
+    if (prepareCount >= requiredMessages) {
       const proposalId = `bft_${message.viewNumber}_${message.sequenceNumber}`;
       this.node.preparedMessages.set(key, messages);
 
@@ -304,6 +408,15 @@ export class ByzantineConsensus extends EventEmitter {
     }
   }
 
+  // KNOWN LIMITATION (pre-existing, not fixed here, flagged by adversarial
+  // review during dream-cycle 2026-08-24): this PBFT protocol-message commit
+  // quorum is a second, fully separate acceptance path from vote()'s
+  // weighted tally below — it accepts on raw commit-message count at the same quorum size,
+  // with no concept of per-voter weight. The protocol quorum is now covered
+  // by direct message-handler tests; a deployment that wires real multi-node
+  // PBFT transport traffic would still bypass weighted consensus
+  // entirely via this path. "Weighted Byzantine consensus" governs the
+  // vote() API only, not the underlying commit-message protocol.
   async handleCommit(message: ByzantineMessage): Promise<void> {
     const key = `${message.viewNumber}_${message.sequenceNumber}`;
 
@@ -320,11 +433,11 @@ export class ByzantineConsensus extends EventEmitter {
       messages.push(message);
     }
 
-    // Check if committed (2f + 1 commit messages)
-    const f = this.config.maxFaultyNodes ?? 1;
+    // Check the same intersecting quorum used by vote().
+    const requiredMessages = this.quorumSize();
     const commitCount = messages.filter(m => m.type === 'commit').length;
 
-    if (commitCount >= 2 * f + 1) {
+    if (commitCount >= requiredMessages) {
       const proposalId = `bft_${message.viewNumber}_${message.sequenceNumber}`;
       this.node.committedMessages.set(key, messages);
 
@@ -352,38 +465,60 @@ export class ByzantineConsensus extends EventEmitter {
   // ===== PRIVATE METHODS =====
 
   private async broadcastMessage(message: ByzantineMessage): Promise<void> {
+    // Always emit for observability / legacy external relay.
     this.emit('message.broadcast', { message });
-
-    // Broadcast to all registered nodes
     for (const node of this.nodes.values()) {
       this.emit('message.sent', { to: node.id, message });
+    }
+
+    // ADR-095 G2 — when a transport is wired, actually send the message
+    // over it (signed by the transport if signing is enabled). This is
+    // the real inter-node path; the emits above stay for observers.
+    if (this.transport) {
+      const cm: Omit<ConsensusMessage, 'from'> = {
+        type: message.type,
+        payload: {
+          type: message.type,
+          viewNumber: message.viewNumber,
+          sequenceNumber: message.sequenceNumber,
+          digest: message.digest,
+          timestamp: message.timestamp.toISOString(),
+          payload: message.payload,
+        },
+        viewNumber: message.viewNumber,
+      };
+      try {
+        await this.transport.broadcast(cm);
+      } catch {
+        // Transport failures are non-fatal at the protocol layer — the
+        // proposal will simply not reach consensus and time out, which is
+        // the correct failure mode (no liveness, but no incorrect commit).
+      }
     }
   }
 
   private computeDigest(value: unknown): string {
-    // Simple hash for demonstration
-    const str = JSON.stringify(value);
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-      const char = str.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash;
-    }
-    return hash.toString(16);
+    // ADR-095 G2 — was a 32-bit string-hash "for demonstration"; replaced
+    // with sha256 so digests are collision-resistant (PBFT relies on the
+    // digest uniquely identifying the request being agreed on).
+    return createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex');
   }
 
   private createResult(proposal: ConsensusProposal, durationMs: number): ConsensusResult {
     const n = this.nodes.size + 1;
-    const approvingVotes = Array.from(proposal.votes.values()).filter(
-      v => v.approve
-    ).length;
+    const castVotes = Array.from(proposal.votes.values());
+    const approvingWeight = castVotes
+      .filter(v => v.approve)
+      .reduce((sum, v) => sum + this.voteWeight(proposal, v.voterId), 0);
+    const totalCastWeight = castVotes.reduce(
+      (sum, v) => sum + this.voteWeight(proposal, v.voterId),
+      0
+    );
 
     return {
       proposalId: proposal.id,
       approved: proposal.status === 'accepted',
-      approvalRate: proposal.votes.size > 0
-        ? approvingVotes / proposal.votes.size
-        : 0,
+      approvalRate: totalCastWeight > 0 ? approvingWeight / totalCastWeight : 0,
       participationRate: proposal.votes.size / n,
       finalValue: proposal.value,
       rounds: 3, // pre-prepare, prepare, commit
@@ -414,8 +549,7 @@ export class ByzantineConsensus extends EventEmitter {
   }
 
   getMaxFaultyNodes(): number {
-    const n = this.nodes.size + 1;
-    return Math.floor((n - 1) / 3);
+    return this.byzantineF();
   }
 
   canTolerate(faultyCount: number): boolean {

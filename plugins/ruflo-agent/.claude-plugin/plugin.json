@@ -1,0 +1,72 @@
+{
+  "name": "ruflo-agent",
+  "description": "Local WASM and managed cloud runtimes with bounded dynamic workflows, live capability discovery and session-local mod policy.",
+  "version": "0.4.4",
+  "repository": "https://github.com/ruvnet/ruflo",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "keywords": [
+    "ruflo",
+    "agent",
+    "rvagent",
+    "rvagent-wasm",
+    "ruvllm-wasm",
+    "wasm",
+    "sandbox",
+    "managed-agents",
+    "anthropic",
+    "cloud",
+    "mcp",
+    "gallery",
+    "mod",
+    "function-hooks",
+    "dynamic-workflows",
+    "capability-discovery"
+  ],
+  "userConfig": {
+    "guard": {
+      "type": "string",
+      "title": "Agent guard",
+      "description": "Refuse text sent into an agent runtime (wasm_agent_prompt, wasm_agent_tool, wasm_agent_create, wasm_gallery_create, managed_agent_create, managed_agent_prompt) that hold a key, token or password.",
+      "required": false,
+      "default": "on",
+      "options": [
+        "on",
+        "off"
+      ]
+    },
+    "managedWorkflows": {
+      "type": "string",
+      "title": "Managed dynamic workflows",
+      "description": "Allow dynamic cloud workflow creation through this host session. Independent of secret guard.",
+      "required": false,
+      "default": "off",
+      "options": [
+        "on",
+        "off"
+      ]
+    },
+    "maxBudgetCents": {
+      "type": "string",
+      "title": "Maximum managed workflow budget",
+      "description": "Canonical positive integer US cents. Default 2500 ($25). Invalid configured values deny dynamic creation.",
+      "required": false,
+      "default": "2500"
+    },
+    "allowInlineAgents": {
+      "type": "string",
+      "title": "Allow inline workflow agents",
+      "description": "Allow dynamic inline agents; off requires predefined agents with separately reviewed tools.",
+      "required": false,
+      "default": "off",
+      "options": [
+        "on",
+        "off"
+      ]
+    }
+  }
+}

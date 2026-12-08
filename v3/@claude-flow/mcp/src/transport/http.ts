@@ -6,10 +6,13 @@
 
 import { EventEmitter } from 'events';
 import express, { Express, Request, Response, NextFunction } from 'express';
-import { createServer, Server } from 'http';
+import { createServer, Server, type IncomingMessage } from 'http';
+import { assertSafeBind, bearerToken, refuseOpenRequest } from './guard.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import cors from 'cors';
 import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import type {
   ITransport,
   TransportType,
@@ -33,11 +36,19 @@ export interface HttpTransportConfig {
   corsEnabled?: boolean;
   corsOrigins?: string[];
   auth?: AuthConfig;
+  /** Accept a non-loopback bind with no token (the operator's own risk). */
+  allowUnauthenticated?: boolean;
   /** HTTP body limit: bytes, or a string such as '1mb'. Defaults to 1 MiB. */
   maxRequestSize?: string | number;
   /** /ws frame limit in bytes. Defaults to maxRequestSize, then 1 MiB. */
   maxMessageSize?: number;
+  /** Most legacy SSE streams open at once on GET /mcp (default 100). */
+  maxSseClients?: number;
   requestTimeout?: number;
+  rateLimit?: {
+    windowMs?: number;
+    limit?: number;
+  };
 }
 
 /**
@@ -57,6 +68,8 @@ export function mapBodyParserError(
   return undefined;
 }
 
+const DEFAULT_MAX_SSE_CLIENTS = 100;
+
 export class HttpTransport extends EventEmitter implements ITransport {
   public readonly type: TransportType = 'http';
 
@@ -67,6 +80,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
   private wss?: WebSocketServer;
   private running = false;
   private activeConnections = new Set<WebSocket>();
+  private sseClients = new Map<string, Response>();
 
   private messagesReceived = 0;
   private messagesSent = 0;
@@ -104,12 +118,21 @@ export class HttpTransport extends EventEmitter implements ITransport {
       port: this.config.port,
     });
 
+    assertSafeBind(this.config.host, this.config.auth?.enabled === true, this.config.allowUnauthenticated);
+
     this.server = createServer(this.app);
 
     this.wss = new WebSocketServer({
       server: this.server,
       path: '/ws',
       maxPayload: this.maxMessageBytes,
+      // Authenticate before the upgrade. Browsers cannot set Authorization on a
+      // WebSocket, so /ws also takes `?token=`, like the standalone WebSocket transport.
+      // CORS does not apply to upgrades, so a token-less server checks Host and Origin itself.
+      verifyClient: (info: { req: IncomingMessage }) =>
+        this.config.auth?.enabled === true
+          ? this.validateUpgradeAuth(info.req)
+          : refuseOpenRequest(info.req, this.config.host, this.config.corsOrigins) === undefined,
     });
 
     this.setupWebSocketHandlers();
@@ -143,6 +166,11 @@ export class HttpTransport extends EventEmitter implements ITransport {
       }
     }
     this.activeConnections.clear();
+
+    for (const response of this.sseClients.values()) {
+      response.end();
+    }
+    this.sseClients.clear();
 
     if (this.wss) {
       this.wss.close();
@@ -195,9 +223,26 @@ export class HttpTransport extends EventEmitter implements ITransport {
         this.errors++;
       }
     }
+
+    for (const response of this.sseClients.values()) {
+      response.write(`event: message\ndata: ${message}\n\n`);
+      this.messagesSent++;
+    }
   }
 
   private setupMiddleware(): void {
+    // A server with no token must not answer a web page or a rebound hostname.
+    if (this.config.auth?.enabled !== true) {
+      this.app.use((req: Request, res: Response, next: NextFunction) => {
+        const why = refuseOpenRequest(req, this.config.host, this.config.corsOrigins);
+        if (why === undefined) {
+          next();
+          return;
+        }
+        res.status(403).json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: `Forbidden: ${why}` } });
+      });
+    }
+
     this.app.use(helmet({
       contentSecurityPolicy: false,
     }));
@@ -233,6 +278,34 @@ export class HttpTransport extends EventEmitter implements ITransport {
       }));
     }
 
+    // Bound authenticated and unauthenticated RPC traffic before route-level
+    // authorization or request dispatch can consume significant resources.
+    this.app.use(['/rpc', '/mcp'], rateLimit({
+      windowMs: this.config.rateLimit?.windowMs ?? 60_000,
+      limit: this.config.rateLimit?.limit ?? 120,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      message: {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32000, message: 'Rate limit exceeded' },
+      },
+    }));
+
+    // Bearer-token gate for every route (health excepted, see isPublicHealthRequest).
+    // Runs after CORS (so preflights are unchanged) and the rate limiter (so
+    // failed attempts are bounded), and before the body parser so an
+    // unauthenticated client cannot make the server read or parse a body.
+    if (this.config.auth?.enabled) {
+      this.app.use((req: Request, res: Response, next: NextFunction) => {
+        if (this.isPublicHealthRequest(req) || this.validateAuth(req).valid) {
+          next();
+          return;
+        }
+        this.rejectUnauthorized(req, res);
+      });
+    }
+
     this.app.use(express.json({
       limit: this.maxRequestBytes,
     }));
@@ -240,9 +313,11 @@ export class HttpTransport extends EventEmitter implements ITransport {
     if (this.config.requestTimeout) {
       this.app.use((req, res, next) => {
         res.setTimeout(this.config.requestTimeout!, () => {
+          // A handler may have completed just as the socket timeout fired.
+          if (res.headersSent || res.writableEnded || res.destroyed) return;
           res.status(408).json({
             jsonrpc: '2.0',
-            id: null,
+            id: req.body?.id ?? null,
             error: { code: -32000, message: 'Request timeout' },
           });
         });
@@ -267,6 +342,12 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
   private setupRoutes(): void {
     this.app.get('/health', (req, res) => {
+      // With auth enabled this route is reachable without credentials, so it
+      // reveals only liveness: no timestamp, no connection count.
+      if (this.config.auth?.enabled) {
+        res.json({ status: 'ok' });
+        return;
+      }
       res.json({
         status: 'ok',
         timestamp: new Date().toISOString(),
@@ -276,6 +357,39 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
     this.app.post('/rpc', async (req, res) => {
       await this.handleHttpRequest(req, res);
+    });
+
+    // Legacy MCP clients fall back to the HTTP+SSE transport when
+    // Streamable HTTP negotiation fails. Advertise this same POST endpoint
+    // and route its responses back over the established event stream.
+    this.app.get('/mcp', (req, res) => {
+      if (this.config.auth?.enabled && !this.validateAuth(req).valid) {
+        this.rejectUnauthorized(req, res);
+        return;
+      }
+
+      const maxSse = positiveOr(this.config.maxSseClients, DEFAULT_MAX_SSE_CLIENTS);
+      if (this.sseClients.size >= maxSse) {
+        this.logger.warn('SSE stream refused: client limit reached', { limit: maxSse });
+        res.status(503).setHeader('Retry-After', '5');
+        res.json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Too many open streams' } });
+        return;
+      }
+
+      const sessionId = randomUUID();
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders();
+      this.sseClients.set(sessionId, res);
+      res.write(`event: endpoint\ndata: /mcp?sessionId=${encodeURIComponent(sessionId)}\n\n`);
+
+      res.on('close', () => {
+        if (this.sseClients.get(sessionId) === res) {
+          this.sseClients.delete(sessionId);
+        }
+      });
     });
 
     this.app.post('/mcp', async (req, res) => {
@@ -303,6 +417,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
     this.app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
       this.errors++;
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
       const mapped = mapBodyParserError(err);
       if (mapped) {
         this.logger.warn('Rejected request body', { status: mapped.status, path: req.path });
@@ -328,35 +443,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
     // SECURITY: Handle WebSocket authentication via upgrade request
     this.wss.on('connection', (ws, req) => {
-      // Validate authentication if enabled
-      if (this.config.auth?.enabled) {
-        const url = new URL(req.url || '', `http://${req.headers.host}`);
-        const token = url.searchParams.get('token') || req.headers['authorization']?.replace(/^Bearer\s+/i, '');
-
-        if (!token) {
-          this.logger.warn('WebSocket connection rejected: no authentication token');
-          ws.close(4001, 'Authentication required');
-          return;
-        }
-
-        // SECURITY: Timing-safe token validation
-        let valid = false;
-        if (this.config.auth.tokens?.length) {
-          for (const validToken of this.config.auth.tokens) {
-            if (this.timingSafeCompare(token, validToken)) {
-              valid = true;
-              break;
-            }
-          }
-        }
-
-        if (!valid) {
-          this.logger.warn('WebSocket connection rejected: invalid token');
-          ws.close(4003, 'Invalid token');
-          return;
-        }
-      }
-
+      // The token was already checked in verifyClient, before the upgrade.
       this.activeConnections.add(ws);
       this.logger.info('WebSocket client connected', {
         total: this.activeConnections.size,
@@ -391,16 +478,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
     if (requiresAuth && this.config.auth) {
       const authResult = this.validateAuth(req);
       if (!authResult.valid) {
-        this.logger.warn('Authentication failed', {
-          ip: req.ip,
-          path: req.path,
-          error: authResult.error,
-        });
-        res.status(401).json({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32001, message: 'Unauthorized' },
-        });
+        this.rejectUnauthorized(req, res);
         return;
       }
     } else if (requiresAuth && !this.config.auth) {
@@ -427,11 +505,15 @@ export class HttpTransport extends EventEmitter implements ITransport {
       return;
     }
 
+    const sseSessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
+    const sseResponse = sseSessionId ? this.sseClients.get(sseSessionId) : undefined;
+
     if (message.id === undefined) {
       if (this.notificationHandler) {
         await this.notificationHandler(message as MCPNotification);
       }
-      res.status(204).end();
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
+      res.status(sseResponse ? 202 : 204).end();
     } else {
       if (!this.requestHandler) {
         res.status(500).json({
@@ -444,10 +526,19 @@ export class HttpTransport extends EventEmitter implements ITransport {
 
       try {
         const response = await this.requestHandler(message as MCPRequest);
-        res.json(response);
+        // A timed-out request can still finish its tool work; its HTTP reply
+        // already belongs to the timeout path and must not be written again.
+        if (res.headersSent || res.writableEnded || res.destroyed) return;
+        if (sseResponse) {
+          sseResponse.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`);
+          res.status(202).end();
+        } else {
+          res.json(response);
+        }
         this.messagesSent++;
       } catch (error) {
         this.errors++;
+        if (res.headersSent || res.writableEnded || res.destroyed) return;
         res.status(500).json({
           jsonrpc: '2.0',
           id: message.id,
@@ -516,55 +607,67 @@ export class HttpTransport extends EventEmitter implements ITransport {
   }
 
   /**
-   * SECURITY: Timing-safe token comparison to prevent timing attacks
+   * SECURITY: constant-time token comparison. Both sides are hashed first so
+   * the comparison is over equal-length digests and leaks neither content nor
+   * length.
    */
   private timingSafeCompare(a: string, b: string): boolean {
-    const crypto = require('crypto');
+    const digestA = createHash('sha256').update(a, 'utf8').digest();
+    const digestB = createHash('sha256').update(b, 'utf8').digest();
+    return timingSafeEqual(digestA, digestB);
+  }
 
-    // Ensure both strings are the same length for timing-safe comparison
-    const bufA = Buffer.from(a, 'utf-8');
-    const bufB = Buffer.from(b, 'utf-8');
+  /** Only GET/HEAD of exactly /health (any case, optional trailing slash) is public. */
+  private isPublicHealthRequest(req: Request): boolean {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+    return req.path.toLowerCase().replace(/\/$/, '') === '/health';
+  }
 
-    // If lengths differ, still do a comparison to prevent length-based timing
-    if (bufA.length !== bufB.length) {
-      // Compare against itself to maintain constant time
-      crypto.timingSafeEqual(bufA, bufA);
+  /** One generic 401 for every failure mode: no hint about what was wrong. */
+  private rejectUnauthorized(req: Request, res: Response): void {
+    // Never log the Authorization header or any token material.
+    this.logger.warn('Authentication failed', { ip: req.ip, path: req.path });
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    res.status(401).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32001, message: 'Unauthorized' },
+    });
+  }
+
+  private validateAuth(req: Pick<IncomingMessage, 'headers'>): { valid: boolean } {
+    return { valid: this.matchesConfiguredToken(bearerToken(req.headers.authorization)) };
+  }
+
+  /** /ws upgrade: token from `Authorization: Bearer`, else from `?token=`. */
+  private validateUpgradeAuth(req: IncomingMessage): boolean {
+    const fromQuery = new URL(req.url ?? '', 'http://localhost').searchParams.get('token') ?? undefined;
+    return this.matchesConfiguredToken(bearerToken(req.headers.authorization) ?? fromQuery);
+  }
+
+  private matchesConfiguredToken(given: string | undefined): boolean {
+    if (!given) {
       return false;
     }
 
-    return crypto.timingSafeEqual(bufA, bufB);
-  }
-
-  private validateAuth(req: Request): { valid: boolean; error?: string } {
-    const auth = req.headers.authorization;
-
-    if (!auth) {
-      return { valid: false, error: 'Authorization header required' };
-    }
-
-    const tokenMatch = auth.match(/^Bearer\s+(.+)$/i);
-    if (!tokenMatch) {
-      return { valid: false, error: 'Invalid authorization format' };
-    }
-
-    const token = tokenMatch[1];
-
-    if (this.config.auth?.tokens?.length) {
-      // SECURITY: Use timing-safe comparison to prevent timing attacks
-      let valid = false;
-      for (const validToken of this.config.auth.tokens) {
-        if (this.timingSafeCompare(token, validToken)) {
-          valid = true;
-          break;
-        }
-      }
-      if (!valid) {
-        return { valid: false, error: 'Invalid token' };
+    // Fail closed: auth enabled with no configured token accepts nothing.
+    const tokens = this.config.auth?.tokens ?? [];
+    let valid = false;
+    for (const validToken of tokens) {
+      // An unset entry (e.g. `tokens: [process.env.X]` with X unset) matches nothing.
+      if (typeof validToken !== 'string' || validToken.length === 0) continue;
+      // No early exit, so timing does not depend on which token matched.
+      if (this.timingSafeCompare(given, validToken)) {
+        valid = true;
       }
     }
-
-    return { valid: true };
+    return valid;
   }
+}
+
+/** A configured limit when it is a positive number, else the default. */
+function positiveOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && value > 0 ? value : fallback;
 }
 
 export function createHttpTransport(

@@ -3,8 +3,20 @@
  * Guidance Control Plane - compile, retrieve, enforce, optimize
  */
 
+import { existsSync } from 'node:fs';
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+
+/** Task intent categories matching @claude-flow/guidance TaskIntent */
+type TaskIntent = 'bug-fix' | 'feature' | 'refactor' | 'security' | 'performance' | 'testing' | 'docs' | 'deployment' | 'architecture' | 'debug' | 'general';
+
+/** Gate evaluation result matching @claude-flow/guidance GateResult */
+interface GateResult {
+  decision: string;
+  gateName: string;
+  reason: string;
+  remediation?: string;
+}
 
 // compile subcommand
 const compileCommand: Command = {
@@ -14,6 +26,8 @@ const compileCommand: Command = {
     { name: 'root', short: 'r', type: 'string', description: 'Root guidance file path', default: './CLAUDE.md' },
     { name: 'local', short: 'l', type: 'string', description: 'Local guidance overlay file path' },
     { name: 'output', short: 'o', type: 'string', description: 'Output directory for compiled bundle' },
+    { name: 'mod-projection', type: 'boolean', description: 'Export bounded advisory guidance for the native mod', default: 'false' },
+    { name: 'revision', type: 'string', description: 'Immutable source commit SHA for the mod projection' },
     { name: 'json', type: 'boolean', description: 'Output as JSON', default: 'false' },
   ],
   examples: [
@@ -32,22 +46,36 @@ const compileCommand: Command = {
 
     try {
       const { readFile } = await import('node:fs/promises');
-      const { existsSync } = await import('node:fs');
 
       if (!existsSync(rootPath)) {
         output.writeln(output.error(`Root guidance file not found: ${rootPath}`));
         return { success: false, message: `File not found: ${rootPath}` };
       }
 
-      const rootContent = await readFile(rootPath, 'utf-8');
+      const modExport = (ctx.flags.modProjection ?? ctx.flags['mod-projection']) === true;
+      const checked = modExport ? await (await import('../guidance/mod-sources.js')).readModGuidanceSources({
+        rootPath, localPath, revision: String(ctx.flags.revision || ''),
+      }) : undefined;
+      const rootContent = checked ? checked.rootContent : await readFile(rootPath, 'utf-8');
       let localContent: string | undefined;
-      if (localPath && existsSync(localPath)) {
+      if (checked) localContent = checked.localContent;
+      else if (localPath && existsSync(localPath)) {
         localContent = await readFile(localPath, 'utf-8');
       }
 
       const { GuidanceCompiler } = await import('@claude-flow/guidance/compiler');
       const compiler = new GuidanceCompiler();
       const bundle = compiler.compile(rootContent, localContent);
+
+      if (checked) {
+        const { buildModProjection, writeModProjection, MOD_GUIDANCE_DIR } = await import('../guidance/mod-projection.js');
+        const sourceDigests = Object.fromEntries(Object.entries(checked.sources).map(([key, binding]) => [key, binding.sha256]));
+        const projection = buildModProjection(bundle, checked.sourceRevision, sourceDigests);
+        const path = await writeModProjection(String(ctx.flags.output || MOD_GUIDANCE_DIR), projection);
+        const data = { path, projection, sources: checked.sources };
+        output.writeln(jsonOutput ? JSON.stringify(data) : output.success(`Git source matched; advisory mod projection exported: ${path}`));
+        return { success: true, data };
+      }
 
       if (jsonOutput) {
         output.writeln(JSON.stringify(bundle, null, 2));
@@ -106,7 +134,7 @@ const retrieveCommand: Command = {
     const task = ctx.flags.task as string;
     const rootPath = ctx.flags.root as string || './CLAUDE.md';
     const localPath = ctx.flags.local as string | undefined;
-    const maxShards = parseInt(ctx.flags['max-shards'] as string || '5', 10);
+    const maxShards = parseInt(String(ctx.flags.maxShards ?? ctx.flags['max-shards'] ?? 5), 10);
     const intentOverride = ctx.flags.intent as string | undefined;
     const jsonOutput = ctx.flags.json === true;
 
@@ -121,7 +149,6 @@ const retrieveCommand: Command = {
 
     try {
       const { readFile } = await import('node:fs/promises');
-      const { existsSync } = await import('node:fs');
       const { GuidanceCompiler } = await import('@claude-flow/guidance/compiler');
       const { ShardRetriever, HashEmbeddingProvider } = await import('@claude-flow/guidance/retriever');
 
@@ -145,7 +172,7 @@ const retrieveCommand: Command = {
       const result = await retriever.retrieve({
         taskDescription: task,
         maxShards,
-        intent: intentOverride as any,
+        intent: intentOverride as TaskIntent | undefined,
       });
 
       if (jsonOutput) {
@@ -212,7 +239,7 @@ const gatesCommand: Command = {
       const { EnforcementGates } = await import('@claude-flow/guidance/gates');
       const gates = new EnforcementGates();
 
-      const results: Array<{ type: string; result: any }> = [];
+      const results: Array<{ type: string; result: GateResult[] | GateResult | null }> = [];
 
       if (command) {
         const gateResults = gates.evaluateCommand(command);
@@ -291,7 +318,6 @@ const statusCommand: Command = {
     output.writeln(output.dim('─'.repeat(50)));
 
     try {
-      const { existsSync } = await import('node:fs');
 
       const rootExists = existsSync('./CLAUDE.md');
       const localExists = existsSync('./CLAUDE.local.md');
@@ -357,9 +383,9 @@ const optimizeCommand: Command = {
     const rootPath = ctx.flags.root as string || './CLAUDE.md';
     const localPath = ctx.flags.local as string | undefined;
     const applyChanges = ctx.flags.apply === true;
-    const contextSize = (ctx.flags['context-size'] as string || 'standard') as 'compact' | 'standard' | 'full';
-    const targetScore = parseInt(ctx.flags['target-score'] as string || '90', 10);
-    const maxIterations = parseInt(ctx.flags['max-iterations'] as string || '5', 10);
+    const contextSize = (ctx.flags.contextSize ?? ctx.flags['context-size'] ?? 'standard') as 'compact' | 'standard' | 'full';
+    const targetScore = parseInt(String(ctx.flags.targetScore ?? ctx.flags['target-score'] ?? 90), 10);
+    const maxIterations = parseInt(String(ctx.flags.maxIterations ?? ctx.flags['max-iterations'] ?? 5), 10);
     const jsonOutput = ctx.flags.json === true;
 
     output.writeln();
@@ -368,7 +394,6 @@ const optimizeCommand: Command = {
 
     try {
       const { readFile, writeFile } = await import('node:fs/promises');
-      const { existsSync } = await import('node:fs');
 
       if (!existsSync(rootPath)) {
         output.writeln(output.error(`Root guidance file not found: ${rootPath}`));
@@ -471,10 +496,10 @@ const abTestCommand: Command = {
     { command: 'claude-flow guidance ab-test --json', description: 'Output full report as JSON' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const configAPath = ctx.flags['config-a'] as string | undefined;
-    const configBPath = ctx.flags['config-b'] as string || './CLAUDE.md';
+    const configAPath = (ctx.flags.configA ?? ctx.flags['config-a']) as string | undefined;
+    const configBPath = (ctx.flags.configB ?? ctx.flags['config-b'] ?? './CLAUDE.md') as string;
     const tasksPath = ctx.flags.tasks as string | undefined;
-    const workDir = ctx.flags['work-dir'] as string | undefined;
+    const workDir = (ctx.flags.workDir ?? ctx.flags['work-dir']) as string | undefined;
     const jsonOutput = ctx.flags.json === true;
 
     output.writeln();
@@ -483,7 +508,6 @@ const abTestCommand: Command = {
 
     try {
       const { readFile } = await import('node:fs/promises');
-      const { existsSync } = await import('node:fs');
       const { abBenchmark, getDefaultABTasks } = await import('@claude-flow/guidance/analyzer');
 
       // Load Config B (candidate) content
@@ -575,6 +599,28 @@ const abTestCommand: Command = {
   },
 };
 
+const modCandidatesCommand: Command = {
+  name: 'mod-candidates',
+  description: 'Review unverified native mod observations without training or promotion',
+  options: [
+    { name: 'directory', type: 'string', description: 'Observation directory', default: '.claude-flow/mods/guidance/observations' },
+    { name: 'bundle-id', type: 'string', description: 'Filter to one exported guidance bundle digest' },
+    { name: 'json', type: 'boolean', description: 'Output candidate report as JSON', default: 'false' },
+  ],
+  action: async (ctx: CommandContext): Promise<CommandResult> => {
+    try {
+      const { collectModCandidates } = await import('../guidance/mod-projection.js');
+      const data = await collectModCandidates(String(ctx.flags.directory || '.claude-flow/mods/guidance/observations'), (ctx.flags.bundleId ?? ctx.flags['bundle-id']) as string | undefined);
+      output.writeln(JSON.stringify(data, null, ctx.flags.json === true ? undefined : 2));
+      return { success: true, data };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      output.writeln(output.error(message));
+      return { success: false, message };
+    }
+  },
+};
+
 // Main guidance command
 export const guidanceCommand: Command = {
   name: 'guidance',
@@ -582,6 +628,7 @@ export const guidanceCommand: Command = {
   aliases: ['guide', 'policy'],
   subcommands: [
     compileCommand,
+    modCandidatesCommand,
     retrieveCommand,
     gatesCommand,
     statusCommand,
@@ -604,6 +651,7 @@ export const guidanceCommand: Command = {
     output.writeln();
     output.writeln('Available subcommands:');
     output.writeln(`  ${output.bold('compile')}   Compile CLAUDE.md into policy bundle`);
+    output.writeln(`  ${output.bold('mod-candidates')} Review unverified mod observations`);
     output.writeln(`  ${output.bold('retrieve')}  Retrieve task-relevant guidance shards`);
     output.writeln(`  ${output.bold('gates')}     Evaluate enforcement gates`);
     output.writeln(`  ${output.bold('status')}    Show control plane status`);

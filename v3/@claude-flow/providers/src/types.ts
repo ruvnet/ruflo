@@ -120,6 +120,14 @@ export interface LLMProviderConfig {
   // Provider-specific options
   providerOptions?: Record<string, unknown>;
 
+  /**
+   * Anthropic prompt caching (default: enabled). When true/undefined, the
+   * provider marks the system prompt + trailing message as ephemeral cache
+   * breakpoints so repeated-prefix multi-turn calls hit the prompt cache
+   * (~90% discount on cached input tokens). Set false to disable.
+   */
+  promptCache?: boolean;
+
   // Performance settings
   timeout?: number;
   retryAttempts?: number;
@@ -180,6 +188,17 @@ export interface LLMResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** Anthropic prompt-cache write tokens (additive on top of input_tokens, billed at a premium). */
+    cacheCreationInputTokens?: number;
+    /** Anthropic prompt-cache read tokens (additive on top of input_tokens, billed at a discount). */
+    cacheReadInputTokens?: number;
+    /**
+     * OpenAI-style cached prompt tokens: unlike Anthropic's cache fields above,
+     * this is a SUBSET already included in promptTokens (OpenAI's automatic
+     * prompt caching reports cached tokens as part of prompt_tokens, not
+     * additive), billed at a per-model discount.
+     */
+    cachedPromptTokens?: number;
   };
 
   // Cost tracking
@@ -240,6 +259,13 @@ export interface ProviderCapabilities {
     promptCostPer1k: number;
     completionCostPer1k: number;
     currency: string;
+    /**
+     * Discounted per-1k rate for the cached-token subset of promptCostPer1k
+     * (OpenAI-style automatic prompt caching). Only set for models with an
+     * independently verified official rate; omitted means cached tokens are
+     * billed at the full promptCostPer1k rate (today's existing behavior).
+     */
+    cachedPromptCostPer1k?: number;
   }>;
 }
 

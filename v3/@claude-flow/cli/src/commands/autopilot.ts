@@ -10,8 +10,43 @@ import { output } from '../output.js';
 import {
   loadState, saveState, appendLog, loadLog, discoverTasks,
   getProgress, calculateReward, tryLoadLearning, validateNumber,
-  validateTaskSources, LOG_FILE,
+  validateConfiguredTaskSources, VALID_TASK_SOURCES, LOG_FILE,
 } from '../autopilot-state.js';
+import { getCheckpointGate, CheckpointGate } from '../services/checkpoint-gate.js';
+
+/**
+ * Opt-in checkpoint/rollback gate for the autopilot tick (agenticow step 3).
+ *
+ * The autopilot loop's memory mutation happens OUT OF PROCESS — a re-engaged
+ * tick returns a continuation prompt, and the spawned agent (plus agentic-flow
+ * learning) mutates `.rvf` memory. So there is no in-process fn to wrap with
+ * CheckpointGate.guard() here; instead we bracket the loop across ticks:
+ *   - checkpoint the configured `.rvf` right before handing off a risky tick
+ *     (re-engage), and
+ *   - roll it back when the loop's own regression signal fires (stall auto-disable).
+ *
+ * Entirely opt-in: it does nothing unless CLAUDE_FLOW_AUTOPILOT_CHECKPOINT_MEM
+ * points at an `.rvf` file the loop mutates, agenticow is installed, and the
+ * CLAUDE_FLOW_AGENTICOW_DISABLE kill switch is unset. Every call is non-fatal —
+ * a checkpoint/rollback failure never breaks the loop.
+ */
+async function checkpointTick(label: string): Promise<void> {
+  const memPath = CheckpointGate.configuredMemPath();
+  if (!memPath) return;
+  try {
+    const r = await getCheckpointGate().checkpoint(memPath, label);
+    if (r.ok) appendLog({ ts: Date.now(), event: 'checkpoint', label, memPath });
+  } catch { /* non-fatal: memory branching is best-effort */ }
+}
+
+async function rollbackTick(reason: string): Promise<void> {
+  const memPath = CheckpointGate.configuredMemPath();
+  if (!memPath) return;
+  try {
+    const r = await getCheckpointGate().rollback(memPath);
+    if (r.ok) appendLog({ ts: Date.now(), event: 'rollback', reason, memPath });
+  } catch { /* non-fatal */ }
+}
 
 // ── Check Handler (for Stop hook) ─────────────────────────────
 
@@ -63,6 +98,9 @@ export async function autopilotCheck(): Promise<{ allowStop: boolean; reason: st
     state.enabled = false;
     saveState(state);
     appendLog({ ts: Date.now(), event: 'stall-auto-disable', iterations: state.iterations, completed: progress.completed });
+    // Regression signal: the loop stalled. Roll `.rvf` memory back to the last
+    // good per-tick checkpoint (opt-in via CLAUDE_FLOW_AUTOPILOT_CHECKPOINT_MEM).
+    await rollbackTick('stall-auto-disable');
     return { allowStop: true, reason: `Stalled: no progress in 10 iterations (${progress.completed}/${progress.total} complete)` };
   }
 
@@ -71,6 +109,10 @@ export async function autopilotCheck(): Promise<{ allowStop: boolean; reason: st
   state.lastCheck = Date.now();
   state.history.push({ ts: Date.now(), iteration: state.iterations, completed: progress.completed, total: progress.total });
   saveState(state);
+
+  // Checkpoint `.rvf` memory before the risky tick runs (opt-in). The next
+  // check() rolls back to here if this tick regresses (stall detection above).
+  await checkpointTick(`autopilot-iter-${state.iterations}`);
 
   const stallWarning = isStalled
     ? '\nWARNING: No progress in 5 iterations. Consider breaking tasks into smaller subtasks or trying a different approach.'
@@ -165,19 +207,28 @@ const configCommand: Command = {
   name: 'config',
   description: 'Configure max iterations, timeout, and task sources',
   options: [
-    { name: 'max-iterations', type: 'string', description: 'Max re-engagement iterations (1-1000)' },
-    { name: 'timeout', type: 'string', description: 'Timeout in minutes (1-1440)' },
-    { name: 'task-sources', type: 'string', description: 'Comma-separated task sources' },
+    { name: 'max-iterations', type: 'number', description: 'Max re-engagement iterations (1-1000)' },
+    { name: 'timeout', type: 'number', description: 'Timeout in minutes (1-1440)' },
+    { name: 'task-sources', type: 'string', description: `Comma-separated task sources: ${[...VALID_TASK_SOURCES].join(', ')}` },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const state = loadState();
-    const maxIter = ctx.flags?.['max-iterations'] as string | undefined;
-    const timeout = ctx.flags?.timeout as string | undefined;
-    const sources = ctx.flags?.['task-sources'] as string | undefined;
+    // CommandParser canonicalizes kebab-case flags to camelCase.
+    // Retain kebab-case reads for direct/legacy action callers.
+    const maxIter = (ctx.flags?.maxIterations ?? ctx.flags?.['max-iterations']) as string | number | undefined;
+    const timeout = ctx.flags?.timeout as string | number | undefined;
+    const sources = (ctx.flags?.taskSources ?? ctx.flags?.['task-sources']) as string | undefined;
 
     if (maxIter) state.maxIterations = validateNumber(maxIter, 1, 1000, state.maxIterations);
     if (timeout) state.timeoutMinutes = validateNumber(timeout, 1, 1440, state.timeoutMinutes);
-    if (sources) state.taskSources = validateTaskSources(sources.split(',').map(s => s.trim()).filter(Boolean));
+    if (sources !== undefined) {
+      const validation = validateConfiguredTaskSources(sources.split(',').map(s => s.trim()).filter(Boolean));
+      if (!validation.valid) {
+        output.printError(`${validation.reason}. Valid sources: ${[...VALID_TASK_SOURCES].join(', ')}`);
+        return { success: false, exitCode: 1 };
+      }
+      state.taskSources = validation.sources;
+    }
 
     saveState(state);
     appendLog({ ts: Date.now(), event: 'config-updated', maxIterations: state.maxIterations, timeoutMinutes: state.timeoutMinutes, taskSources: state.taskSources });
@@ -212,9 +263,9 @@ const logCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     if (ctx.flags?.clear) {
-      const fs = require('fs') as typeof import('fs');
-      const path = require('path') as typeof import('path');
-      try { fs.writeFileSync(path.resolve(LOG_FILE), '[]'); } catch { /* ignore */ }
+      const { writeFileSync } = await import('node:fs');
+      const { resolve } = await import('node:path');
+      try { writeFileSync(resolve(LOG_FILE), '[]'); } catch { /* ignore */ }
       output.writeln('Autopilot log cleared');
       return { success: true };
     }
@@ -254,8 +305,8 @@ const learnCommand: Command = {
       return { success: true };
     }
 
-    const metrics = await (learning as any).getMetrics();
-    const patterns = await (learning as any).discoverSuccessPatterns();
+    const metrics = await (learning as unknown as { getMetrics: () => Promise<{ episodes: number; patterns: number; trajectories: number }> }).getMetrics();
+    const patterns = await (learning as unknown as { discoverSuccessPatterns: () => Promise<Array<{ pattern: string; frequency: number; avgReward: number }>> }).discoverSuccessPatterns();
 
     if (ctx.flags?.json) {
       output.printJson({ metrics, patterns });
@@ -299,7 +350,7 @@ const historyCommand: Command = {
       return { success: true };
     }
 
-    const results = await (learning as any).recallSimilarTasks(query, limit);
+    const results = await (learning as unknown as { recallSimilarTasks: (query: string, limit: number) => Promise<unknown[]> }).recallSimilarTasks(query, limit);
     if (ctx.flags?.json) {
       output.printJson(results);
     } else if (results.length === 0) {
@@ -320,13 +371,13 @@ const predictCommand: Command = {
     const learning = await tryLoadLearning();
 
     if (learning) {
-      const prediction = await (learning as any).predictNextAction(state);
+      const prediction = await (learning as unknown as { predictNextAction: (state: unknown) => Promise<{ action?: string; confidence?: number; alternatives?: string[] } | null> }).predictNextAction(state);
       if (ctx.flags?.json) {
         output.printJson(prediction);
       } else {
         output.writeln(`Action: ${prediction?.action || 'unknown'}`);
         output.writeln(`Confidence: ${prediction?.confidence || 0}`);
-        if (prediction?.alternatives?.length > 0) output.writeln(`Alternatives: ${prediction.alternatives.join(', ')}`);
+        if (prediction?.alternatives && prediction.alternatives.length > 0) output.writeln(`Alternatives: ${prediction.alternatives.join(', ')}`);
       }
       return { success: true };
     }

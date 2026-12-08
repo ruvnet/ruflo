@@ -16,8 +16,6 @@
  */
 
 import { EventEmitter } from 'events';
-import { importOptional } from './optional-import.js';
-import { AGENTIC_FLOW_NATIVE_PROBE } from './native-probe.js';
 import type {
   SDKBridgeConfig,
   SDKVersion,
@@ -336,17 +334,8 @@ export class SDKBridge extends EventEmitter {
   }
 
   private async detectVersion(): Promise<SDKVersion> {
-    // Detect agentic-flow version dynamically
-    try {
-      // importOptional, not import(): see native-probe.ts (Node 20 unhandled rejection)
-      const af = await importOptional<Record<string, unknown>>('agentic-flow', AGENTIC_FLOW_NATIVE_PROBE);
-      const version = af?.['VERSION'] as string | undefined;
-      if (version) {
-        return this.parseVersion(version);
-      }
-    } catch {
-      // agentic-flow not available, use fallback version
-    }
+    // No published agentic-flow root exports `VERSION`, and importing the root
+    // entry runs its CLI `main()` in 3.0.0-alpha.x, so use the baseline version.
     return this.parseVersion('2.0.1-alpha.50');
   }
 

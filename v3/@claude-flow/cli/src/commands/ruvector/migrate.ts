@@ -6,6 +6,7 @@
 import type { Command, CommandContext, CommandResult } from '../../types.js';
 import { output } from '../../output.js';
 import { confirm, select } from '../../prompt.js';
+import { validateSchemaName } from './pg-utils.js';
 
 /**
  * Migration definition
@@ -156,7 +157,7 @@ function getConnectionConfig(ctx: CommandContext) {
     user: (ctx.flags.user as string) || process.env.PGUSER || 'postgres',
     password: (ctx.flags.password as string) || process.env.PGPASSWORD || '',
     ssl: (ctx.flags.ssl as boolean) || process.env.PGSSLMODE === 'require',
-    schema: (ctx.flags.schema as string) || 'claude_flow',
+    schema: validateSchemaName((ctx.flags.schema as string) || 'claude_flow'),
   };
 }
 
@@ -262,7 +263,7 @@ export const migrateCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const config = getConnectionConfig(ctx);
-    const dryRun = ctx.flags['dry-run'] as boolean;
+    const dryRun = ctx.flags.dryRun === true || ctx.flags['dry-run'] === true;
     const force = ctx.flags.force as boolean;
     const targetVersion = ctx.flags.to as string;
     const rollback = ctx.flags.down as boolean;

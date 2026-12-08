@@ -76,6 +76,39 @@ export interface PluginEntry {
   loadTime: Date;
   initTime?: Date;
   error?: string;
+  /**
+   * Raw extension points returned by the plugin at initialization time.
+   *
+   * Cache invalidation replays these values through conflict resolution
+   * instead of calling the plugin's register* methods again: those methods
+   * may have side effects, and plugins may return a new array (or allocate
+   * resources) per call.
+   */
+  extensionPoints?: ExtensionPointCollection;
+}
+
+interface ExtensionPointCollection {
+  agentTypes: AgentTypeDefinition[];
+  taskTypes: TaskTypeDefinition[];
+  mcpTools: MCPToolDefinition[];
+  cliCommands: CLICommandDefinition[];
+  memoryBackends: MemoryBackendFactory[];
+  hooks: HookDefinition[];
+  workers: WorkerDefinition[];
+  providers: LLMProviderDefinition[];
+}
+
+function emptyExtensionPointCollection(): ExtensionPointCollection {
+  return {
+    agentTypes: [],
+    taskTypes: [],
+    mcpTools: [],
+    cliCommands: [],
+    memoryBackends: [],
+    hooks: [],
+    workers: [],
+    providers: [],
+  };
 }
 
 export interface UnregisterOptions {
@@ -438,6 +471,15 @@ export class EnhancedPluginRegistry extends EventEmitter {
         break;
     }
 
+    // Check for initialization errors (including conflicts)
+    const initErrors = Array.from(this.plugins.values())
+      .filter(e => e.error)
+      .map(e => `${e.plugin.metadata.name}: ${e.error}`);
+
+    if (initErrors.length > 0) {
+      throw new Error(`Plugin initialization failed:\n${initErrors.join('\n')}`);
+    }
+
     this.initialized = true;
     this.logger.info(`Registry initialized with ${this.plugins.size} plugins (${strategy})`);
   }
@@ -527,7 +569,8 @@ export class EnhancedPluginRegistry extends EventEmitter {
     ]);
 
     entry.initTime = new Date();
-    this.collectExtensionPoints(entry.plugin);
+    entry.extensionPoints = this.readExtensionPoints(entry.plugin);
+    this.applyExtensionPoints(entry.extensionPoints, entry.plugin.metadata.name);
   }
 
   /**
@@ -616,7 +659,9 @@ export class EnhancedPluginRegistry extends EventEmitter {
     entry.initTime = new Date();
     entry.error = undefined;
 
-    // Recollect extension points
+    // Replace the captured extension points, then rebuild all caches from
+    // captured values rather than re-running any plugin's register methods.
+    entry.extensionPoints = this.readExtensionPoints(resolved);
     this.invalidateCaches();
 
     this.logger.info(`Plugin hot reloaded: ${name} -> v${resolved.metadata.version}`);
@@ -653,7 +698,14 @@ export class EnhancedPluginRegistry extends EventEmitter {
       await plugin.importState(state);
       return;
     }
-    const legacy = plugin as IPlugin & { setState?: (state: unknown) => unknown };
+    const legacy = plugin as IPlugin & {
+      restoreState?: (state: unknown) => unknown;
+      setState?: (state: unknown) => unknown;
+    };
+    if (typeof legacy.restoreState === 'function') {
+      await legacy.restoreState(state);
+      return;
+    }
     if (!(plugin instanceof BasePlugin) && typeof legacy.setState === 'function') {
       this.logger.warn(
         `Plugin ${plugin.metadata.name}: setState() for hot reload is deprecated, implement importState()`
@@ -668,24 +720,71 @@ export class EnhancedPluginRegistry extends EventEmitter {
   // Extension Points
   // =========================================================================
 
-  private collectExtensionPoints(plugin: IPlugin): void {
-    const name = plugin.metadata.name;
+  /**
+   * Read a plugin's extension points without resolving conflicts or mutating
+   * caches. The raw values are stored on the entry for later rebuilds.
+   */
+  private readExtensionPoints(plugin: IPlugin): ExtensionPointCollection {
+    const points = emptyExtensionPointCollection();
+
+    if (plugin.registerAgentTypes) {
+      const types = plugin.registerAgentTypes();
+      if (types) points.agentTypes.push(...types);
+    }
+
+    if (plugin.registerTaskTypes) {
+      const types = plugin.registerTaskTypes();
+      if (types) points.taskTypes.push(...types);
+    }
+
+    if (plugin.registerMCPTools) {
+      const tools = plugin.registerMCPTools();
+      if (tools) points.mcpTools.push(...tools);
+    }
+
+    if (plugin.registerCLICommands) {
+      const commands = plugin.registerCLICommands();
+      if (commands) points.cliCommands.push(...commands);
+    }
+
+    if (plugin.registerMemoryBackends) {
+      const backends = plugin.registerMemoryBackends();
+      if (backends) points.memoryBackends.push(...backends);
+    }
+
+    if (plugin.registerHooks) {
+      const hooks = plugin.registerHooks();
+      if (hooks) points.hooks.push(...hooks);
+    }
+
+    if (plugin.registerWorkers) {
+      const workers = plugin.registerWorkers();
+      if (workers) points.workers.push(...workers);
+    }
+
+    if (plugin.registerProviders) {
+      const providers = plugin.registerProviders();
+      if (providers) points.providers.push(...providers);
+    }
+
+    return points;
+  }
+
+  /**
+   * Apply raw extension points through conflict resolution and append the
+   * accepted values to the caches.
+   */
+  private applyExtensionPoints(points: ExtensionPointCollection, name: string): void {
     const resolution = this.config.conflictResolution;
 
-    const agentTypes = plugin.registerAgentTypes?.() ?? [];
-    const taskTypes = plugin.registerTaskTypes?.() ?? [];
-    const tools = plugin.registerMCPTools?.() ?? [];
-    const commands = plugin.registerCLICommands?.() ?? [];
-
-    // Check 'error'-strategy conflicts before registering anything, so a
-    // rejected plugin never leaves half of its extension points behind.
-    this.assertNoErrorConflicts('agentTypes', agentTypes.map(t => t.type), name, this.agentTypeOwners, resolution?.agentTypes);
-    this.assertNoErrorConflicts('taskTypes', taskTypes.map(t => t.type), name, this.taskTypeOwners, resolution?.taskTypes);
-    this.assertNoErrorConflicts('mcpTools', tools.map(t => t.name), name, this.toolOwners, resolution?.mcpTools);
-    this.assertNoErrorConflicts('cliCommands', commands.map(c => c.name), name, this.commandOwners, resolution?.cliCommands);
+    // Reject all error-strategy conflicts before mutating any cache.
+    this.assertNoErrorConflicts('agentTypes', points.agentTypes.map(t => t.type), name, this.agentTypeOwners, resolution?.agentTypes);
+    this.assertNoErrorConflicts('taskTypes', points.taskTypes.map(t => t.type), name, this.taskTypeOwners, resolution?.taskTypes);
+    this.assertNoErrorConflicts('mcpTools', points.mcpTools.map(t => t.name), name, this.toolOwners, resolution?.mcpTools);
+    this.assertNoErrorConflicts('cliCommands', points.cliCommands.map(c => c.name), name, this.commandOwners, resolution?.cliCommands);
 
     // Collect agent types
-    for (const type of agentTypes) {
+    for (const type of points.agentTypes) {
       const resolvedType = this.resolveConflict(
         'agentTypes',
         type.type,
@@ -700,7 +799,7 @@ export class EnhancedPluginRegistry extends EventEmitter {
     }
 
     // Collect task types
-    for (const type of taskTypes) {
+    for (const type of points.taskTypes) {
       const resolvedType = this.resolveConflict(
         'taskTypes',
         type.type,
@@ -715,7 +814,7 @@ export class EnhancedPluginRegistry extends EventEmitter {
     }
 
     // Collect MCP tools
-    for (const tool of tools) {
+    for (const tool of points.mcpTools) {
       const resolvedTool = this.resolveConflict(
         'mcpTools',
         tool.name,
@@ -730,7 +829,7 @@ export class EnhancedPluginRegistry extends EventEmitter {
     }
 
     // Collect CLI commands
-    for (const command of commands) {
+    for (const command of points.cliCommands) {
       const resolvedCommand = this.resolveConflict(
         'cliCommands',
         command.name,
@@ -745,25 +844,10 @@ export class EnhancedPluginRegistry extends EventEmitter {
     }
 
     // Collect other extension points (no conflict resolution needed)
-    if (plugin.registerMemoryBackends) {
-      const backends = plugin.registerMemoryBackends();
-      if (backends) this.memoryBackendsCache.push(...backends);
-    }
-
-    if (plugin.registerHooks) {
-      const hooks = plugin.registerHooks();
-      if (hooks) this.hooksCache.push(...hooks);
-    }
-
-    if (plugin.registerWorkers) {
-      const workers = plugin.registerWorkers();
-      if (workers) this.workersCache.push(...workers);
-    }
-
-    if (plugin.registerProviders) {
-      const providers = plugin.registerProviders();
-      if (providers) this.providersCache.push(...providers);
-    }
+    this.memoryBackendsCache.push(...points.memoryBackends);
+    this.hooksCache.push(...points.hooks);
+    this.workersCache.push(...points.workers);
+    this.providersCache.push(...points.providers);
   }
 
   private assertNoErrorConflicts(
@@ -893,6 +977,12 @@ export class EnhancedPluginRegistry extends EventEmitter {
     }
   }
 
+  /**
+   * Invalidate extension point caches by replaying each initialized plugin's
+   * captured values through conflict resolution. Never calls plugin
+   * register* methods here: invalidation happens on unregister/reload and
+   * must not re-run plugin code (#4410).
+   */
   private invalidateCaches(): void {
     this.agentTypesCache = [];
     this.taskTypesCache = [];
@@ -908,10 +998,10 @@ export class EnhancedPluginRegistry extends EventEmitter {
     this.agentTypeOwners.clear();
     this.taskTypeOwners.clear();
 
-    // Recollect from initialized plugins
+    // Rebuild from initialized plugins using their captured raw values.
     for (const entry of this.plugins.values()) {
-      if (entry.plugin.state === 'initialized') {
-        this.collectExtensionPoints(entry.plugin);
+      if (entry.plugin.state === 'initialized' && entry.extensionPoints) {
+        this.applyExtensionPoints(entry.extensionPoints, entry.plugin.metadata.name);
       }
     }
   }

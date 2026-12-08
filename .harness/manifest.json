@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generator": "ruflo-hand-authored",
+  "template": "ruflo-self",
+  "template_version": "3.11.0",
+  "vars": {
+    "name": "ruflo",
+    "description": "Ruflo — multi-agent orchestration platform built on @claude-flow/cli",
+    "host": "claude-code"
+  },
+  "hosts": [
+    "claude-code"
+  ],
+  "files": {
+    ".harness/mcp-policy.json": "c67ec5089cade164ef2365a1186544c08c9892f4b07705273f3ab2a3cb9a3a8c",
+    ".claude/settings.json": "ba278b1f9ccf8e170e4cef3748a6bcb4efc0850b7ec66d34690fec328fdabeb1"
+  },
+  "generated_at": "2026-11-26T07:19:52.780Z",
+  "meta": {
+    "surface": "cli",
+    "adr_anchor": "ADR-150 — ruflo's metaharness integration; this manifest covers the security-relevant surface that mcp-policy.json governs"
+  }
+}

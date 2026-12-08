@@ -331,25 +331,28 @@ export class SwarmCoordinator {
    * Scale agents
    */
   async scaleAgents(config: { type: string; count: number }): Promise<void> {
+    // ruflo#1872 — `count` is the TARGET TOTAL of this agent type, not
+    // a delta. Previously `count` was added to the existing count, so
+    // calling `scaleAgents({count:3})` then `scaleAgents({count:2})`
+    // ended up at 1+3+2=6 instead of the intuitive 2.
     const existingOfType = Array.from(this.agents.values()).filter(
       a => a.type === config.type
     );
-
     const currentCount = existingOfType.length;
-    const targetCount = currentCount + config.count;
+    const targetCount = Math.max(0, Math.floor(config.count));
 
-    if (config.count > 0) {
+    if (targetCount > currentCount) {
       // Scale up
       for (let i = currentCount; i < targetCount; i++) {
         await this.spawnAgent({
           id: `${config.type}-${Date.now()}-${i}`,
           type: config.type,
-          capabilities: this.getDefaultCapabilities(config.type)
+          capabilities: this.getDefaultCapabilities(config.type),
         });
       }
-    } else if (config.count < 0) {
-      // Scale down
-      const toRemove = existingOfType.slice(0, Math.abs(config.count));
+    } else if (targetCount < currentCount) {
+      // Scale down — terminate the oldest first so deterministic.
+      const toRemove = existingOfType.slice(0, currentCount - targetCount);
       for (const agent of toRemove) {
         await this.terminateAgent(agent.id);
       }

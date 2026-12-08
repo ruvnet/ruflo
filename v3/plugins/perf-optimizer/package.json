@@ -1,6 +1,7 @@
 {
+  "homepage": "https://ruv.io",
   "name": "@claude-flow/plugin-perf-optimizer",
-  "version": "3.0.0-alpha.1",
+  "version": "3.0.0-alpha.3",
   "description": "AI-powered performance optimization plugin for bottleneck detection, memory analysis, and configuration tuning",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -40,37 +41,32 @@
     "prepublishOnly": "npm run clean && npm run build && npm run typecheck"
   },
   "keywords": [
+    "ruflo",
     "claude-flow",
     "plugin",
     "performance",
     "optimization",
     "bottleneck-detection",
     "memory-analysis",
-    "query-optimization"
+    "query-optimization",
+    "bundle-optimization",
+    "mcp"
   ],
   "author": "Claude Flow Team",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ruvnet/claude-flow.git",
+    "url": "git+https://github.com/ruvnet/ruflo.git",
     "directory": "v3/plugins/perf-optimizer"
   },
   "dependencies": {
-    "zod": "^3.22.4"
-  },
-  "peerDependencies": {
-    "@claude-flow/ruvector-upstream": ">=3.0.0-alpha.1"
-  },
-  "peerDependenciesMeta": {
-    "@claude-flow/ruvector-upstream": {
-      "optional": true
-    }
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
     "rimraf": "^5.0.5",
     "typescript": "^5.3.0",
-    "vitest": "^4.0.16"
+    "vitest": "^4.1.0"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -78,6 +74,10 @@
   "publishConfig": {
     "access": "public",
     "tag": "v3alpha"
+  },
+  "homepage": "https://ruv.io",
+  "bugs": {
+    "url": "https://github.com/ruvnet/ruflo/issues"
   },
   "overrides": {
     "vite": ">=7.3.2",

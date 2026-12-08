@@ -12,12 +12,23 @@ import { unlinkSync, existsSync } from 'node:fs';
 describe('DatabaseProvider', () => {
   const testDbPath = './test-database-provider.db';
 
+  beforeEach(() => {
+    // Ensure clean state before each test
+    if (existsSync(testDbPath)) {
+      try {
+        unlinkSync(testDbPath);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  });
+
   afterEach(() => {
     // Cleanup test database
     if (existsSync(testDbPath)) {
       try {
         unlinkSync(testDbPath);
-      } catch (error) {
+      } catch {
         // Ignore cleanup errors
       }
     }
@@ -77,8 +88,9 @@ describe('DatabaseProvider', () => {
         namespace: 'test',
       });
 
+      const countBefore = await db.count('test');
       await db.store(entry);
-      await expect(db.count()).resolves.toBe(1);
+      await expect(db.count('test')).resolves.toBe(countBefore + 1);
 
       await db.shutdown();
     });
@@ -170,6 +182,57 @@ describe('DatabaseProvider', () => {
       const retrieved = await db.get(entry.id);
       expect(retrieved).toBeDefined();
       expect(retrieved?.key).toBe('json-test');
+
+      await db.shutdown();
+    });
+
+    // ADR-125 Phase 2 — new 'hybrid' and 'agentdb' provider cases
+    it('should create database with hybrid provider returning a HybridBackend', async () => {
+      const { HybridBackend } = await import('./hybrid-backend.js');
+      const db = await createDatabase(':memory:', {
+        provider: 'hybrid',
+        verbose: false,
+      });
+
+      expect(db).toBeDefined();
+      expect(db).toBeInstanceOf(HybridBackend);
+
+      // Basic CRUD smoke
+      const entry = createDefaultEntry({
+        key: 'hybrid-test',
+        content: 'testing hybrid backend',
+        namespace: 'test',
+      });
+
+      await db.store(entry);
+      const retrieved = await db.get(entry.id);
+      expect(retrieved).toBeDefined();
+      expect(retrieved?.key).toBe('hybrid-test');
+
+      await db.shutdown();
+    });
+
+    it('should create database with agentdb provider returning an AgentDBBackend', async () => {
+      const { AgentDBBackend } = await import('./agentdb-backend.js');
+      const db = await createDatabase(':memory:', {
+        provider: 'agentdb',
+        verbose: false,
+      });
+
+      expect(db).toBeDefined();
+      expect(db).toBeInstanceOf(AgentDBBackend);
+
+      // Basic CRUD smoke
+      const entry = createDefaultEntry({
+        key: 'agentdb-test',
+        content: 'testing agentdb backend',
+        namespace: 'test',
+      });
+
+      await db.store(entry);
+      const retrieved = await db.get(entry.id);
+      expect(retrieved).toBeDefined();
+      expect(retrieved?.key).toBe('agentdb-test');
 
       await db.shutdown();
     });

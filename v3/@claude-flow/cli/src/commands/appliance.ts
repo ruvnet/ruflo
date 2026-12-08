@@ -3,6 +3,8 @@
  * Self-contained RVFA appliance management (build, inspect, verify, extract, run, sign, publish, update)
  */
 
+import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { join as pathJoin, resolve as pathResolve } from 'node:path';
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { signCommand, publishCommand, updateAppCommand } from './appliance-advanced.js';
@@ -52,8 +54,7 @@ async function loadModule<T>(path: string, exportName: string, label: string): P
 }
 
 async function requireFile(file: string): Promise<boolean> {
-  const fs = await import('fs');
-  if (!fs.existsSync(file)) {
+  if (!existsSync(file)) {
     output.printError(`File not found: ${file}`);
     return false;
   }
@@ -93,7 +94,7 @@ const buildCommand: Command = {
     const outputPath = ctx.flags.output as string || 'ruflo.rvf';
     const arch = ctx.flags.arch as string || 'x86_64';
     const models = ctx.flags.models as string[] || [];
-    const apiKeysPath = ctx.flags['api-keys'] as string | undefined;
+    const apiKeysPath = ctx.flags.apiKeys as string | undefined;
 
     header('RVFA Appliance Builder');
     output.printInfo(`Profile:  ${output.highlight(profile)}`);
@@ -104,7 +105,7 @@ const buildCommand: Command = {
 
     const startTime = Date.now();
     const RvfaBuilder = await loadModule<new (o: Record<string, unknown>) => {
-      build: () => Promise<{ totalSize: number; sections: Array<{ id: string; size: number }> }>;
+      build: () => Promise<{ size: number; sections: Array<{ id: string; size: number }> }>;
     }>('../appliance/rvfa-builder.js', 'RvfaBuilder', 'builder');
     if (!RvfaBuilder) return { success: false, exitCode: 1 };
 
@@ -117,7 +118,10 @@ const buildCommand: Command = {
     if (apiKeysPath) steps.splice(steps.length - 1, 0, 'Sealing API key vault');
 
     try {
-      const builder = new RvfaBuilder({ profile, outputPath, arch, models, apiKeysPath });
+      const builder = new RvfaBuilder({
+        profile, output: outputPath, arch, apiKeys: apiKeysPath,
+        models: models.length > 0 ? models : undefined,
+      });
       await runSteps(steps);
       const result = await builder.build();
       const duration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -134,7 +138,7 @@ const buildCommand: Command = {
       }
       output.writeln();
       output.printSuccess(`Appliance written to ${output.bold(outputPath)}`);
-      output.printInfo(`Total size: ${output.bold(fmtSize(result.totalSize))}  Duration: ${duration}s`);
+      output.printInfo(`Total size: ${output.bold(fmtSize(result.size))}  Duration: ${duration}s`);
       return { success: true, data: result };
     } catch (err) {
       return fail('Build failed', errMsg(err));
@@ -202,8 +206,7 @@ const inspectCommand: Command = {
         output.writeln(output.dim('  No sections found'));
       }
 
-      const fs = await import('fs');
-      const stat = fs.statSync(file);
+      const stat = statSync(file);
       output.writeln();
       output.printInfo(`Total file size: ${output.bold(fmtSize(stat.size))}`);
       if (hdr.footerHash) {
@@ -308,14 +311,11 @@ const extractCommand: Command = {
     if (!(await requireFile(file))) return { success: false, exitCode: 1 };
 
     try {
-      const fs = await import('fs');
-      const path = await import('path');
-
       header('RVFA Extraction');
       const reader = new RvfaReader(file);
       const hdr = await reader.parse();
-      const dest = path.resolve(outputDir);
-      if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
+      const dest = pathResolve(outputDir);
+      if (!existsSync(dest)) mkdirSync(dest, { recursive: true });
       output.printInfo(`Destination: ${dest}`);
       output.writeln();
 
@@ -340,7 +340,7 @@ const extractCommand: Command = {
       output.printSuccess(`Extraction complete: ${dest}`);
       output.writeln(output.dim('  Directory structure:'));
       for (const d of ['kernel', 'runtime', 'ruflo', 'models', 'data', 'verify']) {
-        const exists = fs.existsSync(path.join(dest, d));
+        const exists = existsSync(pathJoin(dest, d));
         output.writeln(`  ${exists ? output.success('+') : output.dim('-')} ${d}/`);
       }
       return { success: true };

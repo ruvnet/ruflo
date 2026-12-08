@@ -1,0 +1,17 @@
+{
+  "manifest": {
+    "version": "3.85.0",
+    "files": {
+      "auto-memory-hook.mjs": "83775ccec13ed5e63bafdd27d429535608b4626805b3f063ad8f434cd5c64518",
+      "hook-handler.cjs": "551aa211ae51f72236d710613b9b37ffe0a06e31da26ab5d067b30e3a32a77d8",
+      "intelligence.cjs": "1fa94c1cc97ea494286cb4959457a8437177a8e59bdd368c60e7c2669b040f79",
+      "statusline.cjs": "a09452aaefbe6851600d8b6e28f7478942800e1d932a969403a1ad9ceeb86eef",
+      "router.cjs": "16648b3c0d73b6681ac2d8d13def6a68286c57f5a11004de5b19a0fa088c833d",
+      "learning-loop.cjs": "0a39ee1d50d3349d9b77770e2c21b3247e8239b148755b10269b7d8b9cff56e3",
+      "session.cjs": "d17e1475f5f8d499a523affbd09dee6095d65878c28501546df55717990ba1c5",
+      "memory.cjs": "2ef989f4640e357c1ac3eae09330242c1f6b037e6ef676a5999b8a7c11d53c33"
+    }
+  },
+  "signature": "H7ptCZQt3S2KHoEC2Y3PhWVLL3PNFXblKjm+rgmDtDqc53NPyjFm9X/E7+V3TErbgb/7qAux3OdsVUjMkVUGBw==",
+  "algorithm": "ed25519"
+}

@@ -10,6 +10,7 @@
  */
 
 import { type MCPTool, getProjectCwd } from './types.js';
+import { validateIdentifier, validateText } from './validate-input.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -67,16 +68,35 @@ function ensureDAADir(): void {
   }
 }
 
+/**
+ * SECURITY: record maps are keyed by ids taken from MCP tool input, and
+ * validateIdentifier accepts names like `__proto__` and `constructor`. On a
+ * plain object those resolve to Object.prototype or a built-in, which a handler
+ * would then write into. Null-prototype maps only ever return own records.
+ */
+function withRecordMaps<S extends object>(store: S, keys: readonly string[]): S {
+  const maps = store as Record<string, unknown>;
+  for (const key of keys) {
+    const map = maps[key];
+    if (map && typeof map === 'object' && !Array.isArray(map)) Object.setPrototypeOf(map, null);
+    else maps[key] = Object.create(null);
+  }
+  return store;
+}
+
+const DAA_MAPS = ['agents', 'workflows', 'knowledge'] as const;
+
 function loadDAAStore(): DAAStore {
   try {
     const path = getDAAPath();
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf-8'));
+      const parsed = JSON.parse(readFileSync(path, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return withRecordMaps(parsed, DAA_MAPS);
     }
   } catch {
     // Return empty store
   }
-  return { agents: {}, workflows: {}, knowledge: {}, version: '3.0.0' };
+  return withRecordMaps({ agents: {}, workflows: {}, knowledge: {}, version: '3.0.0' } as DAAStore, DAA_MAPS);
 }
 
 function saveDAAStore(store: DAAStore): void {
@@ -87,7 +107,7 @@ function saveDAAStore(store: DAAStore): void {
 export const daaTools: MCPTool[] = [
   {
     name: 'daa_agent_create',
-    description: 'Create a decentralized autonomous agent',
+    description: 'Create a decentralized autonomous agent Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -103,6 +123,10 @@ export const daaTools: MCPTool[] = [
       required: ['id'],
     },
     handler: async (input) => {
+      const vId = validateIdentifier(input.id, 'id');
+      if (!vId.valid) return { success: false, error: vId.error };
+      if (input.name) { const vName = validateText(input.name, 'name'); if (!vName.valid) return { success: false, error: vName.error }; }
+      if (input.type) { const vType = validateIdentifier(input.type, 'type'); if (!vType.valid) return { success: false, error: vType.error }; }
       const store = loadDAAStore();
       const id = input.id as string;
 
@@ -127,6 +151,17 @@ export const daaTools: MCPTool[] = [
       store.agents[id] = agent;
       saveDAAStore(store);
 
+      // Store agent in AgentDB for searchable agent registry
+      try {
+        const bridge = await import('../memory/memory-bridge.js');
+        await bridge.bridgeStoreEntry({
+          key: `daa-agent-${id}`,
+          value: JSON.stringify({ id: agent.id, name: agent.name, type: agent.type, cognitivePattern: agent.cognitivePattern }),
+          namespace: 'daa-agents',
+          tags: [agent.type, agent.cognitivePattern],
+        });
+      } catch { /* AgentDB not available */ }
+
       return {
         success: true,
         agent: {
@@ -143,7 +178,7 @@ export const daaTools: MCPTool[] = [
   },
   {
     name: 'daa_agent_adapt',
-    description: 'Trigger agent adaptation based on feedback',
+    description: 'Trigger agent adaptation based on feedback Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -156,6 +191,9 @@ export const daaTools: MCPTool[] = [
       required: ['agentId'],
     },
     handler: async (input) => {
+      const vAgentId = validateIdentifier(input.agentId, 'agentId');
+      if (!vAgentId.valid) return { success: false, error: vAgentId.error };
+      if (input.feedback) { const vFeedback = validateText(input.feedback, 'feedback'); if (!vFeedback.valid) return { success: false, error: vFeedback.error }; }
       const store = loadDAAStore();
       const agentId = input.agentId as string;
       const agent = store.agents[agentId];
@@ -164,19 +202,34 @@ export const daaTools: MCPTool[] = [
         return { success: false, error: 'Agent not found' };
       }
 
-      const performanceScore = (input.performanceScore as number) || 0.8;
+      // #4426: `|| 0.8` turned a failing 0 (and a missing score) into a 0.8
+      // success. A given score must be in [0, 1]; a missing one records none.
+      const performanceScore = input.performanceScore === undefined ? null : input.performanceScore;
+      if (performanceScore !== null && (typeof performanceScore !== 'number' || !Number.isFinite(performanceScore) || performanceScore < 0 || performanceScore > 1)) {
+        return { success: false, error: 'performanceScore must be a number between 0 and 1' };
+      }
 
       // Update agent metrics
       agent.metrics.adaptations++;
-      agent.metrics.successRate = (agent.metrics.successRate + performanceScore) / 2;
+      if (performanceScore !== null) agent.metrics.successRate = (agent.metrics.successRate + performanceScore) / 2;
       agent.lastActivity = new Date().toISOString();
-      agent.status = 'learning';
-
-      // Simulate adaptation delay
-      await new Promise(resolve => setTimeout(resolve, 50));
-
       agent.status = 'active';
       saveDAAStore(store);
+
+      // Store adaptation feedback in AgentDB for pattern learning (backward compat: JSON store above)
+      let _storedIn: 'agentdb' | 'json-store' = 'json-store';
+      if (performanceScore !== null) {
+        try {
+          const bridge = await import('../memory/memory-bridge.js');
+          await bridge.bridgeRecordFeedback({
+            taskId: `adapt-${agentId}-${agent.metrics.adaptations}`,
+            success: performanceScore >= 0.5,
+            quality: performanceScore,
+            agent: agentId,
+          });
+          _storedIn = 'agentdb';
+        } catch { /* AgentDB not available */ }
+      }
 
       return {
         success: true,
@@ -188,12 +241,13 @@ export const daaTools: MCPTool[] = [
           newSuccessRate: agent.metrics.successRate,
         },
         status: agent.status,
+        _storedIn,
       };
     },
   },
   {
     name: 'daa_workflow_create',
-    description: 'Create an autonomous workflow',
+    description: 'Create an autonomous workflow Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -207,6 +261,10 @@ export const daaTools: MCPTool[] = [
       required: ['id', 'name'],
     },
     handler: async (input) => {
+      const vId = validateIdentifier(input.id, 'id');
+      if (!vId.valid) return { success: false, error: vId.error };
+      const vName = validateText(input.name, 'name');
+      if (!vName.valid) return { success: false, error: vName.error };
       const store = loadDAAStore();
       const id = input.id as string;
 
@@ -214,10 +272,15 @@ export const daaTools: MCPTool[] = [
         id,
         name: input.name as string,
         status: 'pending',
-        steps: ((input.steps as unknown[]) || []).map((s, i) => ({
-          name: typeof s === 'string' ? s : `Step ${i + 1}`,
-          status: 'pending',
-        })),
+        // The schema declares object steps; keep their `name` instead of
+        // renaming every one to "Step N".
+        steps: ((input.steps as unknown[]) || []).map((s, i) => {
+          const given = typeof s === 'string' ? s : (s as { name?: unknown } | null)?.name;
+          return {
+            name: typeof given === 'string' && given.trim() ? given : `Step ${i + 1}`,
+            status: 'pending',
+          };
+        }),
         strategy: (input.strategy as string) || 'adaptive',
         createdAt: new Date().toISOString(),
       };
@@ -237,7 +300,7 @@ export const daaTools: MCPTool[] = [
   },
   {
     name: 'daa_workflow_execute',
-    description: 'Execute a DAA workflow',
+    description: 'Execute a DAA workflow Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -249,6 +312,8 @@ export const daaTools: MCPTool[] = [
       required: ['workflowId'],
     },
     handler: async (input) => {
+      const vWorkflowId = validateIdentifier(input.workflowId, 'workflowId');
+      if (!vWorkflowId.valid) return { success: false, error: vWorkflowId.error };
       const store = loadDAAStore();
       const workflowId = input.workflowId as string;
       const workflow = store.workflows[workflowId];
@@ -260,29 +325,33 @@ export const daaTools: MCPTool[] = [
       workflow.status = 'running';
       saveDAAStore(store);
 
-      // Simulate execution
-      for (const step of workflow.steps) {
-        step.status = 'running';
-        await new Promise(resolve => setTimeout(resolve, 10));
-        step.status = 'completed';
-        step.output = `Completed: ${step.name}`;
-      }
-
-      workflow.status = 'completed';
-      saveDAAStore(store);
+      // Store workflow state in AgentDB for tracking
+      try {
+        const bridge = await import('../memory/memory-bridge.js');
+        await bridge.bridgeStoreEntry({
+          key: `workflow-${workflowId}`,
+          value: JSON.stringify({
+            id: workflowId, status: 'running',
+            steps: workflow.steps.length, strategy: workflow.strategy,
+            startedAt: new Date().toISOString(),
+          }),
+          namespace: 'daa-workflows',
+        });
+      } catch { /* AgentDB not available */ }
 
       return {
         success: true,
         workflowId,
         status: workflow.status,
         steps: workflow.steps,
-        completedAt: new Date().toISOString(),
+        startedAt: new Date().toISOString(),
+        _note: 'Steps are tracked but not auto-executed. Use agent tools to execute each step.',
       };
     },
   },
   {
     name: 'daa_knowledge_share',
-    description: 'Share knowledge between agents',
+    description: 'Share knowledge between agents Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -295,19 +364,43 @@ export const daaTools: MCPTool[] = [
       required: ['sourceAgentId', 'targetAgentIds'],
     },
     handler: async (input) => {
+      const vSourceId = validateIdentifier(input.sourceAgentId, 'sourceAgentId');
+      if (!vSourceId.valid) return { success: false, error: vSourceId.error };
+      if (input.targetAgentIds && Array.isArray(input.targetAgentIds)) {
+        for (const t of input.targetAgentIds as string[]) { const vT = validateIdentifier(t, 'targetAgentIds[]'); if (!vT.valid) return { success: false, error: vT.error }; }
+      }
+      if (input.knowledgeDomain) { const vDomain = validateIdentifier(input.knowledgeDomain, 'knowledgeDomain'); if (!vDomain.valid) return { success: false, error: vDomain.error }; }
       const store = loadDAAStore();
       const sourceId = input.sourceAgentId as string;
       const targetIds = input.targetAgentIds as string[];
       const domain = (input.knowledgeDomain as string) || 'general';
 
-      const knowledgeId = `knowledge-${Date.now()}`;
-      store.knowledge[knowledgeId] = {
+      // A random suffix keeps two shares in the same millisecond from
+      // overwriting each other in store.knowledge (and in AgentDB).
+      const knowledgeId = `knowledge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const knowledgeEntry = {
         domain,
         content: input.knowledgeContent || {},
         sharedBy: sourceId,
+        targetAgents: targetIds,
         timestamp: new Date().toISOString(),
       };
 
+      // Primary: store in AgentDB for vector-searchable knowledge
+      let _storedIn: 'agentdb' | 'json-store' = 'json-store';
+      try {
+        const bridge = await import('../memory/memory-bridge.js');
+        await bridge.bridgeStoreEntry({
+          key: knowledgeId,
+          value: JSON.stringify(knowledgeEntry),
+          namespace: 'daa-knowledge',
+          tags: [domain, sourceId, ...targetIds],
+        });
+        _storedIn = 'agentdb';
+      } catch { /* AgentDB not available */ }
+
+      // Backward compat: always persist in JSON store
+      store.knowledge[knowledgeId] = knowledgeEntry;
       saveDAAStore(store);
 
       return {
@@ -316,13 +409,17 @@ export const daaTools: MCPTool[] = [
         sourceAgent: sourceId,
         targetAgents: targetIds,
         domain,
-        sharedAt: new Date().toISOString(),
+        sharedAt: knowledgeEntry.timestamp,
+        _storedIn,
+        _note: _storedIn === 'agentdb'
+          ? 'Knowledge stored in AgentDB (vector-searchable) and JSON store. Target agents can retrieve via daa_learning_status or memory search.'
+          : 'Knowledge stored in shared JSON registry. Target agents can retrieve via daa_learning_status. No cross-agent memory transfer occurs.',
       };
     },
   },
   {
     name: 'daa_learning_status',
-    description: 'Get learning status for DAA agents',
+    description: 'Get learning status for DAA agents Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -332,6 +429,7 @@ export const daaTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      if (input.agentId) { const vAgentId = validateIdentifier(input.agentId, 'agentId'); if (!vAgentId.valid) return { success: false, error: vAgentId.error }; }
       const store = loadDAAStore();
       const agentId = input.agentId as string;
 
@@ -377,7 +475,7 @@ export const daaTools: MCPTool[] = [
   },
   {
     name: 'daa_cognitive_pattern',
-    description: 'Analyze or change cognitive patterns',
+    description: 'Analyze or change cognitive patterns Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',
@@ -388,6 +486,8 @@ export const daaTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
+      if (input.agentId) { const vAgentId = validateIdentifier(input.agentId, 'agentId'); if (!vAgentId.valid) return { success: false, error: vAgentId.error }; }
+      if (input.pattern) { const vPattern = validateIdentifier(input.pattern, 'pattern'); if (!vPattern.valid) return { success: false, error: vPattern.error }; }
       const store = loadDAAStore();
       const agentId = input.agentId as string;
       const action = (input.action as string) || 'analyze';
@@ -403,11 +503,9 @@ export const daaTools: MCPTool[] = [
             success: true,
             agentId,
             currentPattern: agent.cognitivePattern,
-            analysis: {
-              strengths: ['Pattern recognition', 'Adaptive learning'],
-              weaknesses: ['May be slow for simple tasks'],
-              recommendations: ['Consider convergent for focused tasks'],
-            },
+            learningRate: agent.learningRate,
+            metrics: agent.metrics,
+            _note: 'Pattern analysis requires real cognitive modeling. Current pattern and metrics shown.',
           };
         }
 
@@ -445,7 +543,7 @@ export const daaTools: MCPTool[] = [
   },
   {
     name: 'daa_performance_metrics',
-    description: 'Get DAA performance metrics',
+    description: 'Get DAA performance metrics Use when native Task is wrong because you need agents that adapt their cognitive pattern (convergent / divergent / lateral / systems / critical) per-task and share knowledge across the swarm. For static one-shot agents, native Task is fine.',
     category: 'daa',
     inputSchema: {
       type: 'object',

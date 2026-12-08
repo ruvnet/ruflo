@@ -1,6 +1,7 @@
 {
+  "homepage": "https://ruv.io",
   "name": "@claude-flow/guidance",
-  "version": "3.0.0-alpha.1",
+  "version": "3.0.1",
   "description": "Guidance Control Plane - Compiles, retrieves, enforces, and evolves guidance rules for Claude Code sessions",
   "type": "module",
   "main": "./dist/index.js",
@@ -140,14 +141,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@claude-flow/hooks": "^3.0.0-alpha.7",
-    "@claude-flow/memory": "^3.0.0-alpha.2",
-    "@claude-flow/shared": "^3.0.0-alpha.1"
+    "@claude-flow/hooks": "^3.0.0",
+    "@claude-flow/memory": "^3.0.0",
+    "@claude-flow/shared": "^3.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
     "typescript": "^5.3.0",
-    "vitest": "^4.0.16"
+    "vitest": "^4.1.0"
   },
   "engines": {
     "node": ">=20.0.0"
@@ -192,7 +193,6 @@
     "directory": "v3/@claude-flow/guidance"
   },
   "publishConfig": {
-    "access": "public",
-    "tag": "v3alpha"
+    "access": "public"
   }
 }

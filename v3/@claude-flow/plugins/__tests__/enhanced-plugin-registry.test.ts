@@ -24,7 +24,7 @@ import { validatePluginMetadata } from '../src/core/plugin-interface.js';
 function createTestPlugin(
   name: string,
   version = '1.0.0',
-  dependencies?: Array<{ name: string; version: string }>
+  dependencies?: Array<{ name: string; version: string; optional?: boolean }>
 ) {
   const builder = new PluginBuilder(name, version)
     .withDescription(`Test plugin: ${name}`);
@@ -400,6 +400,27 @@ describe('EnhancedPluginRegistry', () => {
       expect(newPlugin.state).toBe('initialized');
     });
 
+    it('should preserve upstream getState/restoreState reload compatibility', async () => {
+      class RestorePlugin extends BasePlugin {
+        data: unknown = false;
+        constructor(version: string) {
+          super({ name: 'restore-plugin', version });
+        }
+        async getState(): Promise<unknown> { return this.data; }
+        async restoreState(state: unknown): Promise<void> { this.data = state; }
+      }
+
+      const oldPlugin = new RestorePlugin('1.0.0');
+      oldPlugin.data = 0;
+      await registry.register(oldPlugin);
+      await registry.initialize();
+      const replacement = new RestorePlugin('2.0.0');
+      await registry.reload('restore-plugin', replacement, { preserveState: true });
+
+      expect(replacement.data).toBe(0);
+      expect(replacement.state).toBe('initialized');
+    });
+
     it('should reject name mismatch', async () => {
       await registry.register(createTestPlugin('original'));
       await registry.initialize();
@@ -483,7 +504,7 @@ describe('EnhancedPluginRegistry', () => {
       }
     });
 
-    it('should keep recording ordinary initialization failures without rejecting', async () => {
+    it('should report ordinary initialization failures while retaining successful plugins', async () => {
       class FailingPlugin extends BasePlugin {
         constructor() {
           super({ name: 'failing-plugin', version: '1.0.0' });
@@ -496,7 +517,7 @@ describe('EnhancedPluginRegistry', () => {
       await registry.register(new FailingPlugin());
       await registry.register(createTestPlugin('ok-plugin'));
 
-      await expect(registry.initialize()).resolves.toBeUndefined();
+      await expect(registry.initialize()).rejects.toThrow('failing-plugin: boom');
       expect(registry.getPluginEntry('failing-plugin')?.error).toBe('boom');
       expect(registry.getStats().initialized).toBe(1);
     });

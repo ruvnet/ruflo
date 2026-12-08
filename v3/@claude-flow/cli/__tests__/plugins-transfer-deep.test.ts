@@ -898,7 +898,7 @@ describe('Config Adapter', () => {
     const v3 = systemConfigToV3Config({} as any);
     const sys = v3ConfigToSystemConfig(v3);
     expect(sys.swarm?.topology).toBe('hierarchical');
-    expect(sys.mcp?.name).toBe('claude-flow');
+    expect(sys.mcp?.name).toBe('ruflo');
   });
 
   it('should denormalize hybrid topology to hierarchical-mesh', () => {
@@ -1098,7 +1098,8 @@ describe('Rate Limiter', () => {
     limiter.check('op');
     const status = limiter.getStatus('op');
     expect(status.current).toBe(1);
-    expect(status.limit).toBe(10);
+    // status reports the same capacity admission uses: maxRequests 10 x default burstMultiplier 1.5 (#4006)
+    expect(status.limit).toBe(15);
   });
 
   it('reset clears specific key', () => {
