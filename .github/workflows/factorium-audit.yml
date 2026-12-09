@@ -1,0 +1,44 @@
+# Publish a signed dependency audit via Factorium (https://factorium.network).
+#
+# One-time maintainer setup:
+#   Run the publish command below once locally:
+#     npx --package=github:FactoriumNetwork/factorium factorium publish --from-package-json
+#   Then store the resulting credentials file content as the repository
+#   secret FACTORIUM_PUBLISHER_CREDS (Settings > Secrets and variables > Actions).
+#
+# Without the secret, each CI run creates a fresh publisher identity. That
+# still works, but it churns identity from run to run, so setting the secret
+# is recommended.
+#
+# Deleting this file fully removes the integration. No other changes are needed.
+name: Publish signed dependency audit (Factorium)
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-signed-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Prepare Factorium publisher credentials
+        env:
+          FACTORIUM_PUBLISHER_CREDS: ${{ secrets.FACTORIUM_PUBLISHER_CREDS }}
+        run: |
+          if [ -n "$FACTORIUM_PUBLISHER_CREDS" ]; then
+            printf '%s' "$FACTORIUM_PUBLISHER_CREDS" > "$RUNNER_TEMP/factorium-creds.json"
+          fi
+
+      - name: Publish signed dependency audit
+        run: npx --package=github:FactoriumNetwork/factorium factorium publish --from-package-json --credentials "$RUNNER_TEMP/factorium-creds.json" --name "${{ github.repository }} dependency audit"
