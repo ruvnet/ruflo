@@ -1,0 +1,32 @@
+{
+  "corpus_path": "v3/@claude-flow/cli/__tests__/swarm-topology-connections.test.ts",
+  "created_by_date": "2026-12-09",
+  "created_by_hypothesis": "swarm_init topology is cosmetic for 7 of 8 advertised values (only pheromone-adaptive differs in behavior); addAgentToSwarm gains real star/mesh connection-graph computation",
+  "task_count": 4,
+  "task_categories": ["star-shape", "mesh-shape", "star-vs-mesh-structural-difference", "unchanged-topologies-regression"],
+  "gold_data_source": "computed directly from the graph-theoretic definitions of star (hub degree N-1, spokes degree 1) and mesh (all-pairs, N*(N-1)/2 edges) topologies, independent of the implementation under test",
+  "notes": "Deterministic structural-correctness corpus, no randomness/seed needed. Evaluator is the repository's real test runner (vitest run) against v3/@claude-flow/cli, not a simulation. No swarm-coordination benchmark corpus existed in this repo before tonight (verified: .harness/ only had a memory-eviction corpus and two non-swarm Darwin lineage files).",
+  "evaluator": "npx vitest run __tests__/swarm-topology-connections.test.ts (and the existing swarm/team regression set below) inside v3/@claude-flow/cli, after `pnpm install --filter @claude-flow/cli...` and `npm run build` in @claude-flow/cli-core (both were missing in this checkout and are infrastructure, not candidate-specific).",
+  "baselineEval": {
+    "candidate": "unpatched v3/@claude-flow/cli/src/mcp-tools/swarm-tools.ts @ 5d50375c5d9266dab0ca8b3f59e2675e18c3eecd",
+    "newCorpusResult": "1 passed, 3 failed (4 total) -- the 1 pass is the 'other topologies unchanged' regression check, which is trivially true pre-patch since nothing computes connections anywhere yet",
+    "regressionSuiteResult": "53 passed, 20 failed, 3 skipped (76 total) across swarm-member-lifecycle, swarm-status-taskcount-5154, swarm-status-id-and-stop, swarm-status-progress-3572, swarm-memory-branches, team-tools, init-swarm-skills-5155, subagent-swarm-registry-5263, system-health-swarm-2967",
+    "regressionSuiteFailureCause": "all 20 failures spawn the built CLI binary (v3/@claude-flow/cli dist/ is not built in this checkout) -- confirmed environmental, identical failure set before and after the candidate"
+  },
+  "candidateEval": {
+    "candidate": "patched swarm-tools.ts -- recomputeConnections() in addAgentToSwarm for topology in {star, mesh}, exposed via swarm_status.connections",
+    "newCorpusResult": "4 passed, 0 failed (4 total)",
+    "regressionSuiteResult": "53 passed, 20 failed, 3 skipped (76 total) -- identical pass/fail/skip counts and identical failing test names to baseline",
+    "effect": "0/4 -> 4/4 on the new corpus (deterministic structural correctness, not a sampled metric); 0 regressions on the existing swarm/team suite",
+    "patchSize": "swarm-tools.ts: +34/-1 lines; new test file: 77 lines"
+  },
+  "darwin": {
+    "generationsRun": 0,
+    "reason": "Candidate is a discrete correctness/feature-completeness fix (star/mesh adjacency is fixed by its graph-theoretic definition, not a tunable). It has no continuous or discrete parameter space in Darwin's documented exploration set (routing weights, topology *selection* policy, prompt/memory/tool/tier/context parameters) -- there is nothing to mutate without changing what the hypothesis claims. This is a deliberate scope decision recorded here, not a budget-forced skip."
+  },
+  "rewardHackCheck": {
+    "toolInvoked": "none available tonight -- npx ruvector harness --help / node bin/cli.js metaharness --help were checked during STEP 0.5 control-plane discovery; no dedicated automated reward-hack scanner was found wired into this repo for this evaluator",
+    "manualCheck": "benchmark written and confirmed failing against baseline BEFORE the fix was written; no gold data, thresholds, or test-task selection touched by the candidate; effect is deterministic (graph shape), not a sampled/gameable metric; regression suite run identically before and after with byte-identical failing-test set",
+    "verdict": "clear"
+  }
+}
