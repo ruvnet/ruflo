@@ -271,12 +271,25 @@ export class HNSWIndex extends EventEmitter {
       : vector;
 
     // Pre-normalize vector for O(1) cosine similarity.
-    // Skipped for product quantization: storedVector holds PQ centroid
-    // indices, not embedding coordinates, so normalizing it is meaningless
-    // (and productQuantizeDistance() below never consults normalizedVector).
-    const normalizedVector = this.config.metric === 'cosine' && !this.isProductQuantized()
-      ? this.normalizeVector(storedVector)
-      : null;
+    // Skipped once a quantization type is actually encoding in non-
+    // embedding-space form: PQ centroid indices (only once trained — see
+    // isProductQuantized()'s isPQTrained check; the pre-training bootstrap
+    // fallback is still sub-vector-mean floats, where normalizing is
+    // harmlessly imprecise, matching prior behavior exactly), packed bit
+    // words (binary), or a [min, range, code...] header (scalar) — none of
+    // these are embedding coordinates, so normalizing them is meaningless,
+    // and distance()/distanceOptimized() below never consult
+    // normalizedVector for any of the three (they dispatch to
+    // productQuantizeDistance()/binaryQuantizeDistance()/
+    // scalarQuantizeDistance() instead; see Dream Cycle 2026-08-25 and
+    // 2026-12-08).
+    const normalizedVector =
+      this.config.metric === 'cosine' &&
+      !this.isProductQuantized() &&
+      !this.isScalarQuantized() &&
+      !this.isBinaryQuantized()
+        ? this.normalizeVector(storedVector)
+        : null;
 
     // Generate random level for new node
     const level = this.getRandomLevel();
@@ -339,10 +352,14 @@ export class HNSWIndex extends EventEmitter {
       : query;
 
     // Pre-normalize query for O(1) cosine similarity (see addPoint() for why
-    // this is skipped under product quantization).
-    const normalizedQuery = this.config.metric === 'cosine' && !this.isProductQuantized()
-      ? this.normalizeVector(queryVector)
-      : null;
+    // this is skipped under product/scalar/binary quantization).
+    const normalizedQuery =
+      this.config.metric === 'cosine' &&
+      !this.isProductQuantized() &&
+      !this.isScalarQuantized() &&
+      !this.isBinaryQuantized()
+        ? this.normalizeVector(queryVector)
+        : null;
 
     // Start from entry point and search down the layers
     let currentNode = this.entryPoint;
@@ -1130,6 +1147,36 @@ export class HNSWIndex extends EventEmitter {
     );
   }
 
+  /**
+   * True when this index uses scalar quantization. Stored vectors are then
+   * `[min, range, code_0..code_{n-1}]` headers (quantization-level integers
+   * 0..2^bits-1 plus per-vector dequantization metadata), not embedding
+   * coordinates — generic metric distances computed directly on them mix
+   * the min/range header values with integer codes and are meaningless.
+   */
+  private isScalarQuantized(): boolean {
+    return this.quantizer !== null && this.config.quantization?.type === 'scalar';
+  }
+
+  /**
+   * True when this index uses binary quantization. Stored vectors are then
+   * packed bit words (32 original dimensions per Float32Array element), not
+   * embedding coordinates — generic metric distances computed directly on
+   * the packed words are meaningless.
+   */
+  private isBinaryQuantized(): boolean {
+    return this.quantizer !== null && this.config.quantization?.type === 'binary';
+  }
+
+  // Note: unlike isProductQuantized(), isScalarQuantized()/isBinaryQuantized()
+  // don't need an isValidPQEncoding()-style per-vector plausibility check.
+  // That guard exists for PQ because productQuantize() has a pre-training
+  // bootstrap window where encode() returns a different (sub-vector-mean)
+  // format than its trained-codebook format — the two are easy to confuse.
+  // scalarQuantize()/binaryQuantize() have no such bootstrap: encode() always
+  // immediately returns the final [min,range,code...]/packed-bits format, so
+  // a config-type check alone is sufficient — this is deliberate, not a
+  // missed guard.
   private distance(a: Float32Array, b: Float32Array): number {
     // Pre-existing, disclosed limitation (not introduced by this fix): any
     // vector added before PQ codebook training completes is stored under a
@@ -1153,6 +1200,18 @@ export class HNSWIndex extends EventEmitter {
       this.quantizer!.isValidPQEncoding(b)
     ) {
       return this.quantizer!.productQuantizeDistance(a, b);
+    }
+
+    // Dream Cycle 2026-12-08 — mirrors the product-quantization branch
+    // above (fixed 2026-08-25, #3093/#3094): scalar and binary quantized
+    // vectors are not embedding coordinates either, so they need their own
+    // distance functions rather than falling through to generic
+    // cosine/euclidean/dot/manhattan below.
+    if (this.isScalarQuantized()) {
+      return this.quantizer!.scalarQuantizeDistance(a, b);
+    }
+    if (this.isBinaryQuantized()) {
+      return this.quantizer!.binaryQuantizeDistance(a, b);
     }
 
     switch (this.config.metric) {
@@ -1375,7 +1434,15 @@ class Quantizer {
 
   private binaryQuantize(vector: Float32Array): Float32Array {
     // Simple binary quantization: > 0 becomes 1, <= 0 becomes 0
-    // Stored in packed format in a smaller Float32Array
+    // Stored in packed format in a smaller Float32Array.
+    //
+    // KNOWN RESIDUAL LIMITATION (see binaryQuantizeDistance()'s docstring
+    // for the full repro): Float32Array cannot exactly represent every
+    // 32-bit integer bit pattern (only those needing <=24 significant
+    // bits), so a packed word with bits set across a wide span can lose or
+    // flip bits on assignment here, before any distance computation runs.
+    // Not fixed by this patch — fixing it means moving this packed storage
+    // off Float32Array, out of scope tonight.
     const packedLength = Math.ceil(vector.length / 32);
     const packed = new Float32Array(packedLength);
 
@@ -1550,6 +1617,83 @@ class Quantizer {
       }
     }
     return totalDist;
+  }
+
+  /**
+   * Compute approximate squared Euclidean distance between two scalar-
+   * quantized vectors (Dream Cycle 2026-12-08, mirrors productQuantizeDistance()
+   * above). `scalarQuantize()` encodes each vector independently against its
+   * own [min, range] (not a shared codebook), so cross-vector comparison
+   * must dequantize each side with its own stored header before comparing —
+   * comparing raw codes directly (what distance() used to do by falling
+   * through to generic cosine/euclidean) mixes two different per-vector
+   * scales and is meaningless.
+   *
+   * @param encoded1 - `[min, range, code_0..code_{n-1}]` for vector 1
+   * @param encoded2 - `[min, range, code_0..code_{n-1}]` for vector 2
+   */
+  scalarQuantizeDistance(encoded1: Float32Array, encoded2: Float32Array): number {
+    const bits = this.config.bits || 8;
+    // NOTE: "levels" here is the max *code value* (2^bits - 1), matching
+    // scalarQuantize()'s `Math.round(normalized * (levels - 1))` where that
+    // function's own `levels` local is 2^bits (one more than this one) —
+    // same quantity, off-by-one naming between the two functions. Both are
+    // individually correct (verified by this class's unit test); if you
+    // touch either, check the other.
+    const levels = Math.pow(2, bits) - 1;
+    const min1 = encoded1[0];
+    const range1 = encoded1[1];
+    const min2 = encoded2[0];
+    const range2 = encoded2[1];
+
+    let sum = 0;
+    for (let i = 2; i < encoded1.length; i++) {
+      const v1 = min1 + (encoded1[i] / levels) * range1;
+      const v2 = min2 + (encoded2[i] / levels) * range2;
+      const diff = v1 - v2;
+      sum += diff * diff;
+    }
+    return sum;
+  }
+
+  /**
+   * Compute Hamming distance between two binary-quantized (packed-bit)
+   * vectors (Dream Cycle 2026-12-08, mirrors productQuantizeDistance()
+   * above). Padding bits beyond the original dimension count are always 0
+   * on both sides (binaryQuantize() only ever sets bits for real
+   * dimensions), so XOR-popcount over the full packed length is exact
+   * relative to what was actually stored, not approximate.
+   *
+   * KNOWN RESIDUAL LIMITATION (discovered writing this fix, not fixed by
+   * it — disclosed, not silently left out): `binaryQuantize()` packs bits
+   * into a `Float32Array`, but `Float32Array` can only exactly represent
+   * integers with <=24 significant bits. A packed 32-bit word with bits set
+   * across a wider span (e.g. bit 31 AND bit 0 both set — common for real
+   * ~50%-density sign-bit patterns) silently loses or flips bits on
+   * assignment, *before* this distance function ever sees it — e.g.
+   * `new Float32Array(1)[0] = (1 << 31) | 1` stores `-2147483648`, not
+   * `-2147483647`. This fix makes distance() compute a real Hamming
+   * distance over whatever bit pattern was actually stored, which is a
+   * strict improvement over the pre-fix generic-metric garbage, but cannot
+   * by itself restore full binary-quantization recall while the packing
+   * itself remains lossy. Fixing that needs `binaryQuantize()`'s packed
+   * storage moved off `Float32Array` (e.g. to `Int32Array`/`Uint32Array`),
+   * which also touches the stored-vector type and persistence format —
+   * out of scope for this patch; flagged as a follow-up finding.
+   *
+   * @param encoded1 - Packed bit words for vector 1
+   * @param encoded2 - Packed bit words for vector 2
+   */
+  binaryQuantizeDistance(encoded1: Float32Array, encoded2: Float32Array): number {
+    let distance = 0;
+    for (let i = 0; i < encoded1.length; i++) {
+      let xor = (encoded1[i] | 0) ^ (encoded2[i] | 0);
+      xor = xor - ((xor >> 1) & 0x55555555);
+      xor = (xor & 0x33333333) + ((xor >> 2) & 0x33333333);
+      xor = (xor + (xor >> 4)) & 0x0f0f0f0f;
+      distance += (xor * 0x01010101) >> 24;
+    }
+    return distance;
   }
 
   /**
