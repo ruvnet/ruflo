@@ -36,7 +36,7 @@ import {
   getKey,
   isEncryptedBlob,
   isEncryptionEnabled,
-  MAGIC,
+  hasVaultMagic,
 } from './encryption/vault.js';
 
 /**
@@ -184,7 +184,7 @@ export function existingFileIsEncrypted(path: string): boolean | null {
     const head = Buffer.alloc(4);
     const n = readSync(fd, head, 0, 4, 0);
     if (n < 4) return null;
-    return head.equals(MAGIC);
+    return hasVaultMagic(head);
   } catch {
     return null;
   } finally {

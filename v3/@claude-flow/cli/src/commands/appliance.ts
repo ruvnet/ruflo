@@ -87,6 +87,7 @@ const buildCommand: Command = {
     { name: 'arch', type: 'string', description: 'Target architecture', default: 'x86_64' },
     { name: 'models', short: 'm', type: 'array', description: 'Models to include (offline/hybrid)' },
     { name: 'api-keys', type: 'string', description: 'Path to .env file for API key vault' },
+    { name: 'vault-passphrase', type: 'string', description: 'Passphrase sealing the API key vault (or RVFA_VAULT_PASSPHRASE)' },
     { name: 'verbose', short: 'v', type: 'boolean', description: 'Verbose output' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
@@ -120,6 +121,7 @@ const buildCommand: Command = {
     try {
       const builder = new RvfaBuilder({
         profile, output: outputPath, arch, apiKeys: apiKeysPath,
+        vaultPassphrase: ctx.flags.vaultPassphrase as string | undefined,
         models: models.length > 0 ? models : undefined,
       });
       await runSteps(steps);

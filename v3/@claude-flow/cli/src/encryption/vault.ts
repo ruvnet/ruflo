@@ -23,6 +23,7 @@
  * .claude-flow/sessions/*.json files keep working unchanged.
  */
 
+import { hkdf } from './kdf.js';
 import {
   createCipheriv,
   createDecipheriv,
@@ -39,6 +40,11 @@ const IV_LEN = 12;              // GCM-recommended nonce size
 const TAG_LEN = 16;             // GCM auth tag
 const KEY_LEN = 32;             // AES-256
 const ALG = 'aes-256-gcm' as const;
+
+/** ASCII "RFE2" — v2: key id + AAD-bound header + HKDF subkey (ADR-547). */
+export const MAGIC_V2 = Buffer.from([0x52, 0x46, 0x45, 0x32]);
+const KID_LEN = 4;
+const MIN_BLOB_V2_LEN = MAGIC_LEN + KID_LEN + IV_LEN + TAG_LEN;
 const MIN_BLOB_LEN = MAGIC_LEN + IV_LEN + TAG_LEN; // empty plaintext still has these
 
 const ENV_ENABLE_FLAG = 'CLAUDE_FLOW_ENCRYPT_AT_REST';
@@ -137,7 +143,7 @@ export function decodeKey(raw: string): Buffer {
  * randomBytes is csprng-backed so this is automatic; the function takes
  * no IV input deliberately.
  */
-export function encryptBuffer(plaintext: Buffer, key: Buffer): Buffer {
+export function encryptBufferV1(plaintext: Buffer, key: Buffer): Buffer {
   if (!Buffer.isBuffer(plaintext)) {
     throw new TypeError('encryptBuffer: plaintext must be a Buffer');
   }
@@ -162,7 +168,7 @@ export function encryptBuffer(plaintext: Buffer, key: Buffer): Buffer {
  * mistaken plaintext blob still fails loudly rather than producing
  * garbage.
  */
-export function decryptBuffer(blob: Buffer, key: Buffer): Buffer {
+export function decryptBufferV1(blob: Buffer, key: Buffer): Buffer {
   if (!Buffer.isBuffer(blob)) {
     throw new TypeError('decryptBuffer: blob must be a Buffer');
   }
@@ -206,5 +212,107 @@ export function decryptBuffer(blob: Buffer, key: Buffer): Buffer {
 export function isEncryptedBlob(blob: Buffer): boolean {
   if (!Buffer.isBuffer(blob)) return false;
   if (blob.length < MIN_BLOB_LEN) return false;
-  return timingSafeEqual(blob.subarray(0, MAGIC_LEN), MAGIC);
+  const head = blob.subarray(0, MAGIC_LEN);
+  if (timingSafeEqual(head, MAGIC)) return true;
+  return blob.length >= MIN_BLOB_V2_LEN && timingSafeEqual(head, MAGIC_V2);
+}
+
+/** True for either on-disk magic (RFE1 or RFE2) — four-byte header sniff. */
+export function hasVaultMagic(head: Buffer): boolean {
+  if (head.length < MAGIC_LEN) return false;
+  const h = head.subarray(0, MAGIC_LEN);
+  return h.equals(MAGIC) || h.equals(MAGIC_V2);
+}
+
+// ── RFE2 (ADR-547) ───────────────────────────────────────────────────────────
+//
+//   | magic 4 | kid 4 |  iv 12  | ciphertext N | tag 16 |
+//      "RFE2"   HKDF    random     AES-256-GCM    GCM
+//
+// - The cipher key is HKDF-SHA256(master, "rfe2-enc"), not the master itself.
+// - kid = first 4 bytes of HKDF(master, "rfe2-kid"): names the key without
+//   leaking it, so a wrong key fails with a clear error and rotation is possible.
+// - AAD = magic || kid || context. The header is authenticated, and an
+//   optional caller-supplied context (e.g. a store name) binds the blob to its
+//   purpose so it cannot be swapped between stores.
+
+interface DerivedKey { enc: Buffer; kid: Buffer }
+const derivedCache = new WeakMap<Buffer, DerivedKey>();
+
+function derive(master: Buffer): DerivedKey {
+  const hit = derivedCache.get(master);
+  if (hit) return hit;
+  const d = { enc: hkdf(master, 'rfe2-enc'), kid: hkdf(master, 'rfe2-kid', KID_LEN) };
+  derivedCache.set(master, d);
+  return d;
+}
+
+function aadFor(kid: Buffer, context: string | undefined): Buffer {
+  return Buffer.concat([MAGIC_V2, kid, Buffer.from(context ?? '', 'utf8')]);
+}
+
+function checkKey(key: Buffer, who: string): void {
+  if (!Buffer.isBuffer(key) || key.length !== KEY_LEN) {
+    throw new TypeError(`${who}: key must be a ${KEY_LEN}-byte Buffer`);
+  }
+}
+
+export function encryptBufferV2(plaintext: Buffer, key: Buffer, context?: string): Buffer {
+  if (!Buffer.isBuffer(plaintext)) throw new TypeError('encryptBuffer: plaintext must be a Buffer');
+  checkKey(key, 'encryptBuffer');
+  const { enc, kid } = derive(key);
+  const iv = randomBytes(IV_LEN);
+  const cipher = createCipheriv(ALG, enc, iv);
+  cipher.setAAD(aadFor(kid, context));
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return Buffer.concat([MAGIC_V2, kid, iv, ciphertext, cipher.getAuthTag()]);
+}
+
+export function decryptBufferV2(blob: Buffer, key: Buffer, context?: string): Buffer {
+  if (!Buffer.isBuffer(blob)) throw new TypeError('decryptBuffer: blob must be a Buffer');
+  checkKey(key, 'decryptBuffer');
+  if (blob.length < MIN_BLOB_V2_LEN) {
+    throw new Error(`decryptBuffer: blob too short (${blob.length}B; need >= ${MIN_BLOB_V2_LEN}B)`);
+  }
+  if (!timingSafeEqual(blob.subarray(0, MAGIC_LEN), MAGIC_V2)) {
+    throw new Error('decryptBuffer: bad magic — blob is not Ruflo-encrypted (RFE2)');
+  }
+  const { enc, kid } = derive(key);
+  const blobKid = blob.subarray(MAGIC_LEN, MAGIC_LEN + KID_LEN);
+  if (!timingSafeEqual(blobKid, kid)) {
+    throw new Error('decryptBuffer: key id mismatch — this blob was encrypted with a different key');
+  }
+  const ivStart = MAGIC_LEN + KID_LEN;
+  const iv = blob.subarray(ivStart, ivStart + IV_LEN);
+  const tag = blob.subarray(blob.length - TAG_LEN);
+  const ciphertext = blob.subarray(ivStart + IV_LEN, blob.length - TAG_LEN);
+  const decipher = createDecipheriv(ALG, enc, iv);
+  decipher.setAAD(aadFor(kid, context));
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+/**
+ * Encrypt with the current format. RFE2 by default; set
+ * CLAUDE_FLOW_ENCRYPT_FORMAT=rfe1 to keep writing the legacy format while
+ * older CLI versions still read the same stores (downgrade window).
+ */
+export function encryptBuffer(plaintext: Buffer, key: Buffer, context?: string): Buffer {
+  if (process.env.CLAUDE_FLOW_ENCRYPT_FORMAT?.trim().toLowerCase() === 'rfe1') {
+    return encryptBufferV1(plaintext, key);
+  }
+  return encryptBufferV2(plaintext, key, context);
+}
+
+/** Decrypt either format, chosen by the magic. */
+export function decryptBuffer(blob: Buffer, key: Buffer, context?: string): Buffer {
+  if (Buffer.isBuffer(blob) && blob.length >= MAGIC_LEN && blob.subarray(0, MAGIC_LEN).equals(MAGIC_V2)) {
+    return decryptBufferV2(blob, key, context);
+  }
+  return decryptBufferV1(blob, key);
+}
+
+/** Re-encrypt a blob under a new key (key rotation). Output uses the current format. */
+export function rotateBlob(blob: Buffer, oldKey: Buffer, newKey: Buffer, context?: string): Buffer {
+  return encryptBuffer(decryptBuffer(blob, oldKey, context), newKey, context);
 }
