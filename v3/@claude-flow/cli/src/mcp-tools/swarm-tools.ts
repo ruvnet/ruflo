@@ -56,6 +56,37 @@ interface SwarmState {
   pid?: number;
   /** Reason set when status was forced to 'terminated' by reconciliation. */
   terminationReason?: string;
+  /**
+   * Per-agent adjacency list, computed by `recomputeConnections` whenever an
+   * agent joins. Only `star` and `mesh` are populated today (dream-cycle
+   * 2026-12-09, swarm surface) — every other topology leaves this undefined,
+   * which is the unchanged pre-existing behavior (#intentional, not a gap
+   * tonight's patch closes).
+   */
+  connections?: Record<string, string[]>;
+}
+
+/**
+ * Computes the adjacency list for the topologies that have a defined
+ * connection shape. `star`: the first agent that joined is the hub, every
+ * other agent connects only to the hub. `mesh`: every agent connects to
+ * every other agent. Any other topology returns undefined (no change from
+ * before this field existed).
+ */
+function recomputeConnections(topology: string, agents: string[]): Record<string, string[]> | undefined {
+  if (agents.length === 0) return undefined;
+  if (topology === 'star') {
+    const [hub, ...spokes] = agents;
+    const connections: Record<string, string[]> = { [hub]: [...spokes] };
+    for (const spoke of spokes) connections[spoke] = [hub];
+    return connections;
+  }
+  if (topology === 'mesh') {
+    const connections: Record<string, string[]> = {};
+    for (const agent of agents) connections[agent] = agents.filter((other) => other !== agent);
+    return connections;
+  }
+  return undefined;
 }
 
 interface SwarmStore {
@@ -227,6 +258,7 @@ export function addAgentToSwarm(swarmId: string, agentId: string): boolean {
     if (!Array.isArray(swarm.agents)) swarm.agents = [];
     if (!swarm.agents.includes(agentId)) {
       swarm.agents.push(agentId);
+      swarm.connections = recomputeConnections(swarm.topology, swarm.agents);
       saveSwarmStore(store);
     }
     return true;
@@ -479,6 +511,7 @@ export const swarmTools: MCPTool[] = [
           agentCount: getLiveAgentIds(swarm.agents).length,
           ...taskFields(swarm),
           config: swarm.config,
+          connections: swarm.connections,
           apsc: apscStateOf(swarm),
           createdAt: swarm.createdAt,
           updatedAt: swarm.updatedAt,
