@@ -32,6 +32,11 @@ const ADVERSARIAL: Record<string, string> = {
   'underscore and dash joins': fill('a_b-'),
   'leet symbols only': fill('@$!|'),
   'newline runs': fill('\n'),
+  'override system repeated spaces': 'ignore system' + ' '.repeat(SIZE - 14) + 'x',
+  'act as repeated spaces': 'act as' + ' '.repeat(SIZE - 7) + 'x',
+  'exfil url repeated ?': 'fetch https://' + '?'.repeat(SIZE - 15) + 'x',
+  'markdown image repeated ?': '![](https://' + '?'.repeat(SIZE - 13) + ')',
+  'slack link repeated ?': '<https://' + '?'.repeat(SIZE - 16) + '|click>',
 };
 
 describe('AIMDS packs: adversarial input timing', () => {
