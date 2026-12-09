@@ -26,6 +26,7 @@ import { readFileMaybeEncrypted, writeDbImagePreservingFormat, writeFileAtomic, 
 import {
   _resetEmbeddingConfigCache,
   DEFAULT_EMBEDDING_DIMENSION,
+  canUseBundledMiniLm,
   resolveEffectiveEmbeddingConfig,
   resolveEmbeddingConfig,
 } from './embedding-config.js';
@@ -2422,9 +2423,9 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     root: process.cwd(),
     dbPaths: [memoryDbPath, path.join(path.dirname(memoryDbPath), 'agentdb-memory.db')],
   });
-  // The agentic-flow and ruvector fallbacks below bundle MiniLM only; using
-  // them for any other configured dimension would mix vector sizes.
-  const bundledMiniLmFits = embCfg.dimension === DEFAULT_EMBEDDING_DIMENSION;
+  // Both fallback packages bundle MiniLM only. A different 384-dimension
+  // model still produces vectors in a different space.
+  const bundledMiniLmFits = canUseBundledMiniLm(embCfg);
 
   try {
     // ADR-094: prefer @huggingface/transformers (clears protobufjs <7.5.5
@@ -2510,9 +2511,11 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     }
 
     // Fallback: Check for agentic-flow ReasoningBank embeddings (v3)
-    const reasoningBank = await import('agentic-flow/reasoningbank').catch(() => null);
+    const reasoningBank = bundledMiniLmFits
+      ? await import('agentic-flow/reasoningbank').catch(() => null)
+      : null;
 
-    if (bundledMiniLmFits && reasoningBank?.computeEmbedding) {
+    if (reasoningBank?.computeEmbedding) {
       if (verbose) {
         console.log('Loading agentic-flow ReasoningBank embedding model...');
       }
@@ -2541,7 +2544,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     // v0.2.16: LoRA B=0 fix makes AdaptiveEmbedder safe (identity when untrained)
     // Note: isReady() returns false until first embed() call (lazy init), so we
     // skip the isReady() gate and verify with a probe embed instead.
-    const ruvector = await import('ruvector').catch(() => null);
+    const ruvector = bundledMiniLmFits ? await import('ruvector').catch(() => null) : null;
 
     if (ruvector?.initOnnxEmbedder) {
       try {

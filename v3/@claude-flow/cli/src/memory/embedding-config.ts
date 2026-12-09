@@ -47,6 +47,11 @@ export interface EmbeddingConfig {
   configPath: string;
 }
 
+/** A vector dimension alone does not identify an embedding space. */
+export function canUseBundledMiniLm(config: Pick<EmbeddingConfig, 'model' | 'dimension'>): boolean {
+  return config.model === DEFAULT_EMBEDDING_MODEL && config.dimension === DEFAULT_EMBEDDING_DIMENSION;
+}
+
 /** Shape of the vectors an existing store already holds. */
 export interface RecordedEmbeddingShape {
   dimension: number;
