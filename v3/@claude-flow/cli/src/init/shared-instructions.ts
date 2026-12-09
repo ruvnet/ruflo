@@ -76,6 +76,7 @@ export function sharedMemoryAndLearning(cli: string = DEFAULT_CLI): string {
 ${cli} memory search --query "[task keywords]" --namespace patterns
 ${cli} hooks route --task "[task description]"
 \`\`\`
+Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
 
 ### After Success
 \`\`\`bash
