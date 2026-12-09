@@ -882,12 +882,14 @@ export async function reconcileHNSWIndex(dbPath?: string): Promise<number> {
 export async function addToHNSWIndex(
   id: string,
   embedding: number[],
-  entry: HNSWEntry
+  entry: HNSWEntry,
+  /** The stored row's tags and expiry, so the AgentDB mirror keeps them. */
+  row?: { tags: string[]; expiresAt: number | null }
 ): Promise<boolean> {
   // ADR-053: Try AgentDB v3 bridge first
   const bridge = await getBridge();
   if (bridge) {
-    const bridgeResult = await bridge.bridgeAddEmbedding(id, embedding, entry);
+    const bridgeResult = await bridge.bridgeAddEmbedding(id, embedding, { ...entry, ...row });
     if (bridgeResult === true) return true;
   }
 
@@ -3113,7 +3115,7 @@ export async function storeEntry(options: {
           key: options.key,
           namespace: ns,
           content: options.value,
-        }).catch(() => {});
+        }, { tags: options.tags ?? [], expiresAt: bridgeResult.expiresAt ?? null }).catch(() => {});
       }
       return bridgeResult;
     }
@@ -3162,6 +3164,7 @@ export async function storeEntry(options: {
 
     const id = `entry_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     const now = Date.now();
+    const expiresAt = ttl ? now + (ttl * 1000) : null;
 
     // Generate embedding if requested.
     // #2878: deliberately BEFORE the lock. Embedding generation can take
@@ -3246,7 +3249,7 @@ export async function storeEntry(options: {
           persistedProvenance,
           now,
           now,
-          ttl ? now + (ttl * 1000) : null
+          expiresAt
         ]);
       } catch (e) {
         // Don't leave the handle open (and the lock held) on a constraint
@@ -3270,7 +3273,7 @@ export async function storeEntry(options: {
         key,
         namespace,
         content: value
-      });
+      }, { tags, expiresAt });
     }
 
     return {

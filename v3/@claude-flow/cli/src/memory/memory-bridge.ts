@@ -1165,6 +1165,8 @@ export async function bridgeStoreEntry(options: {
    *  (agentdb embedder absent/threw AND no real local model). The row was
    *  written without a vector, so semantic search cannot find it. */
   embeddingError?: string;
+  /** Epoch ms the row expires at; null when it never does. */
+  expiresAt?: number | null;
 } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeStoreEntry(options));
   // ADR-323 — validated once in storeEntry() before this is reached on that
@@ -1212,6 +1214,7 @@ export async function bridgeStoreEntry(options: {
     }
     const id = generateId('entry');
     const now = Date.now();
+    const expiresAt = ttl ? now + (ttl * 1000) : null;
 
     // #2245 — record the activity so signalsProcessed stops being a dead
     // zero. Fire-and-forget; never blocks the write path.
@@ -1314,7 +1317,7 @@ export async function bridgeStoreEntry(options: {
       JSON.stringify(options.metadata ?? {}),
       provenanceType,
       now, now,
-      ttl ? now + (ttl * 1000) : null
+      expiresAt
     );
 
     let runResult;
@@ -1422,6 +1425,7 @@ export async function bridgeStoreEntry(options: {
       id,
       embedding: embeddingJson ? { dimensions, model } : undefined,
       rawEmbedding: embeddingArr ?? undefined,
+      expiresAt,
       guarded: true,
       cached: true,
       attested: true,
@@ -2452,7 +2456,7 @@ export async function bridgeSearchBruteForceCosine(
 export async function bridgeAddEmbedding(
   id: string,
   embedding: number[],
-  entry: { id: string; key: string; namespace: string; content: string },
+  entry: { id: string; key: string; namespace: string; content: string; tags?: string[]; expiresAt?: number | null },
   dbPath?: string,
 ): Promise<boolean | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeAddEmbedding(id, embedding, entry, dbPath));
@@ -2465,6 +2469,12 @@ export async function bridgeAddEmbedding(
   try {
     const now = Date.now();
     const embeddingJson = JSON.stringify(embedding);
+    // A CLI store writes memory.db and lands here as the AgentDB mirror the
+    // MCP tools read. Carry the row's tags and expiry when the caller gives
+    // them, or the mirror serves the entry untagged after its TTL.
+    const rowColumns: Array<[string, string | number | null]> = [];
+    if (entry.tags !== undefined) rowColumns.push(['tags', entry.tags.length > 0 ? JSON.stringify(entry.tags) : null]);
+    if (entry.expiresAt !== undefined) rowColumns.push(['expires_at', entry.expiresAt]);
     // Do not use INSERT OR REPLACE here. storeEntry() has already written the
     // authoritative row, including provenance/tags/metadata; REPLACE deleted
     // that row and recreated it without provenance_type, silently resetting
@@ -2473,8 +2483,8 @@ export async function bridgeAddEmbedding(
       INSERT INTO memory_entries (
         id, key, namespace, content, type,
         embedding, embedding_dimensions, embedding_model,
-        created_at, updated_at, status
-      ) VALUES (?, ?, ?, ?, 'semantic', ?, ?, ?, ?, ?, 'active')
+        created_at, updated_at, status${rowColumns.map(([column]) => `, ${column}`).join('')}
+      ) VALUES (?, ?, ?, ?, 'semantic', ?, ?, ?, ?, ?, 'active'${rowColumns.map(() => ', ?').join('')})
       ON CONFLICT(namespace, key) DO UPDATE SET
         id                   = excluded.id,
         content              = excluded.content,
@@ -2483,11 +2493,11 @@ export async function bridgeAddEmbedding(
         embedding_dimensions = excluded.embedding_dimensions,
         embedding_model      = excluded.embedding_model,
         updated_at           = excluded.updated_at,
-        status               = 'active'
+        status               = 'active'${rowColumns.map(([column]) => `,\n        ${column} = excluded.${column}`).join('')}
     `).run(
       id, entry.key, entry.namespace, entry.content,
       embeddingJson, embedding.length, embedderModelLabel(registry.getAgentDB()?.embedder, embedding.length),
-      now, now,
+      now, now, ...rowColumns.map(([, value]) => value),
     );
     return true;
   } catch {
