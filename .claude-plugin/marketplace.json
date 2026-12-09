@@ -12,6 +12,11 @@
       "description": "Core Ruflo MCP tools, commands, and Claude Code orchestration patterns"
     },
     {
+      "name": "floo",
+      "source": "./plugins/floo",
+      "description": "Floo (external remote MCP server): build and run production web apps with your agent, with hosting, Postgres, auth, scheduled jobs and storage, managed through MCP at https://api.getfloo.com/mcp with FLOO_KEY bearer auth"
+    },
+    {
       "name": "ruflo-ai-team",
       "source": "./plugins/ruflo-ai-team/directory",
       "description": "Tenant-isolated AI teams that plan work, coordinate tasks, recall approved context, and return evidence-backed results"
