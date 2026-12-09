@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 import { sessionTools } from '../src/mcp-tools/session-tools.js';
-import { MAGIC, isEncryptedBlob } from '../src/encryption/vault.js';
+import { MAGIC_V2, isEncryptedBlob } from '../src/encryption/vault.js';
 
 // Per-test working directory so the in-process getProjectCwd() points at
 // a clean tree. session-tools uses process.cwd() (via getProjectCwd) for
@@ -107,10 +107,10 @@ describe('session-tools encryption-at-rest (ADR-096 Phase 2)', () => {
       process.env.CLAUDE_FLOW_ENCRYPTION_KEY = randomBytes(32).toString('hex');
     });
 
-    it('writes a blob that starts with the RFE1 magic', async () => {
+    it('writes a blob that starts with the RFE2 magic (ADR-547)', async () => {
       await runSave('encrypted-test');
       const onDisk = readFileSync(pickSessionFile(workdir));
-      expect(onDisk.subarray(0, 4)).toEqual(MAGIC);
+      expect(onDisk.subarray(0, 4)).toEqual(MAGIC_V2);
       expect(isEncryptedBlob(onDisk)).toBe(true);
     });
 

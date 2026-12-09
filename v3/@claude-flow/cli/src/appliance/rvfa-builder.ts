@@ -8,6 +8,7 @@
 import {
   createHash, scryptSync, randomBytes, createCipheriv, createDecipheriv,
 } from 'node:crypto';
+import { deriveKeyFromPassphrase, SCRYPT_PARAMS, SCRYPT_LEGACY_PARAMS, SCRYPT_SALT_LEN as KDF_SALT_LEN } from '../encryption/kdf.js';
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { execSync } from 'node:child_process';
@@ -24,6 +25,8 @@ export interface BuildOptions {
   rufloVersion?: string;
   models?: string[];
   apiKeys?: string;
+  /** Passphrase that seals the API-key vault. Required when apiKeys is set. */
+  vaultPassphrase?: string;
   verbose?: boolean;
 }
 
@@ -39,7 +42,9 @@ export interface BuildResult {
 
 const SCRYPT_KEY_LEN = 32;
 const SCRYPT_SALT_LEN = 32;
-const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
+const SCRYPT_OPTS = SCRYPT_LEGACY_PARAMS; // legacy (pre-ADR-547) vaults only
+const VAULT_MAGIC = Buffer.from('RVK2'); // ADR-547: scrypt N=2^17, 96-bit IV, header bound as AAD
+const VAULT_IV_LEN = 12;
 const AES_IV_LEN = 16;
 const AES_TAG_LEN = 16;
 const AES_ALG = 'aes-256-gcm' as const;
@@ -61,37 +66,55 @@ const OFFLINE_MODELS = [
 
 // ── API Key Encryption / Decryption ──────────────────────────
 
-/** Encrypt API keys from a .env file. Output: salt(32)+iv(16)+tag(16)+ciphertext */
+/**
+ * Encrypt API keys from a .env file (ADR-547).
+ * Output: "RVK2" || salt(32) || iv(12) || ciphertext || tag(16); the magic is bound as AAD.
+ */
 export function encryptApiKeys(envPath: string, passphrase: string): Buffer {
   const keys = parseEnvFile(readFileSync(envPath, 'utf-8'));
   const plaintext = Buffer.from(JSON.stringify(keys), 'utf-8');
 
-  const salt = randomBytes(SCRYPT_SALT_LEN);
-  const key = scryptSync(passphrase, salt, SCRYPT_KEY_LEN, SCRYPT_OPTS);
-  const iv = randomBytes(AES_IV_LEN);
+  const salt = randomBytes(KDF_SALT_LEN);
+  const key = deriveKeyFromPassphrase(passphrase, salt, SCRYPT_PARAMS, SCRYPT_KEY_LEN);
+  const iv = randomBytes(VAULT_IV_LEN);
   const cipher = createCipheriv(AES_ALG, key, iv);
+  cipher.setAAD(VAULT_MAGIC);
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-
-  return Buffer.concat([salt, iv, cipher.getAuthTag(), encrypted]);
+  return Buffer.concat([VAULT_MAGIC, salt, iv, encrypted, cipher.getAuthTag()]);
 }
 
-/** Decrypt API keys previously encrypted with encryptApiKeys. */
+/** Decrypt API keys encrypted with encryptApiKeys (RVK2), or the legacy salt|iv16|tag|ct layout. */
 export function decryptApiKeys(buf: Buffer, passphrase: string): Record<string, string> {
+  if (buf.length >= VAULT_MAGIC.length && buf.subarray(0, VAULT_MAGIC.length).equals(VAULT_MAGIC)) {
+    const min = VAULT_MAGIC.length + KDF_SALT_LEN + VAULT_IV_LEN + AES_TAG_LEN;
+    if (buf.length < min) throw new Error(`Encrypted buffer too short: need >= ${min}B, got ${buf.length}B`);
+    let o = VAULT_MAGIC.length;
+    const salt = buf.subarray(o, o += KDF_SALT_LEN);
+    const iv = buf.subarray(o, o += VAULT_IV_LEN);
+    const tag = buf.subarray(buf.length - AES_TAG_LEN);
+    const ciphertext = buf.subarray(o, buf.length - AES_TAG_LEN);
+    const key = deriveKeyFromPassphrase(passphrase, salt, SCRYPT_PARAMS, SCRYPT_KEY_LEN);
+    const d = createDecipheriv(AES_ALG, key, iv);
+    d.setAAD(VAULT_MAGIC);
+    d.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([d.update(ciphertext), d.final()]).toString('utf-8'));
+  }
+  return decryptLegacyApiKeys(buf, passphrase);
+}
+
+function decryptLegacyApiKeys(buf: Buffer, passphrase: string): Record<string, string> {
   const minLen = SCRYPT_SALT_LEN + AES_IV_LEN + AES_TAG_LEN + 1;
   if (buf.length < minLen) {
     throw new Error(`Encrypted buffer too short: need >= ${minLen}B, got ${buf.length}B`);
   }
-
   let off = 0;
   const salt = buf.subarray(off, off += SCRYPT_SALT_LEN);
   const iv = buf.subarray(off, off += AES_IV_LEN);
   const tag = buf.subarray(off, off += AES_TAG_LEN);
   const ciphertext = buf.subarray(off);
-
   const key = scryptSync(passphrase, salt, SCRYPT_KEY_LEN, SCRYPT_OPTS);
   const decipher = createDecipheriv(AES_ALG, key, iv);
   decipher.setAuthTag(tag);
-
   return JSON.parse(
     Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf-8'),
   );
@@ -112,6 +135,7 @@ export class RvfaBuilder {
       rufloVersion: options.rufloVersion || detectRufloVersion(),
       models: options.models ?? defaultModelsForProfile(options.profile),
       apiKeys: options.apiKeys ?? '',
+      vaultPassphrase: options.vaultPassphrase ?? process.env.RVFA_VAULT_PASSPHRASE ?? '',
       verbose: options.verbose ?? false,
     };
   }
@@ -225,8 +249,8 @@ export class RvfaBuilder {
     if (p === 'cloud') {
       const content: Record<string, unknown> = { type: 'models', profile: 'cloud', provider: 'api-vault', models: [] };
       if (this.opts.apiKeys && existsSync(this.opts.apiKeys)) {
-        const enc = encryptApiKeys(this.opts.apiKeys, generateBuildPassphrase());
-        content.vault = { format: AES_ALG, kdf: 'scrypt', kdfParams: SCRYPT_OPTS, encrypted: enc.toString('base64') };
+        const enc = encryptApiKeys(this.opts.apiKeys, this.requireVaultPassphrase());
+        content.vault = { format: AES_ALG, kdf: 'scrypt', kdfParams: SCRYPT_PARAMS, version: 2, encrypted: enc.toString('base64') };
         this.log('    API keys encrypted into vault');
       } else {
         content.vault = null;
@@ -242,8 +266,8 @@ export class RvfaBuilder {
         routing: { tier1: { handler: 'agent-booster', latency: '<1ms' }, tier2: { handler: 'local-model', latency: '~200ms' }, tier3: { handler: 'cloud-api', latency: '2-5s' }, complexityThreshold: 0.3 },
       };
       if (this.opts.apiKeys && existsSync(this.opts.apiKeys)) {
-        const enc = encryptApiKeys(this.opts.apiKeys, generateBuildPassphrase());
-        content.vault = { format: AES_ALG, kdf: 'scrypt', encrypted: enc.toString('base64') };
+        const enc = encryptApiKeys(this.opts.apiKeys, this.requireVaultPassphrase());
+        content.vault = { format: AES_ALG, kdf: 'scrypt', kdfParams: SCRYPT_PARAMS, version: 2, encrypted: enc.toString('base64') };
         this.log('    API keys encrypted into vault');
       }
       return jsonBuf(content);
@@ -341,6 +365,17 @@ export class RvfaBuilder {
     };
   }
 
+  /** The vault must be recoverable: a build with API keys needs an explicit passphrase. */
+  private requireVaultPassphrase(): string {
+    if (!this.opts.vaultPassphrase) {
+      throw new Error(
+        'API-key vault needs a passphrase: pass --vault-passphrase or set RVFA_VAULT_PASSPHRASE. ' +
+        'Without it the vault could never be decrypted.',
+      );
+    }
+    return this.opts.vaultPassphrase;
+  }
+
   private log(msg: string): void {
     if (this.opts.verbose) console.log(`[RvfaBuilder] ${msg}`);
   }
@@ -379,10 +414,6 @@ function defaultModelsForProfile(profile: string): string[] {
   if (profile === 'offline') return ['phi-3-mini-q4', 'qwen2.5-coder-3b-q4'];
   if (profile === 'hybrid') return ['phi-3-mini-q4'];
   return [];
-}
-
-function generateBuildPassphrase(): string {
-  return randomBytes(32).toString('hex');
 }
 
 function fmtBytes(b: number): string {
