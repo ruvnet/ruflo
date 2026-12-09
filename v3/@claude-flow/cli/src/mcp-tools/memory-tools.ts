@@ -21,6 +21,7 @@ import { validateIdentifier } from './validate-input.js';
 import { DEFAULT_SEARCH_THRESHOLD, nearMisses } from '../memory/search-defaults.js';
 import { compileExclusionPatterns, MAX_EXCLUDE_PATTERNS, MAX_EXCLUDE_PATTERN_LENGTH } from './glob-exclusions.js';
 import { readImportFile } from './import-limits.js';
+import { PERIOD, periodSeconds } from '../cost/budget-file.js';
 
 // Legacy JSON store interface (for migration)
 interface LegacyMemoryEntry {
@@ -1787,19 +1788,35 @@ export const memoryTools: MCPTool[] = [
   },
   {
     // #1916: `ruflo memory cleanup` referenced an unregistered `memory_cleanup`
-    // tool. Removes entries whose TTL has expired. Defaults to a dry run —
-    // pass dryRun:false to actually delete.
+    // tool. Removes entries whose TTL has expired or whose last update is
+    // older than the requested duration. Defaults to a dry run — pass
+    // dryRun:false to actually delete.
     name: 'memory_cleanup',
-    description: 'Prune memory entries whose TTL has expired (dry run by default; pass dryRun:false to delete). Use when native rm is wrong because the entries are rows in .swarm/memory.db, not files. For removing a specific known key use memory_delete. Stale/low-quality pruning is delegated to the agentdb consolidation curator (#1916 follow-up).',
+    description: 'Prune memory entries whose TTL has expired or whose last update is older than olderThan (dry run by default; pass dryRun:false to delete). Use when native rm is wrong because the entries are rows in .swarm/memory.db, not files. For removing a specific known key use memory_delete. Low-quality pruning is delegated to the agentdb consolidation curator (#1916 follow-up).',
     category: 'memory',
     inputSchema: {
       type: 'object',
       properties: {
         dryRun: { type: 'boolean', description: 'Only report candidates, do not delete (default true)' },
         namespace: { type: 'string', description: 'Limit cleanup to one namespace' },
+        olderThan: { type: 'string', description: 'Also prune entries last updated before this duration: a whole number from 1 to 9999 followed by h or d (e.g. "12h", "30d")' },
+        expiredOnly: { type: 'boolean', description: 'Only prune entries whose TTL has expired; cannot be combined with olderThan' },
       },
     },
     handler: async (input) => {
+      if (input.expiredOnly != null && typeof input.expiredOnly !== 'boolean') {
+        throw new Error('expiredOnly must be a boolean');
+      }
+      if (input.expiredOnly === true && input.olderThan != null) {
+        throw new Error('olderThan cannot be combined with expiredOnly');
+      }
+      let olderThanMs: number | undefined;
+      if (input.olderThan != null) {
+        if (typeof input.olderThan !== 'string' || !PERIOD.test(input.olderThan) || !/[hd]$/.test(input.olderThan)) {
+          throw new Error('olderThan must be a whole number from 1 to 9999 followed by h or d (e.g. "12h", "30d")');
+        }
+        olderThanMs = periodSeconds(input.olderThan) * 1000;
+      }
       await ensureInitialized();
       const { listEntries, deleteEntry } = await getMemoryFunctions();
       const startedAt = Date.now();
@@ -1815,16 +1832,29 @@ export const memoryTools: MCPTool[] = [
         const t = typeof exp === 'number' ? exp : Date.parse(String(exp));
         return Number.isFinite(t) && t < now;
       });
+      const expiredKeys = new Set(expired.map(e => JSON.stringify([e.namespace, e.key])));
+      const staleCutoff = olderThanMs === undefined ? undefined : now - olderThanMs;
+      const stale = staleCutoff === undefined ? [] : all.entries.filter(e => {
+        if (expiredKeys.has(JSON.stringify([e.namespace, e.key]))) return false;
+        const raw = (e as { updatedAt?: string | number | null }).updatedAt;
+        const updatedAt = typeof raw === 'number'
+          ? raw
+          : typeof raw === 'string' && /^\d+$/.test(raw)
+            ? Number(raw)
+            : Date.parse(String(raw ?? ''));
+        return Number.isFinite(updatedAt) && updatedAt < staleCutoff;
+      });
+      const candidates = [...expired, ...stale];
       let freedBytes = 0;
       let deleted = 0;
       let vectorsRemoved = 0;
       if (!dryRun) {
-        for (const e of expired) {
+        for (const e of candidates) {
           try { await deleteEntry({ key: e.key, namespace: e.namespace }); freedBytes += (e.size as number) || 0; deleted++; }
           catch { /* ignore individual delete errors */ }
         }
       } else {
-        freedBytes = expired.reduce((s, e) => s + ((e.size as number) || 0), 0);
+        freedBytes = candidates.reduce((s, e) => s + ((e.size as number) || 0), 0);
       }
       if (!dryRun) {
         const { reconcileHNSWIndex } = await import('../memory/memory-initializer.js');
@@ -1837,7 +1867,7 @@ export const memoryTools: MCPTool[] = [
           : `${(freedBytes / (1024 * 1024)).toFixed(1)} MiB`;
       return {
         dryRun,
-        candidates: { expired: expired.length, stale: 0, lowQuality: 0, total: expired.length },
+        candidates: { expired: expired.length, stale: stale.length, lowQuality: 0, total: candidates.length },
         deleted: { entries: dryRun ? 0 : deleted, vectors: vectorsRemoved, patterns: 0 },
         freed: { bytes: freedBytes, formatted },
         duration: Date.now() - startedAt,

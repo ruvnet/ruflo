@@ -10,6 +10,8 @@ export type ModOptions = {
   readonly routeContext: boolean
   /** ADR-530: route each prompt with one haiku label call instead of the keyword table. */
   readonly routeJudge: boolean
+  /** An English view of each non-Latin prompt (one haiku call) for the router, ranked memory and lessons. */
+  readonly translatePrompts: boolean
   readonly guidanceContext: boolean
   readonly guidanceLearning: boolean
   readonly statusLine: boolean
@@ -54,6 +56,7 @@ export function readOptions(options: PluginOptions | undefined): ModOptions {
   return {
     routeContext: bool(o.routeContext, true),
     routeJudge: bool(o.routeJudge, false),
+    translatePrompts: bool(o.translatePrompts, false),
     guidanceContext: bool(o.guidanceContext, false),
     guidanceLearning: bool(o.guidanceLearning, false),
     statusLine: bool(o.statusLine, true),
