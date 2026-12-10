@@ -70,7 +70,16 @@ function loadConfig(): EmbeddingsConfig | null {
   try {
     const path = getConfigPath();
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf-8'));
+      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<EmbeddingsConfig>;
+      // #5315 — a hand-written minimal config (just `model`/`dimension`, the
+      // shape memory/embedding-config.ts reads) omits `neural`/`hyperbolic`
+      // entirely. Every reader below assumes both objects exist, so backfill
+      // them here once rather than guard every call site.
+      return {
+        ...parsed,
+        hyperbolic: parsed.hyperbolic ?? { enabled: false, curvature: -1, epsilon: 1e-15, maxNorm: 1 - 1e-5 },
+        neural: parsed.neural ?? { enabled: false, driftThreshold: 0.3, decayRate: 0.01 },
+      } as EmbeddingsConfig;
     }
   } catch {
     // Return null on error
