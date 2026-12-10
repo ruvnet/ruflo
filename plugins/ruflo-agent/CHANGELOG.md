@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.4 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.4.3 — 2026-11-17
 - fix: the managed-agent skill no longer says to terminate stale sessions found with `managed_agent_list`. The managed tools act only on sessions this project created (#4751), so a session made elsewhere needs a host `RUFLO_MANAGED_CONTROL_SESSIONS` entry first.
 
