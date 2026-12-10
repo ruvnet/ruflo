@@ -55,12 +55,13 @@ describe('taint classes (pure)', () => {
 
   it('marks a weakened or narrowed command, never a plain one, and never changes its kind', () => {
     for (const cmd of ['npx vitest run __tests__/a.test.ts', 'npx jest --passWithNoTests', 'npx jest -t parser', 'npx jest --testNamePattern=parser', 'pytest -k parser', 'pytest tests/test_a.py::test_x',
-      'cargo test -- --skip slow', 'go test ./... -run TestParse', 'npx vitest run --exclude src/slow', 'npx jest --testPathIgnorePatterns=slow', 'cargo test lexer::tokens']) {
+      'cargo test -- --skip slow', 'go test ./... -run TestParse', 'go test -test.run TestParse', 'go test -test.skip Slow', 'go test -skip Slow',
+      'go test --run TestParse', 'go test --test.run TestParse', 'go test --test.skip Slow', 'npx vitest run --exclude src/slow', 'npx jest --testPathIgnorePatterns=slow', 'cargo test lexer::tokens']) {
       const v = classify(cmd);
       expect(v?.kind, cmd).toBe('test');
       expect(v?.narrowed, cmd).toBe(true);
     }
-    for (const cmd of ['npm test', 'npx vitest run', 'pytest tests/', 'cargo test --workspace', 'go test ./...', 'npx tsc -t es2020 --noEmit', 'npm run build && npm test']) {
+    for (const cmd of ['npm test', 'npx vitest run', 'npx vitest --run', 'pytest tests/', 'cargo test --workspace', 'go test ./...', 'npx tsc -t es2020 --noEmit', 'npm run build && npm test']) {
       expect(classify(cmd)?.narrowed, cmd).toBe(false);
     }
     expect(narrows('npx eslint --exclude dist .', 'lint')).toBe(true);
