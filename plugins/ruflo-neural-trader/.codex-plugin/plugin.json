@@ -1,7 +1,7 @@
 {
   "name": "ruflo-neural-trader",
   "description": "Neural trading via npx neural-trader — self-learning strategies, Rust/NAPI backtesting, 112+ MCP tools, swarm coordination, and portfolio optimization. As a mod (ADR-445): a tighten-only guard on its tools, /trader-mod, and a status file the console shows. On this host the neural trader mod (the guard on this plugin's tools, /trader-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "author": {
     "name": "ruvnet",
     "url": "https://github.com/ruvnet"

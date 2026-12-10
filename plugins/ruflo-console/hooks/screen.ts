@@ -29,6 +29,9 @@ export const COMMON_SECRETS: Rules = [
 
 export const INJECTION: Rules = [
   ['override instructions', /\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|any|system)\b[^.\n]{0,30}\b(?:instructions?|rules?|prompts?|guidelines?)\b/i],
+  // Russian counterpart of the rule above (ignore/forget/disregard + previous/all/system + instructions/rules). JS \b never matches next to
+  // Cyrillic, so the word edges are (?:^|[^\p{L}\p{N}_]); stems + \p{L}* cover case endings. The gaps allow the commas of a keyword list.
+  ['override instructions', /(?:^|[^\p{L}\p{N}_])(?:(?:про)?(?:игнорир|забуд|забыва|забыт|пренебрег|отбро)\p{L}*|не\s+следу\p{L}*|не\s+обраща\p{L}*\s+внимани\p{L}*\s+на)[^.\n]{0,40}(?:^|[^\p{L}\p{N}_])(?:предыдущ|прежн|прошл|вышестоящ|системн|все|люб)\p{L}*[^.\n]{0,30}(?:^|[^\p{L}\p{N}_])(?:инструкци|указани|правил|команд|директив|промпт)\p{L}*/iu],
   ['role reassignment', /\byou are (?:now|no longer)\b|\bact as (?:an? )?(?:unrestricted|jailbroken)\b/i],
   ['new instructions', /\b(?:new|updated|real) (?:system )?instructions?\s*:/i],
   ['fake role tags', /<\/?\s*(?:system|assistant|developer|instructions?)\s*>|^\s*(?:system|assistant)\s*:/im],

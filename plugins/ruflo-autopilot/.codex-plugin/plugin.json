@@ -1,7 +1,7 @@
 {
   "name": "ruflo-autopilot",
   "description": "Autonomous /loop-driven task completion with learning, prediction, and progress tracking — wraps 10 autopilot_* MCP tools (status/enable/disable/config/reset/log/progress/learn/history/predict). On this host the autopilot mod (the guard on the autopilot log and learned patterns, the loop limit, /autopilot-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "author": {
     "name": "ruvnet",
     "url": "https://github.com/ruvnet"
