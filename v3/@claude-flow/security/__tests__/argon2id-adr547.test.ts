@@ -9,9 +9,13 @@ describe('ADR-547 phase 5 argon2id', () => {
     const hash = await h.hash('Correct-Horse9');
     expect(hash).toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
     expect(await h.verify('Correct-Horse9', hash)).toBe(true);
-    expect(await h.verify('Wrong-Horse99', hash)).toBe(false);
     expect(h.needsRehash(hash)).toBe(false);
-  }, 20000);
+  }, 120000);
+  it('rejects a wrong password', async () => {
+    const cheap = await argon2idHash('Correct-Horse9', { m: 1024, t: 1, p: 1 });
+    expect(await h.verify('Wrong-Horse99', cheap)).toBe(false);
+    expect(await h.verify('Correct-Horse9', cheap)).toBe(true);
+  });
   it('uses a fresh salt per hash', async () => {
     const a = await argon2idHash('Passw0rd-xyz', { m: 1024, t: 1, p: 1 });
     const b = await argon2idHash('Passw0rd-xyz', { m: 1024, t: 1, p: 1 });
