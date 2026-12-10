@@ -79,6 +79,8 @@
     "@electron/asar": "^4.3.1",
     "@iarna/toml": "^2.2.5",
     "@noble/ed25519": "2.3.0",
+    "@noble/hashes": "2.0.1",
+    "@noble/post-quantum": "0.8.0",
     "@ruvector/attention": "^2.2.3",
     "@ruvector/rabitq-wasm": "0.1.2",
     "ajv": "^8.20.0",

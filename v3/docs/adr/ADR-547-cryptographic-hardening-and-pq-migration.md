@@ -1,6 +1,6 @@
 # ADR-547: Cryptographic hardening and post-quantum migration
 
-**Status**: Accepted (Phases 1–2 implemented in this change; Phases 3–5 proposed)
+**Status**: Accepted (Phases 1–5 implemented; Phase 6 is a design record, not yet built)
 **Date**: 2026-12-09
 **Related**: ADR-096 (encryption at rest), ADR-058 (RVFA appliances), ADR-545 (provenance and pinning)
 
@@ -51,7 +51,7 @@ a WASM reimplementation would be slower, so bulk encryption stays native.
 - The runner now parses the models section, reads `vault.encrypted`, and fails loudly on a wrong
   passphrase or tampering instead of silently continuing without keys.
 
-### Phase 3 — Hybrid signatures (proposed)
+### Phase 3 — Hybrid signatures (implemented: library + RVFA)
 
 Sign the helpers manifest, rvfa and marketplace artifacts with Ed25519 **and** ML-DSA-65
 (ML-DSA-87 where CNSA 2.0 alignment is required). Envelope carries both; verifiers accept either
@@ -60,12 +60,12 @@ audited WASM/JS implementation (`@noble/post-quantum` or a Rust build via wasm-b
 `Signer`/`Verifier` interface with feature detection. Signing keys stay in Secret Manager.
 Follow-up ADR for the long-lived release-signing case: LMS/XMSS (SP 800-208) per CNSA 2.0.
 
-### Phase 4 — Hybrid key establishment (proposed)
+### Phase 4 — Hybrid key establishment (implemented: primitive)
 
 Federation session setup: X25519 + ML-KEM-768 (1024 for CNSA), keys combined with HKDF over both
 shared secrets and the transcript. Falls back to X25519 for peers without ML-KEM.
 
-### Phase 5 — Password hashing (proposed)
+### Phase 5 — Password hashing (implemented)
 
 Argon2id (RFC 9106, m=64 MiB, t=3, p=1 floor) replacing bcryptjs, with transparent rehash on
 successful verification and `$2` hashes accepted until rehashed. Native `node:crypto` Argon2 when
@@ -97,3 +97,36 @@ Tests: `encryption-vault.test.ts` (RFE2 round-trip, RFE1 read compatibility, wro
 body tamper, AAD context binding, rotation, HKDF separation) and `rvfa-vault-adr547.test.ts`
 (round-trip, wrong passphrase, tamper including header, fresh salt, legacy layout still readable).
 Existing encryption-at-rest suites were updated for the new default magic.
+
+## Implementation notes — phases 3–5
+
+- **Phase 3.** `cli/src/crypto/hybrid-sig.ts`: Ed25519 (`node:crypto`) + ML-DSA-65/87 (`@noble/post-quantum`,
+  pure JS, lazily imported so non-PQ paths pay nothing). Both signatures cover a domain-separated frame
+  (`ruflo-hybrid-sig-v1 | alg | message`). `hybridVerify(..., 'either' | 'both')` implements the dual-accept
+  window (`either`) and the end state (`both`). Wired into RVFA: `signAppliance(path, by, hybridKey?)` adds
+  `signature.hybrid`; `verifyAppliance(path, { hybridPublicKey, policy })` enforces it. Callers that pass no
+  hybrid key behave exactly as before, and old verifiers ignore the extra field. **Not yet switched to `both`:**
+  that is a later minor release, after publishers have started emitting the envelope. The helpers manifest and
+  marketplace artifacts still sign with Ed25519 only; extending them is the next step and needs a signing-key
+  rotation plan (keys stay in Secret Manager).
+- **Phase 4.** `cli/src/crypto/hybrid-kem.ts`: X25519 + ML-KEM-768/1024; session key is HKDF-SHA256 over both
+  shared secrets bound to a SHA-256 of the transcript (both public values and the ML-KEM ciphertext).
+  A peer with no ML-KEM key yields an X25519-only key and `x25519Only: true`, so policy can refuse the
+  downgrade. **The federation transport does not call it yet** — that handshake change needs the dual-accept
+  negotiation described above and is tracked on #5328.
+- **Phase 5.** `security/src/argon2id.ts`: Argon2id (m=64 MiB, t=3, p=1) in PHC format via `@noble/hashes`,
+  with a parameter cap against attacker-chosen DoS values. `PasswordHasher` hashes new passwords with
+  Argon2id by default (`algorithm: 'bcrypt'` keeps the old behaviour), verifies both, and `needsRehash()`
+  is true for bcrypt hashes so callers upgrade on the next successful login. Cost: ~350 ms per hash in pure
+  JS (measured on Node 22); native `node:crypto` Argon2 is not used because Node 22 lacks it.
+- New dependencies: `@noble/post-quantum@0.8.0` and `@noble/hashes` (both audited, zero native code,
+  Node ≥ 20.19).
+
+## Phase 6 — Long-lived release signing (design only)
+
+CNSA 2.0 names LMS/XMSS (SP 800-208) for software and firmware signing. They are stateful hash-based
+schemes: reusing a one-time key breaks them, so they cannot sit behind the stateless `Signer` interface
+without a state store. Decision for a later PR: sign release artifacts (npm tarball digests, helpers manifest)
+with a hybrid Ed25519 + ML-DSA-87 envelope now, and add LMS with its state held in a single-writer
+Secret Manager counter (compare-and-swap before every signature, fail closed on any gap). Not built here
+because a wrong state store silently voids the scheme's security.
