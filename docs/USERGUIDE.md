@@ -6388,6 +6388,14 @@ ruflo appliance build --api-keys keys.json --vault-passphrase "<long passphrase>
 
 The same passphrase unlocks the vault when the appliance runs. A wrong passphrase, or a tampered image, stops the run with an error. Builds made before 3.85.3 generated a random passphrase and threw it away, so those vaults cannot be opened; rebuild them.
 
+**Post-quantum building blocks (3.85.4+).**
+
+| Feature | What it does | How to use it |
+|---------|--------------|---------------|
+| Hybrid RVFA signatures | Adds an Ed25519 + ML-DSA-65/87 envelope next to the normal signature. Old verifiers ignore it. | `RvfaSigner.signAppliance(path, by, hybridKey)`; verify with `verifyAppliance(path, { hybridPublicKey, policy })`. `policy: 'either'` while publishers roll out, `'both'` once they have. |
+| Hybrid key exchange | X25519 + ML-KEM-768/1024; the session key stays safe unless both are broken. | `hybridEncapsulate` / `hybridDecapsulate` in `crypto/hybrid-kem`. Not yet used by federation. |
+| Argon2id passwords | `PasswordHasher` hashes new passwords with Argon2id (64 MiB, 3 passes, ~350 ms). bcrypt hashes still verify; `needsRehash()` flags them. | `new PasswordHasher({ algorithm: 'bcrypt' })` keeps the old behaviour. |
+
 Design notes and the roadmap (hybrid ML-DSA signing, ML-KEM key exchange, Argon2id) are in `v3/docs/adr/ADR-547-cryptographic-hardening-and-pq-migration.md`.
 
 </details>
