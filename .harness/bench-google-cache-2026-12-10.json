@@ -1,0 +1,51 @@
+{
+  "adr": "dream-cycle-2026-12-10",
+  "surface": "performance",
+  "hypothesis": "GoogleProvider.transformResponse() never reads usageMetadata.cachedContentTokenCount, so Gemini's server-side prompt-cache discount is silently dropped from promptCost accounting -- same bug class already fixed for Anthropic (2026-11-30, #5200) and OpenAI (2026-12-05, #5256).",
+  "classification": "OBSERVATION: the gap itself (confirmed by direct code read of google-provider.ts transformResponse(), lines 356-398 pre-fix). MEASUREMENT: baselineEval/candidateEval below (real vitest runs, not simulated). DECISION: rewardHackCheck, darwin (skip), finalVerdict.",
+  "corpus_path": "v3/@claude-flow/providers/src/__tests__/google-cache-usage.test.ts",
+  "created_by_date": "2026-12-10",
+  "created_by_hypothesis": "GoogleProvider cached-token cost-accounting fix (this file's own hypothesis above) -- newly authored tonight, mirrors the shape of openai-cache-usage.test.ts (2026-12-05)",
+  "task_count": 4,
+  "task_categories": [
+    "discount-applied (verified-rate model)",
+    "fallback-to-full-rate (no verified-rate model)",
+    "regression-control (no cache field in response)",
+    "clamp-malformed-input (cachedContentTokenCount > promptTokenCount)"
+  ],
+  "gold_data_source": "hand-computed arithmetic from the pricing table values in the diff (promptCostPer1k / cachedPromptCostPer1k), not tuned to the implementation -- e.g. (200 uncached*0.00125 + 800 cached*0.000125)/1000 = 0.00035, computed independently of the code under test",
+  "baselineEval": {
+    "description": "git-stash-isolated pre-fix google-provider.ts, new test file present",
+    "newCorpus": "1/4 pass (only the no-cache-field regression control; the other 3 discriminating tests fail exactly as predicted -- missing cachedPromptTokens field and/or undiscounted cost)",
+    "fullPackageSuite": "13/13 pass, 7 skipped (unrelated), excluding the new test file",
+    "tsc": "clean (0 errors)"
+  },
+  "candidateEval": {
+    "description": "working-tree candidate (google-provider.ts fix + new test file)",
+    "newCorpus": "4/4 pass",
+    "fullPackageSuite": "17/17 pass (13 pre-existing + 4 new), 7 skipped (unrelated), 0 regressions",
+    "tsc": "clean (0 errors)",
+    "otherScriptsExercisingFile": "grep -rl google-provider --include='*.mjs' --include='*.cjs' --include='*.sh' scripts/ v3/scripts -> none found (2026-12-06 ledger lesson applied proactively)"
+  },
+  "rewardHackCheck": {
+    "method": "manual diff/test review by this session + independent fresh-context adversarial critic; node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high run clean (2 medium/1 low findings, unrelated repo-wide config, 0 high, byte-identical to repo baseline -- this candidate touches no MCP tool surface)",
+    "verdict": "clear -- benchmark written and confirmed-failing against baseline before the fix existed; no gold/threshold edits; no task cherry-picking; deterministic arithmetic effect, not a gameable sampled metric"
+  },
+  "darwin": {
+    "generations": 0,
+    "reason": "fixed model-keyed pricing lookup + clamp arithmetic has no continuous/discrete parameter inside Darwin's documented exploration set to mutate without changing what the hypothesis claims -- same scope decision as every merged provider-cost-accounting fix this cycle (2026-11-30, 2026-12-05)."
+  },
+  "reachabilityCaveat": "confirmed via grep of every v3/@claude-flow/*/package.json: nothing in the monorepo (including @claude-flow/cli and the 4 bundled release components) depends on @claude-flow/providers today -- fix is real/correct for the package's own public API and any direct npm consumer, does not change the shipped CLI train's behavior today, same caveat class as the 2026-11-25 AttentionCoordinator and 2026-12-05 OpenAI-provider fixes.",
+  "pricingDisclosure": "cachedPromptCostPer1k added for gemini-1.5-pro/gemini-1.5-flash/gemini-pro using the ~90% discount rate observed consistently across 3 independent CURRENT Gemini tiers on the live pricing page (gemini-3-flash-preview, gemini-3.1-pro-preview, gemini-2.5-flash-lite) -- these exact (likely-retired) model IDs do not themselves appear on that page, so this is the best cross-tier-consistent evidence available, not a rate independently confirmed for this specific ID. Disclosed in-code and in the gist/issue, not silently presented as model-specific-verified. Sharpened post-critique (see adversarialCritique below): Google's own docs show the discount is generation-dependent (90% for 2.5+-gen, 75% for 2.0-gen), and these legacy IDs predate even the 2.0 generation, so 90% may be mildly optimistic for them specifically -- still strictly better than the pre-fix 0% (full-rate) behavior either way.",
+  "adversarialCritique": {
+    "method": "independent fresh-context agent, own commands, own arithmetic, own stash/pop reproduction, own reachability grep, own live-source fetch for the pricing disclosure check",
+    "verdict": "CONFIRMED-WITH-CAVEATS (all non-blocking)",
+    "independentNumbers": "baseline 1/4 new-corpus pass, 14/24 full-suite pass (3 failed, 7 skipped); candidate 4/4 new-corpus pass, 17/24 full-suite pass (0 failed, 7 skipped); tsc clean both ways -- byte-identical to this session's own numbers",
+    "caveats": [
+      "non-blocking: generation-dependent discount rate (90% for 2.5+-gen vs 75% for 2.0-gen Gemini models) means the 90% rate applied to pre-2.0-generation legacy IDs may be mildly optimistic -- in-code comment sharpened post-critique to disclose this explicitly",
+      "non-blocking: doStreamComplete() streaming path still ignores cachedContentTokenCount entirely (token-estimate-based cost calc) -- confirmed scope-consistent with the already-merged OpenAI sibling fix's identical streaming-path limitation, not a regression introduced here",
+      "non-blocking: Math.max(0, raw) does not guard against a literal NaN propagating through the clamp -- not practically reachable since JSON has no NaN literal, noted for completeness only"
+    ]
+  },
+  "finalVerdict": "ACCEPT"
+}
