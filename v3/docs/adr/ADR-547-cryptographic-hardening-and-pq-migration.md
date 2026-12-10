@@ -112,8 +112,15 @@ Existing encryption-at-rest suites were updated for the new default magic.
 - **Phase 4.** `cli/src/crypto/hybrid-kem.ts`: X25519 + ML-KEM-768/1024; session key is HKDF-SHA256 over both
   shared secrets bound to a SHA-256 of the transcript (both public values and the ML-KEM ciphertext).
   A peer with no ML-KEM key yields an X25519-only key and `x25519Only: true`, so policy can refuse the
-  downgrade. **The federation transport does not call it yet** — that handshake change needs the dual-accept
-  negotiation described above and is tracked on #5328.
+  downgrade. **Federation wiring (3.85.5):** `HandshakeService` accepts an injected `kem` (`HandshakeKem`). The
+  initiator's challenge carries a `kemOffer`; the responder's reply carries a `kemCiphertext` and its Ed25519
+  signature covers a hash of both, so a swapped or stripped ciphertext fails verification. `kem.required`
+  refuses peers that do not complete the exchange (no silent downgrade). The CLI supplies
+  `createFederationKem()`; the plugin reads it from `config.handshakeKem`, so it is **opt-in** and the plugin
+  gains no crypto dependency. Hosts that do not inject it behave exactly as before.
+  **Still open:** signing the helpers manifest with ML-DSA needs a new key pinned in source and held in Secret
+  Manager, which is an operator decision (the verifier is synchronous and fail-closed, so it must pin the key
+  before it can require it).
 - **Phase 5.** `security/src/argon2id.ts`: Argon2id (m=64 MiB, t=3, p=1) in PHC format via `@noble/hashes`,
   with a parameter cap against attacker-chosen DoS values. `PasswordHasher` hashes new passwords with
   Argon2id by default (`algorithm: 'bcrypt'` keeps the old behaviour), verifies both, and `needsRehash()`
