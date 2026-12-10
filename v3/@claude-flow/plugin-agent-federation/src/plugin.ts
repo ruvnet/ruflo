@@ -20,7 +20,7 @@ ed.etc.sha512Sync = (...m: Uint8Array[]): Uint8Array => {
 
 import { FederationCoordinator, type FederationCoordinatorConfig } from './application/federation-coordinator.js';
 import { DiscoveryService } from './domain/services/discovery-service.js';
-import { HandshakeService } from './domain/services/handshake-service.js';
+import { HandshakeService, type HandshakeKem } from './domain/services/handshake-service.js';
 import { RoutingService } from './domain/services/routing-service.js';
 import { AuditService, type ComplianceMode } from './domain/services/audit-service.js';
 import { PIIPipelineService } from './domain/services/pii-pipeline-service.js';
@@ -230,6 +230,9 @@ export class AgentFederationPlugin implements ClaudeFlowPlugin {
       getLocalNodeId: () => nodeId,
       getLocalPublicKey: () => publicKeyHex,
       getLocalCapabilities: () => coordConfig.capabilities,
+      // ADR-547 phase 4: the host may inject a hybrid X25519 + ML-KEM exchange (cli/crypto/federation-kem).
+      ...((config as { handshakeKem?: HandshakeKem } | undefined)?.handshakeKem
+        ? { kem: (config as { handshakeKem: HandshakeKem }).handshakeKem } : {}),
     });
 
     const piiPipeline = new PIIPipelineService(

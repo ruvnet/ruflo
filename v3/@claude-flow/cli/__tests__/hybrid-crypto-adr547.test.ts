@@ -70,3 +70,17 @@ describe('ADR-547 phase 4 hybrid KEM', () => {
     expect(a.sessionKey.equals(b.sessionKey)).toBe(false);
   });
 });
+
+import { createFederationKem } from '../src/crypto/federation-kem.js';
+describe('ADR-547 phase 4: federation adapter', () => {
+  it('offer -> encapsulate -> decapsulate agree through the wire encoding', async () => {
+    const k = createFederationKem({ level: 1024 });
+    const { offer, state } = await k.generate();
+    const { ciphertext, sessionKey } = await k.encapsulate(offer);
+    expect((await k.decapsulate(state, ciphertext)).equals(sessionKey)).toBe(true);
+  });
+  it('rejects an unsupported level in an offer', async () => {
+    const k = createFederationKem();
+    await expect(k.encapsulate(JSON.stringify({ l: 512, x: '', m: '' }))).rejects.toThrow(/unsupported/);
+  });
+});
