@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.18.1 — 2026-12-10
+- fix: with `routeJudge` and `translatePrompts` both on, a non-Latin prompt costs one haiku call instead of two. One no-tools completion returns `<label>…</label><en>…</en>`; each part passes the same parser as before (`parseLabel`, `parseTranslation`) and falls back on its own: the keyword route over the English view, and the original text for the matchers. Latin-script prompts keep the single judge call, and either option alone keeps its own call. The judge and translate system texts are unchanged; the combined call uses a third text whose label list is sliced from the judge's. Trade-offs: on non-Latin prompts the label no longer comes from the exact text ADR-530 evaluated (its accuracy there is not re-measured), and one timeout now loses both parts, where the two parallel calls could fail separately.
+
 ## 0.18.0 — 2026-12-08
 - feat: `translatePrompts` (off by default) gives the word matchers an English view of each prompt that contains a non-Latin letter and at least three words (one no-tools haiku call, run alongside `routeJudge`). The keyword router, the ranked-memory match and the learning loop (the trajectory task and the lesson pick) compare English words, so a Russian, Chinese or Arabic prompt matched none of them; on 20 real Russian prompts the right memory entry was recalled for 12 of 15 instead of 1. The model still gets the prompt as written, the secret screen decides on the original, and a timeout, refusal or non-English reply keeps the original. With the option on, `hooks_model-route` and `hooks_route` also tell the model to write their task in English.
 
