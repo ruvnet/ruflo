@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.2.8 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.2.7 — 2026-11-09
 - fix(deps): zod ^4.6.7 (GHSA-mrhx-c7xc-m3w5: zod < 4.6.6 can exhaust memory validating oversized constrained collections).
 

@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.7 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.4.6 — 2026-11-04
 - fix: `research-synthesize` no longer sends research findings to `agentdb_context-synthesize`. That tool summarizes validated task episodes (task, reward, success) and correctly answers `no-memories` or `no-eligible-episodes` for research notes and sources, which the skill could read as missing research. The skill now has you synthesize from what the searches return (#4691, thanks @sparkling)
 

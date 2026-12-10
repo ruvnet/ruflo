@@ -2,6 +2,12 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.0 — 2026-12-07
+- feat: Google Antigravity CLI (agy) host — ruflo init --antigravity (#5295).
+
+## 0.2.16 — 2026-11-10
+- chore: version bump only; no behaviour change.
+
 ## 0.2.15 — 2026-11-06
 - feat: the MCP launcher sets `RUFLO_LAUNCH_SURFACE=plugin`, so the CLI's existing 6h-cached funnel fetch can count people who use ruflo only as a plugin. Every funnel opt-out still stops the request; it takes effect with the next CLI release
 

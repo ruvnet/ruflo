@@ -2,6 +2,15 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.5.5 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
+## 0.5.4 — 2026-11-24
+- fix: two security fixes from the 2026-11-24 daily scan (#5092).
+
+## 0.5.3 — 2026-11-20
+- chore: released with ruflo 3.80.0 (#5056).
+
 ## 0.5.2 — 2026-11-10
 - chore: the darwin helper pin moves to `~0.14.0` with the CLI (#4952). Without a surrogate config, darwin 0.14.0 behaves as 0.13.1.
 
