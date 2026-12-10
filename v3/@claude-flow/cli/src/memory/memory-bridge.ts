@@ -1913,15 +1913,11 @@ export async function bridgeGetEntry(options: {
       return { success: true, found: false };
     }
 
-    // Update access count
-    try {
-      ctx.db.prepare(
-        `UPDATE memory_entries SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?`
-      ).run(Date.now(), row.id);
-    } catch {
-      // Non-fatal
-    }
-
+    // #4734: a get is a pure READ. Do not bump access_count or write
+    // last_accessed_at — doing so made every retrieve a writer on the shared
+    // store, contending with real writers under load (and on the sql.js fallback
+    // it rewrote the whole image). accessCount below is display-only, matching
+    // memory-initializer.getEntry; it is not consulted for eviction/decay.
     let tags: string[] = [];
     if (row.tags) {
       try { tags = JSON.parse(row.tags); } catch { /* invalid */ }
