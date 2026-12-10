@@ -32,10 +32,11 @@ export const EMBEDDINGS_CONFIG_DIR = '.claude-flow';
 export const EMBEDDINGS_CONFIG_FILE = 'embeddings.json';
 
 /** Output dimension of models the CLI offers (`embeddings init`, `init --embedding-model`). */
-const KNOWN_MODELS: ReadonlyArray<{ id: string; dimension: number }> = [
+export const KNOWN_MODELS: ReadonlyArray<{ id: string; dimension: number }> = [
   { id: DEFAULT_EMBEDDING_MODEL, dimension: DEFAULT_EMBEDDING_DIMENSION },
   { id: 'Xenova/all-mpnet-base-v2', dimension: 768 },
   { id: 'Xenova/bge-small-en-v1.5', dimension: 384 },
+  { id: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2', dimension: 384 },
 ];
 
 export interface EmbeddingConfig {
@@ -70,7 +71,7 @@ function warnOnce(key: string, message: string): void {
   console.warn(message);
 }
 
-function knownDimension(model: string): number | undefined {
+export function knownDimension(model: string): number | undefined {
   const base = model.split('/').pop()?.toLowerCase() ?? '';
   return KNOWN_MODELS.find((m) => m.id.split('/').pop()!.toLowerCase() === base)?.dimension;
 }
