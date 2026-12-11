@@ -509,6 +509,11 @@ export class MCPServerManager extends EventEmitter {
       }
       this.lifecycle = 'running';
 
+      // #5349: one startup warning when memory runs on the mock embedder.
+      // The probe runs in the background so a slow model load never delays
+      // serving, and it can never fail startup.
+      warnOnMockEmbeddingBackend();
+
       const duration = performance.now() - startTime;
 
       // Write PID file, and remember the bytes so stop() retracts only ours
@@ -1503,6 +1508,29 @@ export class MCPServerManager extends EventEmitter {
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
+}
+
+/**
+ * #5349: log one warning at MCP startup when memory runs on the mock
+ * embedder, naming the configured model and why it did not load.
+ * Fire-and-forget: the probe may attempt a model load, so it must never
+ * delay serving or fail startup. Writes to stderr, never stdout (stdio
+ * JSON-RPC frames).
+ */
+function warnOnMockEmbeddingBackend(): void {
+  void (async () => {
+    try {
+      const { probeEmbeddingBackend } = await import('./memory/memory-initializer.js');
+      const probe = await probeEmbeddingBackend();
+      if (probe.backend === 'mock') {
+        console.error(
+          `[${new Date().toISOString()}] WARN [claude-flow-mcp] Memory embedding backend is mock: configured model ${probe.configuredModel} did not load (${probe.reason}). Similarity scores are deterministic but not semantically meaningful.`,
+        );
+      }
+    } catch {
+      // A failed probe must never fail startup.
+    }
+  })();
 }
 
 /**

@@ -2755,6 +2755,44 @@ export async function generateLocalEmbedding(
 }
 
 /**
+ * #5349: probe which embedding backend memory actually runs on, for the
+ * doctor check and the MCP startup warning. Uses the same probe string as
+ * `embeddings_status` so the three never disagree about the backend.
+ *
+ * `generateEmbedding` is the authoritative signal: it tries the AgentDB
+ * bridge first, then the local chain, and reports `backend` truthfully
+ * (AUDIT #3). `configuredModel` is what the project asked for
+ * (`.claude-flow/embeddings.json`, or the bundled MiniLM default); `model`
+ * is what actually produced the probe vector. When the backend is mock,
+ * `reason` says why the real model did not load, from the local chain's
+ * memoized degraded state — 'retryable' means an environmental failure
+ * (download, cache, permissions) worth fixing and retrying; 'permanent'
+ * means no embedding backend is importable at all.
+ */
+export async function probeEmbeddingBackend(): Promise<{
+  backend: 'onnx' | 'mock';
+  configuredModel: string;
+  model: string;
+  reason?: string;
+}> {
+  const configured = resolveEmbeddingConfig(process.cwd());
+  const probe = await generateEmbedding('ruflo embedding backend probe');
+  if (probe.backend === 'onnx') {
+    return { backend: 'onnx', configuredModel: configured.model, model: probe.model };
+  }
+  const degraded = embeddingModelState?.degradedReason;
+  return {
+    backend: 'mock',
+    configuredModel: configured.model,
+    model: probe.model,
+    reason:
+      degraded === 'retryable'
+        ? 'the local embedding model failed to load (environmental failure, e.g. model download, cache, or permissions)'
+        : 'no real embedding model could be loaded (no ONNX backend importable)',
+  };
+}
+
+/**
  * Generate embeddings for multiple texts
  * Uses parallel execution for API-based providers (2-4x faster)
  * Note: Local ONNX inference is CPU-bound, so parallelism has limited benefit
@@ -3320,6 +3358,10 @@ export async function searchEntries(options: {
     embedding?: number[];
   }[];
   searchTime: number;
+  /** #5349: which embedder backend produced the query vector, threaded up
+   *  from bridgeSearchEntries (bridge path) or generateEmbedding (sql.js
+   *  path). 'mock' means no real model was available. */
+  embeddingBackend?: 'onnx' | 'mock';
   error?: string;
 }> {
   if (options.provenanceFilter?.length) {
@@ -3431,7 +3473,7 @@ export async function searchEntries(options: {
         // filtered SQL scan unless ANN filled the requested page.
         if (reranked.length > 0 && (!provenanceFilter?.length || reranked.length >= limit)) {
           reranked.sort((a, b) => b.score - a.score);
-          return { success: true, results: reranked.slice(0, limit), searchTime: Date.now() - startTime };
+          return { success: true, results: reranked.slice(0, limit), searchTime: Date.now() - startTime, embeddingBackend: queryEmb.backend };
         }
       }
     } catch { /* RaBitQ unavailable, fall through */ }
@@ -3485,7 +3527,8 @@ export async function searchEntries(options: {
         return {
           success: true,
           results: filtered.slice(0, limit),
-          searchTime: Date.now() - startTime
+          searchTime: Date.now() - startTime,
+          embeddingBackend: queryEmb.backend
         };
       }
       // The ANN window did not contain enough matching provenance rows.
@@ -3581,7 +3624,8 @@ export async function searchEntries(options: {
     return {
       success: true,
       results: results.slice(0, limit),
-      searchTime: Date.now() - startTime
+      searchTime: Date.now() - startTime,
+      embeddingBackend: queryEmb.backend
     };
   } catch (error) {
     return {

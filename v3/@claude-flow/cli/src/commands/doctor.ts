@@ -1116,6 +1116,33 @@ async function checkMemoryEmbeddingCoverage(): Promise<HealthCheck> {
   } finally { try { db.close(); } catch { /* best-effort */ } }
 }
 
+// #5349: the embedder backend memory actually runs on. The coverage checks
+// count vectors already stored; this one probes the live embedder — when no
+// real model loads, memory silently degrades to the mock backend and search
+// scores go meaningless while every other check still passes. Warn, never
+// fail: a mock backend is degraded recall, not a broken store. The probe can
+// attempt a model load, so this runs under `--component memory` only, not in
+// the default `allChecks` run (same network-bound rule as the provenance
+// check).
+async function checkEmbeddingBackend(): Promise<HealthCheck> {
+  try {
+    const { probeEmbeddingBackend } = await import('../memory/memory-initializer.js');
+    const probe = await probeEmbeddingBackend();
+    if (probe.backend === 'onnx') {
+      return { name: 'Memory Embedding Backend', status: 'pass', message: `real embeddings active (model ${probe.model})` };
+    }
+    return {
+      name: 'Memory Embedding Backend',
+      status: 'warn',
+      message: `memory is running on the mock embedder: configured model ${probe.configuredModel} did not load (${probe.reason}). Similarity scores are deterministic but not semantically meaningful.`,
+      fix: 'check the embedding model download and cache permissions, then re-run `claude-flow doctor --component memory`',
+    };
+  } catch (e) {
+    const msg = (e as Error).message || String(e);
+    return { name: 'Memory Embedding Backend', status: 'warn', message: `embedding backend probe failed: ${msg}` };
+  }
+}
+
 // #2677 check 6 — ReflexionMemory.retrieveRelevant() INNER JOINs episodes to
 // episode_embeddings. A populated episodes table with an empty/missing partner
 // table is therefore not degraded recall; it is structurally zero recall.
@@ -2720,6 +2747,7 @@ export const doctorCommand: Command = {
         checkMemoryPackageVersion,   // #3392: loaded memory package satisfies the declared range
         checkMemoryContent,          // #2677 check 2: memory_entries content coverage
         checkMemoryEmbeddingCoverage, // #2677 check 3: vector coverage on populated rows
+        checkEmbeddingBackend,       // #5349: live embedder backend (mock warns)
         checkMemoryReflexionCoverage, // #2677 check 6: episodes are retrievable
         checkMemoryCritiqueCoverage,  // #2677 check 6: feedback carries lessons
       ]; },
@@ -2899,6 +2927,7 @@ export const doctorCommand: Command = {
       [checkMemoryPackageVersion, 'memory-package'],
       [checkMemoryContent, 'memory-content'],
       [checkMemoryEmbeddingCoverage, 'memory-embeddings'],
+      [checkEmbeddingBackend, 'memory-embedding-backend'],
       [checkMemoryReflexionCoverage, 'memory-reflexion'],
       [checkMemoryCritiqueCoverage, 'memory-critique'],
       [checkLearningBridge, 'learning'], [nativeAddonCheck, 'native-addon'],
