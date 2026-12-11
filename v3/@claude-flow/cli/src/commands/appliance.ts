@@ -3,8 +3,8 @@
  * Self-contained RVFA appliance management (build, inspect, verify, extract, run, sign, publish, update)
  */
 
-import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { join as pathJoin, resolve as pathResolve } from 'node:path';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { resolve as pathResolve, sep as pathSep } from 'node:path';
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import type { RunOptions, RunResult } from '../appliance/rvfa-runner.js';
 import { output } from '../output.js';
@@ -37,6 +37,17 @@ function fmtSize(bytes: number): string {
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Resolve a section id under `dest`, refusing traversal outside it. */
+function sectionOutputPath(dest: string, id: string): string {
+  const root = pathResolve(dest);
+  const target = pathResolve(root, id);
+  const prefix = root.endsWith(pathSep) ? root : root + pathSep;
+  if (target !== root && !target.startsWith(prefix)) {
+    throw new Error(`Unsafe section id: ${id}`);
+  }
+  return target;
 }
 
 const fail = (msg: string, detail?: string): CommandResult => {
@@ -161,14 +172,15 @@ const inspectCommand: Command = {
     const file = ctx.flags.file as string;
     if (!file) return fail('--file is required');
 
-    const RvfaReader = await loadModule<new (p: string) => { parse: () => Promise<RvfaHeader> }>(
-      '../appliance/rvfa-format.js', 'RvfaReader', 'format');
-    if (!RvfaReader) return { success: false, exitCode: 1 };
+    const RvfaReader = await loadModule<{
+      fromFile(path: string): Promise<{ getHeader(): RvfaHeader }>;
+    }>('../appliance/rvfa-format.js', 'RvfaReader', 'format');
+    if (!RvfaReader?.fromFile) return { success: false, exitCode: 1 };
     if (!(await requireFile(file))) return { success: false, exitCode: 1 };
 
     try {
-      const reader = new RvfaReader(file);
-      const hdr = await reader.parse();
+      const reader = await RvfaReader.fromFile(file);
+      const hdr = reader.getHeader();
 
       if (ctx.flags.json) {
         output.printJson(hdr);
@@ -235,23 +247,25 @@ const verifyCommand: Command = {
     const quick = ctx.flags.quick as boolean;
     if (!file) return fail('--file is required');
 
-    const RvfaReader = await loadModule<new (p: string) => {
-      parse: () => Promise<RvfaHeader>;
-      verifyChecksums: () => Promise<Array<{ section: string; valid: boolean }>>;
-      verifyFooter: () => Promise<boolean>;
+    const RvfaReader = await loadModule<{
+      fromFile(path: string): Promise<{
+        getHeader(): RvfaHeader;
+        verifyChecksums(): Array<{ section: string; valid: boolean }>;
+        verifyFooter(): boolean;
+      }>;
     }>('../appliance/rvfa-format.js', 'RvfaReader', 'format');
-    if (!RvfaReader) return { success: false, exitCode: 1 };
+    if (!RvfaReader?.fromFile) return { success: false, exitCode: 1 };
     if (!(await requireFile(file))) return { success: false, exitCode: 1 };
 
     try {
       header('RVFA Verification');
-      const reader = new RvfaReader(file);
-      const hdr = await reader.parse();
+      const reader = await RvfaReader.fromFile(file);
+      const hdr = reader.getHeader();
 
       // Section checksums
       const s1 = output.createSpinner({ text: 'Verifying section checksums...', spinner: 'dots' });
       s1.start();
-      const checksums = await reader.verifyChecksums();
+      const checksums = reader.verifyChecksums();
       const allValid = checksums.every(r => r.valid);
       if (allValid) {
         s1.succeed(`Section checksums: ${output.success('PASS')} (${checksums.length} sections)`);
@@ -264,7 +278,7 @@ const verifyCommand: Command = {
       // Footer hash
       const s2 = output.createSpinner({ text: 'Verifying footer hash...', spinner: 'dots' });
       s2.start();
-      const footerOk = await reader.verifyFooter();
+      const footerOk = reader.verifyFooter();
       footerOk ? s2.succeed(`Footer hash: ${output.success('PASS')}`)
                : s2.fail(`Footer hash: ${output.error('FAIL')}`);
 
@@ -305,46 +319,57 @@ const extractCommand: Command = {
     const sectionFilter = ctx.flags.section as string | undefined;
     if (!file) return fail('--file is required');
 
-    const RvfaReader = await loadModule<new (p: string) => {
-      parse: () => Promise<RvfaHeader>;
-      extractSection: (id: string, dest: string) => Promise<{ size: number }>;
-      extractAll: (dest: string) => Promise<Array<{ id: string; size: number; path: string }>>;
+    const RvfaReader = await loadModule<{
+      fromFile(path: string): Promise<{
+        getSections(): RvfaSection[];
+        extractSection(id: string): Buffer;
+      }>;
     }>('../appliance/rvfa-format.js', 'RvfaReader', 'format');
-    if (!RvfaReader) return { success: false, exitCode: 1 };
+    if (!RvfaReader?.fromFile) return { success: false, exitCode: 1 };
     if (!(await requireFile(file))) return { success: false, exitCode: 1 };
 
     try {
       header('RVFA Extraction');
-      const reader = new RvfaReader(file);
-      const hdr = await reader.parse();
+      const reader = await RvfaReader.fromFile(file);
+      const sections = reader.getSections();
       const dest = pathResolve(outputDir);
       if (!existsSync(dest)) mkdirSync(dest, { recursive: true });
       output.printInfo(`Destination: ${dest}`);
       output.writeln();
 
+      if (sectionFilter && !sections.find((s) => s.id === sectionFilter)) {
+        output.printError(`Section not found: ${sectionFilter}`);
+        output.printInfo(`Available: ${sections.map((s) => s.id).join(', ')}`);
+        return { success: false, exitCode: 1 };
+      }
+
+      const targets = sectionFilter ? [sectionFilter] : sections.map((s) => s.id);
+      // Resolve every target before writing anything so a malicious section id
+      // cannot escape the output directory (and a mixed batch cannot partially write).
+      const targetPaths = new Map(targets.map((id) => [id, sectionOutputPath(dest, id)]));
+
       if (sectionFilter) {
-        if (!hdr.sections?.find((s: RvfaSection) => s.id === sectionFilter)) {
-          output.printError(`Section not found: ${sectionFilter}`);
-          output.printInfo(`Available: ${(hdr.sections || []).map((s: RvfaSection) => s.id).join(', ')}`);
-          return { success: false, exitCode: 1 };
-        }
         const sp = output.createSpinner({ text: `Extracting ${sectionFilter}...`, spinner: 'dots' });
         sp.start();
-        const r = await reader.extractSection(sectionFilter, dest);
-        sp.succeed(`${sectionFilter}: ${fmtSize(r.size)}`);
+        const data = reader.extractSection(sectionFilter);
+        const outPath = targetPaths.get(sectionFilter)!;
+        writeFileSync(outPath, data);
+        sp.succeed(`${sectionFilter}: ${fmtSize(data.length)}`);
       } else {
-        const results = await reader.extractAll(dest);
-        for (const r of results) {
-          output.printSuccess(`${r.id.padEnd(14)} ${fmtSize(r.size).padStart(10)}  -> ${r.path}`);
+        for (const id of targets) {
+          const data = reader.extractSection(id);
+          const outPath = targetPaths.get(id)!;
+          writeFileSync(outPath, data);
+          output.printSuccess(`${id.padEnd(14)} ${fmtSize(data.length).padStart(10)}  -> ${outPath}`);
         }
       }
 
       output.writeln();
       output.printSuccess(`Extraction complete: ${dest}`);
-      output.writeln(output.dim('  Directory structure:'));
-      for (const d of ['kernel', 'runtime', 'ruflo', 'models', 'data', 'verify']) {
-        const exists = existsSync(pathJoin(dest, d));
-        output.writeln(`  ${exists ? output.success('+') : output.dim('-')} ${d}/`);
+      output.writeln(output.dim('  Extracted sections:'));
+      for (const id of targets) {
+        const exists = existsSync(targetPaths.get(id)!);
+        output.writeln(`  ${exists ? output.success('+') : output.dim('-')} ${id}`);
       }
       return { success: true };
     } catch (err) {
