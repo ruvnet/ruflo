@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.19.0 — 2026-12-11
+- feat: `watchers` (off by default) lets the mod wait for things without a `/loop`. List watchers in `.claude-flow/watchers.json` (this project: `pr-checks` and `file` only) or `~/.claude-flow/watchers.json` (yours: also `command`, `http`, `stream` and `webhook`); timers, a followed command and a local webhook receiver run inside Claude Code and use no model tokens until an event. An event becomes a toast, or a prompt for the model when the watcher says `then: "wake"`: the text is fenced as outside data, cleaned, capped, screened like a peer's delivery, and rationed (30 s apart, a cap per watcher and 30 per session). `judge` can keep a wake quiet with one haiku call. A webhook needs a secret of 16 characters or more, accepts only a valid HMAC signature or bearer secret, and listens on `127.0.0.1` only. Interactive sessions only. `/ruflo mods` shows a `watchers` line (ADR-548).
+
 ## 0.18.0 — 2026-12-08
 - feat: `translatePrompts` (off by default) gives the word matchers an English view of each prompt that contains a non-Latin letter and at least three words (one no-tools haiku call, run alongside `routeJudge`). The keyword router, the ranked-memory match and the learning loop (the trajectory task and the lesson pick) compare English words, so a Russian, Chinese or Arabic prompt matched none of them; on 20 real Russian prompts the right memory entry was recalled for 12 of 15 instead of 1. The model still gets the prompt as written, the secret screen decides on the original, and a timeout, refusal or non-English reply keeps the original. With the option on, `hooks_model-route` and `hooks_route` also tell the model to write their task in English.
 

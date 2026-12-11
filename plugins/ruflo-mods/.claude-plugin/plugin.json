@@ -1,7 +1,7 @@
 {
   "name": "ruflo-mods",
   "description": "ruflo as a Claude Code mod (function hooks, ADR-404): in-process prompt routing, edit learning signals, tighten-only tool checks from ruflo policy, the cost-tracker budget ladder, a mod trust gate for newly installed mods, and the $.ruflo noun other mods compose their status with. Opt-in and removable: the classic hook-handler hooks stay the default and take every event back whenever the mod is not loaded.",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "repository": "https://github.com/ruvnet/ruflo",
   "author": {
     "name": "ruvnet",
@@ -131,6 +131,13 @@
       "description": "Record each main-loop turn (the tools it called, in order) and decide its outcome only from a test, build, typecheck or lint command's exit status after the turn's last edit; with no such run the turn is unverified. Turns go to .claude-flow/data/verified-trajectories.jsonl; ruflo hooks verified-ingest (also run by hooks_route and hooks_session-end) trains SONA on verified turns only. Adds at most three cited lessons it learned, at or above the 0.6 routing gate, to a prompt they match. Never denies, rewrites or delays a tool call, runs no process and calls no model. Only in a ruflo project (.claude-flow/). On by default; set false to turn it off.",
       "required": false,
       "default": true
+    },
+    "watchers": {
+      "type": "boolean",
+      "title": "Watchers",
+      "description": "Run the watchers in .claude-flow/watchers.json (project) and ~/.claude-flow/watchers.json (yours): PR-check, file, command, URL and stream watchers, and a local webhook receiver, all without a model loop. An event becomes a toast, or, when the watcher says then:'wake', a prompt framed as outside data, screened and rationed. The project file may only name pr-checks and file watchers; commands, URLs, streams and webhooks need your own file. Interactive sessions only. Off by default (ADR-548).",
+      "required": false,
+      "default": false
     },
     "capabilityProbe": {
       "type": "boolean",
