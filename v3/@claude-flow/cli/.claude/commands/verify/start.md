@@ -1,128 +1,83 @@
 # 🔍 Verification Commands
 
-Truth verification system for ensuring code quality and correctness with a 0.95 accuracy threshold.
+Verify an installed ruflo artifact against its signed witness manifest, or
+verify an agent claim against observable evidence.
 
 ## Overview
 
-The verification system provides real-time truth checking and validation for all agent tasks, ensuring high-quality outputs and automatic rollback on failures.
+`ruflo verify` has two jobs:
+
+1. **Witness verification** (the default action) — fetch or load the signed
+   `verification.md.json` manifest, recompute the SHA-256 of every cited file in
+   the installed artifact, and check the Ed25519 signature. This proves the
+   installed fix footprint matches what was signed.
+2. **Truth verification** (`init`, `check`, `report`) — enforce evidence-backed
+   truth scores for agent claims. A self-reported success with no evidence never
+   passes.
 
 ## Subcommands
 
-### `verify check`
-Run verification checks on current code or agent outputs.
+### `verify init`
+
+Create the verification policy and score store.
 
 ```bash
-claude-flow verify check --file src/app.js
-claude-flow verify check --task "task-123"
-claude-flow verify check --threshold 0.98
+claude-flow verify init --mode strict --threshold 0.95
+claude-flow verify init --mode passive --threshold 0.9 --rollback
 ```
 
-### `verify rollback`
-Automatically rollback changes that fail verification.
+Writes `.claude/config/verification.json` and creates
+`.claude-flow/memory/truth-scores/`. Modes: `off`, `passive`, `active`, `strict`,
+`pair`.
+
+### `verify check`
+
+Score an agent claim against verifier output and enforce the threshold. Exits
+`1` when the score is below the threshold.
 
 ```bash
-claude-flow verify rollback --to-commit abc123
-claude-flow verify rollback --last-good
-claude-flow verify rollback --interactive
+claude-flow verify check --agent coder-1 \
+  --evidence '{"test_results":{"passed":95,"total":100},"lint_results":{"errors":0},"type_results":{"errors":0},"build_results":{"success":true}}'
+
+claude-flow verify check --agent coder-1 --evidence-file evidence.json --json
+claude-flow verify check --agent coder-1 \
+  --claim '{"tests_pass":true}' --reality '{"tests_pass":false}'
 ```
 
 ### `verify report`
-Generate verification reports and metrics.
+
+Aggregate persisted truth scores.
 
 ```bash
 claude-flow verify report --format json
-claude-flow verify report --export metrics.html
-claude-flow verify report --period 7d
+claude-flow verify report --period 7d --format markdown
 ```
 
-### `verify dashboard`
-Launch interactive verification dashboard.
+## Witness verification
 
 ```bash
-claude-flow verify dashboard
-claude-flow verify dashboard --port 3000
-claude-flow verify dashboard --export
+claude-flow verify
+claude-flow verify --branch main
+claude-flow verify --manifest ./verification.md.json
+claude-flow verify --json
 ```
 
 ## Configuration
 
-Default threshold: **0.95** (95% accuracy required)
+`.claude/config/verification.json` (created by `verify init`):
 
-Configure in `.claude-flow/config.json`:
 ```json
 {
-  "verification": {
-    "threshold": 0.95,
-    "autoRollback": true,
-    "gitIntegration": true,
-    "hooks": {
-      "preCommit": true,
-      "preTask": true,
-      "postEdit": true
-    }
-  }
+  "enabled": true,
+  "mode": "strict",
+  "truth_threshold": 0.95,
+  "weights": { "tests": 0.4, "lint": 0.2, "types": 0.2, "build": 0.2 },
+  "rollback": { "enabled": false, "auto_rollback": false },
+  "test_requirements": { "unit": true, "integration": true, "e2e": false }
 }
 ```
 
-## Integration
+## Related commands
 
-### With Swarm Commands
-```bash
-claude-flow swarm --verify --threshold 0.98
-claude-flow hive-mind --verify
-```
-
-### With Training Pipeline
-```bash
-claude-flow train --verify --rollback-on-fail
-```
-
-### With Pair Programming
-```bash
-claude-flow pair --verify --real-time
-```
-
-## Metrics
-
-- **Truth Score**: 0.0 to 1.0 (higher is better)
-- **Confidence Level**: Statistical confidence in verification
-- **Rollback Rate**: Percentage of changes rolled back
-- **Quality Improvement**: Trend over time
-
-## Examples
-
-### Basic Verification
-```bash
-# Verify current directory
-claude-flow verify check
-
-# Verify with custom threshold
-claude-flow verify check --threshold 0.99
-
-# Verify and auto-fix
-claude-flow verify check --auto-fix
-```
-
-### Advanced Workflows
-```bash
-# Continuous verification during development
-claude-flow verify watch --directory src/
-
-# Batch verification
-claude-flow verify batch --files "*.js" --parallel
-
-# Integration testing
-claude-flow verify integration --test-suite full
-```
-
-## Performance
-
-- Verification latency: <100ms for most checks
-- Rollback time: <1s for git-based rollback
-- Dashboard refresh: Real-time via WebSocket
-
-## Related Commands
-
-- `truth` - View truth scores and metrics
-- `pair` - Collaborative development with verification
-- `train` - Training with verification feedback
+- `truth` — score, history, reliability and reports
+- `pair` — pair programming with independent verification
