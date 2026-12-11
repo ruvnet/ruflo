@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { join as pathJoin, resolve as pathResolve } from 'node:path';
 import type { Command, CommandContext, CommandResult } from '../types.js';
+import type { RunOptions, RunResult } from '../appliance/rvfa-runner.js';
 import { output } from '../output.js';
 import { signCommand, publishCommand, updateAppCommand } from './appliance-advanced.js';
 
@@ -360,17 +361,21 @@ const runCommand: Command = {
     { name: 'file', short: 'f', type: 'string', description: 'Path to .rvf file', required: true },
     { name: 'mode', type: 'string', description: 'Run mode: cli, mcp, verify', default: 'cli' },
     { name: 'isolation', type: 'string', description: 'Isolation: container, native', default: 'native' },
+    { name: 'passphrase', type: 'string', description: 'Passphrase for the API-key vault (or RVFA_VAULT_PASSPHRASE)' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const file = ctx.flags.file as string;
     const mode = ctx.flags.mode as string || 'cli';
     const isolation = ctx.flags.isolation as string || 'native';
+    const passphrase = (ctx.flags.passphrase as string | undefined)?.trim()
+      || process.env.RVFA_VAULT_PASSPHRASE?.trim()
+      || undefined;
     if (!file) return fail('--file is required');
 
-    const RvfaRunner = await loadModule<new (o: Record<string, unknown>) => {
-      boot: () => Promise<{ pid?: number; port?: number }>;
+    const RvfaRunner = await loadModule<{
+      fromFile(path: string): Promise<{ boot(options: RunOptions): Promise<RunResult> }>;
     }>('../appliance/rvfa-runner.js', 'RvfaRunner', 'runner');
-    if (!RvfaRunner) return { success: false, exitCode: 1 };
+    if (!RvfaRunner?.fromFile) return { success: false, exitCode: 1 };
     if (!(await requireFile(file))) return { success: false, exitCode: 1 };
 
     try {
@@ -386,13 +391,23 @@ const runCommand: Command = {
       ], 250);
       output.writeln();
 
-      const runner = new RvfaRunner({ file, mode, isolation });
-      const result = await runner.boot();
+      const runner = await RvfaRunner.fromFile(file);
+      const result = await runner.boot({
+        mode: mode as RunOptions['mode'],
+        isolation: isolation as RunOptions['isolation'],
+        ...(passphrase ? { passphrase } : {}),
+      });
 
-      if (mode === 'mcp' && result.port) output.printSuccess(`MCP server listening on port ${result.port}`);
-      else if (mode === 'verify') output.printSuccess('Verification complete');
-      else output.printSuccess('Appliance is running');
-      if (result.pid) output.printInfo(`PID: ${result.pid}`);
+      if (result.exitCode !== 0) {
+        return fail(
+          'Boot failed',
+          (result.stderr || result.stdout || `runner exited with code ${result.exitCode}`).trim(),
+        );
+      }
+
+      if (result.stdout.trim()) output.writeln(result.stdout.trim());
+      if (mode === 'verify') output.printSuccess('Verification complete');
+      else output.printSuccess('Appliance run completed');
       return { success: true, data: result };
     } catch (err) {
       return fail('Boot failed', errMsg(err));
