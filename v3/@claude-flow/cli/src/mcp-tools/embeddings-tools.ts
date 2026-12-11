@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { MCPTool } from './types.js';
 import { validateIdentifier, validateText } from './validate-input.js';
+import { lookupKnownModelDimension } from '../memory/embedding-config.js';
 
 // Configuration paths
 const CONFIG_DIR = '.claude-flow';
@@ -223,9 +224,17 @@ export const embeddingsTools: MCPTool[] = [
       properties: {
         model: {
           type: 'string',
-          description: 'ONNX model ID',
-          enum: ['Xenova/all-MiniLM-L6-v2', 'Xenova/all-mpnet-base-v2'],
+          description:
+            'Hugging Face feature-extraction model ID (any model, not just the two bundled presets: ' +
+            '"Xenova/all-MiniLM-L6-v2" 384-dim, "Xenova/all-mpnet-base-v2" 768-dim). ' +
+            'A model outside those two presets needs "dimension" set explicitly (#5346).',
           default: 'Xenova/all-MiniLM-L6-v2',
+        },
+        dimension: {
+          type: 'number',
+          description:
+            'Output vector dimension for "model". Required for any model other than the two bundled ' +
+            'presets, which is where the dimension cannot be inferred (#5346).',
         },
         hyperbolic: {
           type: 'boolean',
@@ -268,7 +277,24 @@ export const embeddingsTools: MCPTool[] = [
         };
       }
 
-      const dimension = model.includes('mpnet') ? 768 : 384;
+      const explicitDimension = input.dimension;
+      const isPositiveInt = (v: unknown): v is number =>
+        typeof v === 'number' && Number.isInteger(v) && v > 0;
+      let dimension: number;
+      if (isPositiveInt(explicitDimension)) {
+        dimension = explicitDimension;
+      } else {
+        const known = lookupKnownModelDimension(model);
+        if (known === undefined) {
+          return {
+            success: false,
+            error:
+              `Unknown model "${model}": its output dimension cannot be inferred. ` +
+              'Pass "dimension" explicitly (#5346).',
+          };
+        }
+        dimension = known;
+      }
       const modelPath = resolve(join(CONFIG_DIR, MODELS_DIR));
 
       // Create models directory

@@ -75,6 +75,14 @@ function knownDimension(model: string): number | undefined {
   return KNOWN_MODELS.find((m) => m.id.split('/').pop()!.toLowerCase() === base)?.dimension;
 }
 
+/** Public lookup for callers (e.g. the `embeddings_init` MCP tool, #5346) that need
+ *  a model's output dimension before any config file exists. Normalizes the model
+ *  id the same way `readConfigFile` does, so a bare name like `all-mpnet-base-v2`
+ *  matches the same way a namespaced one does. */
+export function lookupKnownModelDimension(model: string): number | undefined {
+  return knownDimension(normalizeEmbeddingModel(model));
+}
+
 /**
  * `embeddings init` records the bare name it was given (default
  * `all-MiniLM-L6-v2`), while the MCP tool records `Xenova/...`. The
