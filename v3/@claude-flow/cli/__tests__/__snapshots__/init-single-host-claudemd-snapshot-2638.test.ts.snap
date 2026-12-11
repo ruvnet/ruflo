@@ -145,7 +145,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -389,7 +389,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -810,7 +810,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1297,7 +1297,7 @@ Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck dete
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1564,7 +1564,7 @@ Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerab
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1773,7 +1773,7 @@ SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -2006,7 +2006,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -2250,7 +2250,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -2737,7 +2737,7 @@ Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck dete
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3004,7 +3004,7 @@ Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerab
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3213,7 +3213,7 @@ SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3446,7 +3446,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3690,7 +3690,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4177,7 +4177,7 @@ Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck dete
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4444,7 +4444,7 @@ Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerab
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4653,7 +4653,7 @@ SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4886,7 +4886,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
-Write the \`--task\` text in English, whatever language the conversation is in: \`hooks route\` and \`hooks model-route\` match English keywords.
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
