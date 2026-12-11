@@ -15,6 +15,8 @@
  *                   MiniLM centroid built from the DEV split, falls back to A on near-ties.
  *                   Its dev score is in-sample; only its test score is a held-out result.
  *
+ *   F  hash-evidence  require lexical evidence for static character-hash matches.
+ *
  * Each candidate runs in its own process from an empty temp cwd so no engine,
  * index or stored memory leaks between candidates. Requires a built dist/.
  * The corpus is read-only and frozen (see README.md for its sha256).
@@ -30,7 +32,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_ROOT = join(HERE, '..', '..');
 const CORPUS = join(HERE, 'corpus.jsonl');
 const HOOKS = pathToFileURL(join(CLI_ROOT, 'dist', 'src', 'mcp-tools', 'hooks-tools.js')).href;
-const CANDIDATES = ['A', 'B', 'C', 'D', 'E'];
+const CANDIDATES = ['A', 'B', 'C', 'D', 'E', 'F'];
 const HIGH_CONF = 0.7;
 
 const argv = process.argv.slice(2);
@@ -50,8 +52,8 @@ async function runChild(cand) {
   const out = [];
   let cold = null;
   const route = async (prompt) => {
-    if (cand === 'A' || cand === 'B') {
-      const r = await hooks.routeTaskForBench(prompt, { embedder: cand === 'A' ? 'hash' : 'minilm' });
+    if (cand === 'A' || cand === 'B' || cand === 'F') {
+      const r = await hooks.routeTaskForBench(prompt, { embedder: cand === 'B' ? 'minilm' : 'hash' });
       return { agent: r.primaryAgent, confidence: r.confidence, embedder: r.embedder, method: r.method };
     }
     const r = await hooks.hooksRoute.handler({ task: prompt });
@@ -126,6 +128,8 @@ function runParent() {
     delete env.CLAUDE_FLOW_ROUTER_TYPESAFE; delete env.CLAUDE_FLOW_ROUTER_EMBEDDER;
     delete env.CLAUDE_FLOW_ROUTER_TYPESAFE_MODEL_DIR; delete env.CLAUDE_FLOW_ROUTER_TYPESAFE_MANIFEST;
     delete env.CLAUDE_FLOW_ROUTER_CENTROID; delete env.CLAUDE_FLOW_ROUTER_CENTROID_MARGIN; delete env.CLAUDE_FLOW_ROUTER_CENTROID_PATH;
+    delete env.CLAUDE_FLOW_ROUTER_HASH_EVIDENCE;
+    if (cand === 'F') env.CLAUDE_FLOW_ROUTER_HASH_EVIDENCE = '1';
     if (cand === 'E') env.CLAUDE_FLOW_ROUTER_CENTROID = '1';
     if (cand === 'C' || cand === 'D') env.CLAUDE_FLOW_ROUTER_TYPESAFE = '1';
     if (cand === 'D') {

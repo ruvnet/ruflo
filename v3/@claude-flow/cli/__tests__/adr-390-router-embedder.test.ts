@@ -45,7 +45,7 @@ function fakeOnnx(text: string) {
 type RouteOut = { primaryAgent: { type: string }; embedder: string; embedderReason?: string; routing: { method: string } };
 const route = (task: string) => hooksRoute.handler({ task }) as Promise<RouteOut>;
 
-const ENV_KEYS = ['CLAUDE_FLOW_ROUTER_EMBEDDER', 'CLAUDE_FLOW_DISABLE_NATIVE_ROUTER', 'CLAUDE_FLOW_ROUTER_TYPESAFE'] as const;
+const ENV_KEYS = ['CLAUDE_FLOW_ROUTER_EMBEDDER', 'CLAUDE_FLOW_DISABLE_NATIVE_ROUTER', 'CLAUDE_FLOW_ROUTER_TYPESAFE', 'CLAUDE_FLOW_ROUTER_HASH_EVIDENCE'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -53,6 +53,7 @@ beforeEach(() => {
   // Deterministic pure-JS backend (the native VectorDb is required via createRequire, not mockable).
   process.env.CLAUDE_FLOW_DISABLE_NATIVE_ROUTER = '1';
   delete process.env.CLAUDE_FLOW_ROUTER_TYPESAFE;
+  delete process.env.CLAUDE_FLOW_ROUTER_HASH_EVIDENCE;
   delete process.env.CLAUDE_FLOW_ROUTER_EMBEDDER;
   vi.spyOn(console, 'log').mockImplementation(() => {});
   localEmbed.mockReset();
@@ -86,6 +87,21 @@ describe('ADR-390 router embedder selection', () => {
     const sel = resolveRouterEmbedder(undefined, { CLAUDE_FLOW_ROUTER_EMBEDDER: 'bert' } as NodeJS.ProcessEnv);
     expect(sel.kind).toBe('hash');
     expect(sel.reason).toMatch(/bert/);
+  });
+});
+
+describe('static hash route evidence', () => {
+  it('falls back to the default coder when no static keyword supports a route', async () => {
+    process.env.CLAUDE_FLOW_ROUTER_HASH_EVIDENCE = '1';
+    const task = 'Return the Cartesian product of a list of lists as lists of choices. Preserve each group order, with the last group varying fastest, and preserve duplicate alternatives. No groups yields [[]]. Any empty group makes the product empty. Do not mutate input.';
+    const result = await route(task);
+    expect(result.primaryAgent.type).toBe('coder');
+    expect(result.routing.method).toBe('keyword');
+  });
+
+  it('retains a security route with explicit authentication evidence', async () => {
+    process.env.CLAUDE_FLOW_ROUTER_HASH_EVIDENCE = '1';
+    expect((await route('Review authentication and password security')).primaryAgent.type).toBe('security-architect');
   });
 });
 
