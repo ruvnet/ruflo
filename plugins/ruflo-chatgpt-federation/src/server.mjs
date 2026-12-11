@@ -21,6 +21,7 @@
  * output, a resource, or a log line.
  */
 import { createServer } from 'node:http';
+import { clientKey } from './client-ip.mjs';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -48,12 +49,23 @@ function readBody(req, max = MAX_BODY) {
 }
 
 const buckets = new Map();
-function rateLimited(req, rate = 60) {
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
-  const now = Date.now(), slot = Math.floor(now / 60000), b = buckets.get(ip);
-  if (!b || b.slot !== slot) { buckets.set(ip, { slot, n: 1 }); if (buckets.size > 10000) buckets.clear(); return false; }
-  return ++b.n > rate;
+const MAX_BUCKETS = 10000;
+/**
+ * A per-minute count per client address (see client-ip.mjs for which address). The table is bounded, and when it is
+ * full only expired buckets are dropped: it is never cleared, because clearing hands every limited client a fresh
+ * allowance. If it is still full of live buckets, a client not yet in it is refused until the minute turns over.
+ */
+export function rateLimited(req, rate = 60, now = Date.now()) {
+  const ip = clientKey(req), slot = Math.floor(now / 60000), b = buckets.get(ip);
+  if (b && b.slot === slot) return ++b.n > rate;
+  if (!b && buckets.size >= MAX_BUCKETS) {
+    for (const [k, v] of buckets) if (v.slot !== slot) buckets.delete(k);
+    if (buckets.size >= MAX_BUCKETS) return true;
+  }
+  buckets.set(ip, { slot, n: 1 });
+  return false;
 }
+export const _resetRateLimit = () => buckets.clear();
 
 export function createPublisherService({ relay, keyPath, port } = {}) {
   const RELAY = relay || process.env.CGF_RELAY_URL || 'wss://relay.ruv.io';
