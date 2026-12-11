@@ -2,7 +2,7 @@
 #
 # One-time maintainer setup:
 #   Run the publish command below once locally:
-#     npx --package=github:FactoriumNetwork/factorium factorium publish --from-package-json
+#     npx --package=github:FactoriumNetwork/factorium#ab5aa84d2939d371dda94391dc9c669c16acb03a factorium publish --from-package-json
 #   Then store the resulting credentials file content as the repository
 #   secret FACTORIUM_PUBLISHER_CREDS (Settings > Secrets and variables > Actions).
 #
@@ -41,4 +41,4 @@ jobs:
           fi
 
       - name: Publish signed dependency audit
-        run: npx --package=github:FactoriumNetwork/factorium factorium publish --from-package-json --credentials "$RUNNER_TEMP/factorium-creds.json" --name "${{ github.repository }} dependency audit"
+        run: npx --package=github:FactoriumNetwork/factorium#ab5aa84d2939d371dda94391dc9c669c16acb03a factorium publish --from-package-json --credentials "$RUNNER_TEMP/factorium-creds.json" --name "${{ github.repository }} dependency audit"
