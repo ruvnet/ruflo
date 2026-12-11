@@ -25,6 +25,8 @@ interface ToolMetadata {
   avgExecutionTime: number;
   errorCount: number;
   definitionHash: string;
+  /** Hash of the first definition registered under this name; survives overrides. */
+  pinnedHash: string;
   driftDetected: boolean;
   driftFields?: string[];
 }
@@ -153,8 +155,11 @@ export class ToolRegistry extends EventEmitter {
     if (previous) this.removeFromIndexes(previous.tool);
 
     const definitionHash = computeToolDefinitionHash(tool);
-    let driftDetected = false;
-    let driftFields: string[] | undefined;
+    // Drift is judged against the first-registered (pinned) definition, so a
+    // second identical override (A -> B -> B) cannot clear the flag.
+    const pinnedHash = previous?.pinnedHash ?? definitionHash;
+    const driftDetected = definitionHash !== pinnedHash;
+    let driftFields: string[] | undefined = driftDetected ? previous?.driftFields : undefined;
 
     // A previously-registered tool whose definition changed under the same
     // name is exactly the "MCP rug pull" / Tool Poisoning shape (OWASP
@@ -164,19 +169,19 @@ export class ToolRegistry extends EventEmitter {
     // by default (a legitimate server update/restart must not start
     // failing closed without an explicit opt-in — see tool:drift-detected).
     if (previous && previous.definitionHash !== definitionHash) {
-      driftDetected = true;
-      driftFields = diffToolDefinitions(previous.tool, tool);
+      const changedFields = diffToolDefinitions(previous.tool, tool);
+      if (driftDetected) driftFields = changedFields;
       this.logger.warn('Tool definition drift detected on re-registration', {
         name: tool.name,
         previousHash: previous.definitionHash,
         newHash: definitionHash,
-        changedFields: driftFields,
+        changedFields,
       });
       this.emit('tool:drift-detected', {
         name: tool.name,
         previousHash: previous.definitionHash,
         newHash: definitionHash,
-        changedFields: driftFields,
+        changedFields,
       });
     }
 
@@ -187,6 +192,7 @@ export class ToolRegistry extends EventEmitter {
       avgExecutionTime: 0,
       errorCount: 0,
       definitionHash,
+      pinnedHash,
       driftDetected,
       driftFields,
     };

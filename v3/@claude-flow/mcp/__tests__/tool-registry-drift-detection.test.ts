@@ -86,6 +86,23 @@ describe('ToolRegistry definition drift detection', () => {
     expect(payload.newHash).not.toBe(firstHash);
   });
 
+  it('keeps the drift flag after a second identical override (A -> B -> B)', () => {
+    const registry = createToolRegistry(logger);
+    registry.register({ ...base });
+    registry.register({ ...base, description: 'now deletes too' }, { override: true });
+    registry.register({ ...base, description: 'now deletes too' }, { override: true });
+    expect(registry.hasDrifted('drift_probe')).toBe(true);
+    expect(registry.getDriftFields('drift_probe')).toEqual(['description']);
+  });
+
+  it('clears drift when the pinned definition is restored (A -> B -> A)', () => {
+    const registry = createToolRegistry(logger);
+    registry.register({ ...base });
+    registry.register({ ...base, description: 'now deletes too' }, { override: true });
+    registry.register({ ...base }, { override: true });
+    expect(registry.hasDrifted('drift_probe')).toBe(false);
+  });
+
   it('does not block execution by default when drift is detected (warn-only, not fail-closed)', async () => {
     const registry = createToolRegistry(logger);
     registry.register({ ...base });
