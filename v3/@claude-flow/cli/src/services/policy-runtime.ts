@@ -51,9 +51,8 @@ import { hostname, userInfo } from 'node:os';
 import { syncPolicyProjection } from '../mods/policy-projection.js';
 import { ATOMIC_JSON_WRITER, type AtomicJsonSource } from './policy-anchor-log.js';
 import { captureArchiveSnapshot, verifyFullPolicyLedger, type ArchiveSnapshot } from './policy-ledger-audit.js';
-import { ANCHOR_LOG_FILE, ANCHOR_MIRROR_FILE, assessAnchors, policyTrustRoot, recordAnchor, type AnchorEvent, type AnchorEntry } from './policy-ledger-anchor.js';
+import { ANCHOR_LOG_FILE, ANCHOR_MIRROR_FILE, assessAnchors, policyTrustRoot, recordAnchor, resolvePolicyDir, type AnchorEvent, type AnchorEntry } from './policy-ledger-anchor.js';
 
-const POLICY_DIR = join('.claude-flow', 'policy');
 const POLICY_FILE = 'state.json';
 const LOCK_FILE = 'state.lock';
 const RECEIPT_ARCHIVE_FILE = 'receipts.ledger.jsonl';
@@ -87,8 +86,7 @@ const BOOT_ID = (() => {
 })();
 
 function paths(projectRoot: string): { dir: string; state: string; lock: string; archive: string } {
-  const root = resolve(projectRoot);
-  const dir = join(root, POLICY_DIR);
+  const dir = resolvePolicyDir(projectRoot);
   return { dir, state: join(dir, POLICY_FILE), lock: join(dir, LOCK_FILE), archive: join(dir, RECEIPT_ARCHIVE_FILE) };
 }
 
@@ -132,6 +130,13 @@ function readLockFile(lockPath: string): string | undefined {
   }
 }
 
+function foreignLockStaleMs(): number | undefined {
+  const raw = process.env.RUFLO_POLICY_LOCK_STALE_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 /**
  * A process killed inside a transaction (SIGKILL, OOM, or a signal whose
  * default action terminates it) never runs `finally { release() }`, so every
@@ -142,7 +147,8 @@ function readLockFile(lockPath: string): string | undefined {
  * sandbox, a container, another machine on a shared filesystem) a live owner
  * also answers ESRCH. Locks without that identity (older ruflo, a crash
  * between create and write, anything unparsable) return false and require
- * explicit operator inspection rather than age-only takeover.
+ * explicit operator inspection rather than age-only takeover unless
+ * `RUFLO_POLICY_LOCK_STALE_MS` is opted into for foreign locks.
  */
 function lockOwnerIsDead(lockPath: string): boolean {
   try {
@@ -171,11 +177,46 @@ function lockOwnerIsDead(lockPath: string): boolean {
   }
 }
 
+/**
+ * Opt-in age-based takeover only for foreign-host / foreign-boot /
+ * foreign-namespace / legacy locks on shared volumes (#5123). Local owners,
+ * non-regular files, and empty/unparsable locks still fail closed.
+ */
+function lockOwnerIsStaleForeign(lockPath: string): boolean {
+  const staleMs = foreignLockStaleMs();
+  if (staleMs === undefined) return false;
+  try {
+    const st = lstatSync(lockPath);
+    if (!st.isFile()) return false;
+    if (Date.now() - st.mtimeMs < staleMs) return false;
+    const read = readLockFile(lockPath);
+    if (read === undefined) return false;
+    const owner = JSON.parse(read) as
+      { pid?: unknown; host?: unknown; platform?: unknown; pidns?: unknown; boot?: unknown } | null;
+    if (!owner || typeof owner !== 'object') return false;
+    const pid = owner.pid;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) {
+      return false;
+    }
+    const isLocal =
+      owner.host === hostname()
+      && owner.platform === process.platform
+      && owner.pidns === PID_NAMESPACE
+      && owner.boot === BOOT_ID
+      && (process.platform !== 'linux' || (PID_NAMESPACE !== undefined && BOOT_ID !== undefined));
+    if (isLocal) return false;
+    return readLockFile(lockPath) === read;
+  } catch {
+    return false;
+  }
+}
+
 /** Serialize dead-owner reclamation across processes. A normal acquirer can
  * create state.lock after deletion, but the next reclaimer must re-probe that
  * new owner under this guard. Guard orphans fail closed, requiring explicit
  * operator recovery after validating their exact recorded owner and nonce.
- * Unknown/foreign owners are never stolen merely because their mtime aged. */
+ * Unknown/foreign owners are never stolen merely because their mtime aged
+ * unless RUFLO_POLICY_LOCK_STALE_MS is explicitly configured. */
 function reclaimDeadLock(lockPath: string): void {
   const guard = `${lockPath}.reclaim`;
   let fd: number;
@@ -183,7 +224,7 @@ function reclaimDeadLock(lockPath: string): void {
   const ownership = JSON.stringify({ pid: process.pid, nonce: randomUUID(), host: hostname(), platform: process.platform, pidns: PID_NAMESPACE, boot: BOOT_ID });
   try {
     writeFileSync(fd, ownership);
-    if (lockOwnerIsDead(lockPath)) unlinkSync(lockPath);
+    if (lockOwnerIsDead(lockPath) || lockOwnerIsStaleForeign(lockPath)) unlinkSync(lockPath);
   } catch { /* lock changed, unknown identity, or an inaccessible path */ }
   finally {
     closeSync(fd);
@@ -242,7 +283,7 @@ export async function acquireLock(lockPath: string): Promise<() => void> {
       await sleep(10);
     }
   }
-  if (lockOwnerIsDead(lockPath)) {
+  if (lockOwnerIsDead(lockPath) || lockOwnerIsStaleForeign(lockPath)) {
     throw new Error('policy-state-lock-timeout: dead owner; inspect exact owner of state.lock.reclaim before explicit recovery');
   }
   // A live, identified owner is ordinary contention and keeps the bare
