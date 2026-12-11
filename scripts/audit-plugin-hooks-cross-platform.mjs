@@ -105,6 +105,10 @@ const BAD_PATTERNS = [
   { label: 'xargs -0',           regex: /\bxargs\s+-0\b/,               hint: 'do argument passing inside the node helper, not via shell' },
   { label: 'tr to NUL byte',     regex: /\btr\s+['"]\\n['"]\s+['"]\\0['"]/, hint: 'unnecessary if you stop piping through xargs' },
   { label: '.sh script in cmd',  regex: /\.sh\b/,                       hint: 'replace .sh shim with a .cjs helper that has no shebang requirement' },
+  // #5369 — Node version-manager shims on Windows (Volta's node.exe) re-run the
+  // command as `cmd.exe /C node -e <script>`. A script with no spaces is passed
+  // unquoted, so cmd.exe splits it at `||`, `&&`, `|`, `&`, `<`, `>` or `^`.
+  { label: 'cmd.exe operator in node -e script', regex: /\bnode\s+(?:-e|--eval)\s+"[^"]*[&|<>^][^"]*"/, hint: 'keep `& | < > ^` out of inline node -e scripts, e.g. `[process.env.CLAUDE_PLUGIN_ROOT,process.env.PLUGIN_ROOT].find(Boolean)` instead of `A||B` (#5369)' },
 ];
 
 let violations = [];
