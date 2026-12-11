@@ -98,8 +98,27 @@ binary-guard fix since 2026-11-14.
 
 ## SOTA Proof & Witness
 
-Evaluated: see issue for final verdict after independent critique.
-Evaluator: real `vitest run` inside `v3/@claude-flow/mcp`. See the issue's
+Evaluated: accepted (post-critique). Evaluator: real `vitest run` inside
+`v3/@claude-flow/mcp`. Baseline (git-stash-isolated): new corpus 1/7 pass,
+6/7 fail (`registry.hasDrifted is not a function`, equivalent for the
+other accessors). Candidate: new corpus 7/7 pass; full suite 180/180
+(173+7), 0 regressions; `tsc --noEmit` 0 errors both ways. Independently
+reproduced byte-identical by a fresh-context adversarial critic (own
+stash/pop, own `tsc` runs, own reachability grep, own extra probes for
+deep nested key-reorder and handler-identity) — verdict
+CONFIRMED-WITH-CAVEATS, all non-blocking: (1) warn-only is genuinely inert
+today — nothing yet subscribes to `tool:drift-detected` or calls the new
+accessors from `server.ts`, so this is detection plumbing for a future
+consumer, not an active block, and should not be oversold as "prevents" a
+rug-pull; (2) a `handler` swap with an unchanged declared description/
+schema is not caught (functions aren't hashed) — this detects *definition*
+rug-pulls, not implementation swaps; (3) `tool-registry.ts` was already
+over the repo's 500-line guideline (548→666 lines), a pre-existing
+violation this change makes modestly worse, future extraction recommended.
+Reward-hack check (`mcp-scan.mjs --fail-on high`): 2 medium/1 low, 0 high,
+byte-identical pre- and post-fix, both findings repo-wide and unrelated.
+Darwin: 0 generations, no tunable parameter. Receipt:
+`.harness/bench-tool-registry-drift-2026-12-11.json`. See the issue's
 Witness section for the full stamp and verifier procedure.
 
 ## Recommended Next Steps
