@@ -45,8 +45,7 @@ export function classifyTransformersImportError(
       message:
         `@huggingface/transformers cannot load: ${intelMac}` +
         'No embedding model can run through it, so memory falls back to hash (mock) vectors with no semantic meaning. ' +
-        'ruflo also tries @xenova/transformers, which falls back to WASM; installing @xenova/transformers@2.17.2 ' +
-        'where ruflo can import it makes a model load on this platform (see ruvnet/ruflo#5347). ' +
+        'There is no supported workaround on this platform yet; see ruvnet/ruflo#5347. ' +
         `Original error: ${raw}`,
     };
   }
