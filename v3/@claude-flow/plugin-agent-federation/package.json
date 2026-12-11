@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@noble/ed25519": "^2.0.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.0"
   },
   "peerDependencies": {
     "agentic-flow": "^2.0.14 || ^3.0.0",
