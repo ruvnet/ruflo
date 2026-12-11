@@ -62,6 +62,7 @@ plugins/ruflo-mods/tests/rollup.test.ts
 plugins/ruflo-mods/tests/route-judge.test.ts
 plugins/ruflo-mods/tests/route-translate.test.ts
 plugins/ruflo-mods/tests/toast.test.ts
+plugins/ruflo-mods/tests/watch.test.ts
 plugins/ruflo-music/tests/music-mod.test.ts
 plugins/ruflo-neural-trader/tests/trader-mod.test.ts
 plugins/ruflo-observability/tests/observe-mod.test.ts
