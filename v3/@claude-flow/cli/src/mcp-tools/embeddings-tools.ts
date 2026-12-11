@@ -965,6 +965,14 @@ export const embeddingsTools: MCPTool[] = [
       const ruvectorEnabled = config.neural.ruvector?.enabled ?? false;
       const backendProbe = await generateRealEmbedding('ruflo embedding backend probe', config.dimension);
       const semanticGrounded = backendProbe.backend === 'onnx';
+      // #5347/#5348: say why the model did not load, not just 'mock'.
+      let modelLoadError: unknown;
+      if (!semanticGrounded) {
+        try {
+          const { getLocalEmbeddingFailure } = await import('../memory/memory-initializer.js');
+          modelLoadError = getLocalEmbeddingFailure() ?? undefined;
+        } catch { /* initializer unavailable */ }
+      }
 
       return {
         success: true,
@@ -995,6 +1003,7 @@ export const embeddingsTools: MCPTool[] = [
         initializedAt: config.initialized,
         embeddingBackend: backendProbe.backend,
         semanticGrounded,
+        ...(modelLoadError ? { modelLoadError } : {}),
         warning: semanticGrounded
           ? undefined
           : 'Hash fallback is active. Similarity scores are deterministic but not semantically meaningful.',
