@@ -1,0 +1,42 @@
+{
+  "corpus_path": ".harness/bench-tool-registry-drift-2026-12-11.json",
+  "created_by_date": "2026-12-11",
+  "created_by_hypothesis": "tool-registry.ts definition-hash drift detection (OWASP MCP03:2025 Tool Poisoning / rug-pull)",
+  "task_count": 7,
+  "task_categories": [
+    "first-registration-no-false-positive",
+    "identical-reregistration-no-false-positive",
+    "key-tag-order-no-false-positive",
+    "description-drift-detected",
+    "inputSchema-drift-detected",
+    "drift-event-payload",
+    "warn-only-not-fail-closed"
+  ],
+  "gold_data_source": "hand-authored discriminating unit tests, v3/@claude-flow/mcp/__tests__/tool-registry-drift-detection.test.ts, this session",
+  "random_seed": null,
+  "evaluator": "vitest run (real, v3/@claude-flow/mcp package)",
+  "baseline": {
+    "method": "git stash push -u -- v3/@claude-flow/mcp/src/tool-registry.ts (isolates fix, keeps new test file untracked)",
+    "new_corpus_result": "1/7 pass, 6/7 fail (TypeError: registry.hasDrifted is not a function / equivalent on undefined accessor)",
+    "full_suite_result": "not applicable pre-fix (new test file would be the only addition; full suite unaffected since baseline code path untouched)"
+  },
+  "candidate": {
+    "new_corpus_result": "7/7 pass",
+    "full_suite_result": "180/180 pass (173 pre-existing + 7 new), 0 regressions",
+    "tsc_noEmit": "0 errors, both baseline and candidate"
+  },
+  "reward_hack_check": {
+    "tool": "node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high",
+    "result": "2 medium (risky-bash-allow x2, repo-wide .claude/settings.json, unrelated) / 1 low (13 unpinned dependency ranges, repo-wide package.json, unrelated), 0 high",
+    "manual_review": "no existing test modified; no gold data; no cherry-picked tasks; no hidden preprocessing; no error suppression; deterministic hash, no flakiness"
+  },
+  "production_reachability": {
+    "file": "v3/@claude-flow/mcp/src/tool-registry.ts",
+    "instantiated_at": "v3/@claude-flow/mcp/src/server.ts:125 createToolRegistry(logger)",
+    "confirmed_by": "grep -rln tool-registry|ToolRegistry|createToolRegistry v3/@claude-flow/mcp/src"
+  },
+  "darwin": {
+    "ran": false,
+    "reason": "binary detection mechanism (hash present/absent, drift true/false) with no continuous/discrete tunable parameter in scope without changing what the hypothesis claims; same precedent as 2026-11-14 through 2026-12-10 structural/binary-guard fixes"
+  }
+}
