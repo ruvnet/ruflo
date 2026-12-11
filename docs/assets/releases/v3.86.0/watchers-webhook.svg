@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="260" viewBox="0 0 720 260" role="img" aria-labelledby="t d">
+<title id="t">A webhook reaches the session without opening anything to the internet</title>
+<desc id="d">Before 3.86.0 a session could only learn about a webhook by polling. Now a receiver bound to 127.0.0.1 accepts only a signed POST to one path, answers 401 to a forged one and 404 to another path, and passes the session a short summary, never the raw body.</desc>
+<style>
+text{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
+.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.bg{fill:#0d1117}.card{fill:#161b22;stroke:#30363d}
+.t1{font-size:15px;font-weight:600;fill:#e6edf3}
+.lb{font-size:11px;font-weight:700;fill:#8b949e;letter-spacing:.08em}
+.tx{font-size:13px;fill:#c9d1d9}
+.mu{fill:#8b949e}.r{fill:#f85149}.g{fill:#3fb950}.b{fill:#58a6ff}
+.old{animation:old 8s infinite both}.now{animation:now 8s infinite both}
+@keyframes old{0%,46%{opacity:1}50%,96%{opacity:0}100%{opacity:1}}
+@keyframes now{0%,46%{opacity:0}50%,96%{opacity:1}100%{opacity:0}}
+.rv{animation:rv 4s infinite both}
+@keyframes rv{0%{opacity:0}8%,100%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.old{animation:none;opacity:0}.now,.rv{animation:none;opacity:1}}
+</style>
+<rect class="bg" width="720" height="260" rx="12"/>
+<g class="old"><rect x="568" y="14" width="128" height="24" rx="12" fill="#f8514922" stroke="#f85149"/><text x="632" y="30" text-anchor="middle" class="lb r">BEFORE</text></g>
+<g class="now"><rect x="568" y="14" width="128" height="24" rx="12" fill="#3fb95022" stroke="#3fb950"/><text x="632" y="30" text-anchor="middle" class="lb g">NOW · 3.86.0</text></g>
+<rect class="card" x="24" y="52" width="672" height="150" rx="8"/>
+<text x="24" y="34" class="t1">Webhooks, kept on loopback</text>
+<g class="old">
+<g class="rv" style="animation-delay:0.2s"><text x="44" y="84" class="m tx mu">GitHub  ──POST──▶  nowhere</text></g>
+<g class="rv" style="animation-delay:0.7s"><text x="44" y="116" class="m tx r">the session cannot receive a delivery</text></g>
+<g class="rv" style="animation-delay:1.2s"><text x="44" y="148" class="m tx mu">workaround: a loop polls the API on a timer</text></g>
+<g class="rv" style="animation-delay:1.7s"><text x="44" y="180" class="m tx mu">each poll is a model turn, even when nothing happened</text></g>
+<text x="24" y="238" class="tx r">Before: polling was the only way to hear about an event.</text></g>
+<g class="now">
+<g class="rv" style="animation-delay:0.2s"><text x="44" y="80" class="m tx b">127.0.0.1:8787/gh  · needs a 16+ character secret</text></g>
+<g class="rv" style="animation-delay:0.6s"><text x="44" y="108" class="m tx g">signed POST          → 202  summary: build failure</text></g>
+<g class="rv" style="animation-delay:1.0s"><text x="44" y="132" class="m tx r">forged signature     → 401</text></g>
+<g class="rv" style="animation-delay:1.4s"><text x="44" y="156" class="m tx r">another path         → 404</text></g>
+<g class="rv" style="animation-delay:1.8s"><text x="44" y="180" class="m tx mu">the model sees a fenced summary, never the raw body</text></g>
+<text x="24" y="238" class="tx g">Now: events arrive; the port is yours to expose, or not.</text></g>
+</svg>
