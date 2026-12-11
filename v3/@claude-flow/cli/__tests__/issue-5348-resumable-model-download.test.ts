@@ -27,6 +27,10 @@ interface ServerBehaviour {
   sha?: string;
   /** Advertise this content (served as `config.json`). */
   config?: string;
+  /** Once the drops are used up, answer every GET with this status. */
+  failStatus?: number;
+  /** Answer requests under /hub/ with this status (e.g. a gated model's 401). */
+  hubStatus?: number;
 }
 
 let server: http.Server;
@@ -37,6 +41,7 @@ const rangeHeaders: Array<string | undefined> = [];
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     const url = req.url ?? '';
+    if (behaviour.hubStatus && url.startsWith('/hub/')) { res.writeHead(behaviour.hubStatus); res.end(); return; }
     if (url.endsWith('/config.json')) {
       const cfg = behaviour.config ?? '{"model_type":"bert"}';
       res.writeHead(200, { 'content-length': Buffer.byteLength(cfg) });
@@ -59,6 +64,7 @@ beforeAll(async () => {
     const m = /bytes=(\d+)-/.exec(req.headers.range ?? '');
     const start = m && !behaviour.noRange ? Number(m[1]) : 0;
     const slice = BODY.subarray(start);
+    if (behaviour.failStatus && !((behaviour.dropTimes ?? 0) > 0)) { res.writeHead(behaviour.failStatus); res.end(); return; }
     res.writeHead(start > 0 ? 206 : 200, {
       'content-length': slice.length,
       ...(start > 0 ? { 'content-range': `bytes ${start}-${BODY.length - 1}/${BODY.length}` } : {}),
@@ -112,20 +118,35 @@ describe('downloadFileResumable', () => {
     const dest = join(dir, 'model.onnx');
     await downloadFileResumable(`${base}/hub/m/onnx/model.onnx`, dest, fast);
     expect(fs.readFileSync(dest).equals(BODY)).toBe(true);
-    expect(rangeHeaders).toEqual([undefined, 'bytes=50000-', 'bytes=100000-']);
+    // How many bytes survive each drop depends on socket timing, so check the
+    // shape: a fresh request, then resumes from strictly increasing offsets.
+    expect(rangeHeaders[0]).toBeUndefined();
+    const starts = rangeHeaders.slice(1).map((h) => Number(/bytes=(\d+)-/.exec(h ?? '')?.[1]));
+    expect(starts.length).toBeGreaterThanOrEqual(1);
+    starts.forEach((s, i) => expect(s).toBeGreaterThan(i === 0 ? 0 : starts[i - 1]));
+  });
+
+  it('does not count attempts that made progress against the retry budget', async () => {
+    behaviour = { dropAfter: 20_000, dropTimes: 6 };
+    const dest = join(dir, 'model.onnx');
+    await downloadFileResumable(`${base}/hub/m/onnx/model.onnx`, dest, { ...fast, retries: 1 });
+    expect(fs.readFileSync(dest).equals(BODY)).toBe(true);
   });
 
   it('keeps the partial file when retries run out and resumes on the next call', async () => {
-    behaviour = { dropAfter: 30_000, dropTimes: 2 };
+    behaviour = { dropAfter: 30_000, dropTimes: 1, failStatus: 503 };
     const dest = join(dir, 'model.onnx');
     const err = await downloadFileResumable(`${base}/hub/m/onnx/model.onnx`, dest, { ...fast, retries: 1 }).catch((e) => e);
     expect(err).toBeInstanceOf(ModelDownloadError);
     expect((err as ModelDownloadError).code).toBe('network');
-    expect((err as Error).message).toMatch(/60000 bytes kept in .*model\.onnx\.partial/);
-    expect(fs.statSync(`${dest}.partial`).size).toBe(60_000);
+    expect((err as Error).message).toMatch(/HTTP 503.*\d+ bytes kept in .*model\.onnx\.partial/);
+    const kept = fs.statSync(`${dest}.partial`).size;
+    expect(kept).toBeGreaterThan(0);
 
+    behaviour = {};
     const r = await downloadFileResumable(`${base}/hub/m/onnx/model.onnx`, dest, fast);
-    expect(r.resumedFrom).toBe(60_000);
+    expect(r.resumedFrom).toBe(kept);
+    expect(rangeHeaders.at(-1)).toBe(`bytes=${kept}-`);
     expect(fs.readFileSync(dest).equals(BODY)).toBe(true);
   });
 
@@ -196,6 +217,12 @@ describe('prefetchModelWeights', () => {
 
     const again = await prefetchModelWeights({ modelId: 'Xenova/test-model', cacheDir: dir, source: '@huggingface/transformers', env: env(), download: fast });
     expect(again.status).toBe('cached');
+  });
+
+  it('leaves a refused (e.g. gated, 401) model to the library instead of blocking it', async () => {
+    behaviour = { hubStatus: 401 };
+    const r = await prefetchModelWeights({ modelId: 'Org/gated', cacheDir: dir, source: '@huggingface/transformers', env: env(), download: fast });
+    expect(r).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/401/) });
   });
 
   it('skips when the library env has no remote host (mocked transformers)', async () => {

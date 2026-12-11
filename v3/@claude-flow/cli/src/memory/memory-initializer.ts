@@ -2504,10 +2504,13 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
       }
     }
 
+    // Recorded only if every branch below fails too: a bundled-MiniLM
+    // fallback that loads is a working embedder, not a failure to report.
+    let pendingFailure: { stage: LocalEmbeddingFailure['stage']; message: string } | null = null;
     const hfDiagnosis = hfImportError ? classifyTransformersImportError(hfImportError) : null;
     if (hfDiagnosis && hfDiagnosis.kind !== 'not-installed') {
       if (!pipelineFn) {
-        recordLocalEmbeddingFailure('import', hfDiagnosis.message);
+        pendingFailure = { stage: 'import', message: hfDiagnosis.message };
       } else if (verbose) {
         console.warn(`${hfDiagnosis.message} Using ${transformersSource} instead.`);
       }
@@ -2556,7 +2559,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
           stage = 'pipeline';
           embedder = await pipelineFn('feature-extraction', embCfg.model);
         } catch (err) {
-          recordLocalEmbeddingFailure(stage, err instanceof Error ? err.message : String(err));
+          pendingFailure = { stage, message: err instanceof Error ? err.message : String(err) };
           throw err;
         }
         lastLocalEmbeddingFailure = null;
@@ -2611,6 +2614,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
         dimensions: 384,
         modelId: 'agentic-flow/all-MiniLM-L6-v2',
       };
+      lastLocalEmbeddingFailure = null;
 
       return {
         success: true,
@@ -2646,6 +2650,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
               dimensions: probe.length || 384,
               modelId: 'ruvector/all-MiniLM-L6-v2',
             };
+            lastLocalEmbeddingFailure = null;
             return {
               success: true,
               dimensions: probe.length || 384,
@@ -2667,6 +2672,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     // all) or retryable (a backend existed but init failed for an
     // environmental reason) degraded state, so a later call can re-attempt
     // real initialization once the condition is fixed.
+    if (pendingFailure) recordLocalEmbeddingFailure(pendingFailure.stage, pendingFailure.message);
     embeddingModelState = {
       loaded: true,
       model: null, // Will use simple hash-based fallback

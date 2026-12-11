@@ -72,4 +72,22 @@ describe('loader reports the missing binding', () => {
     expect(warn.mock.calls.some((c) => String(c[0]).includes('embedding model unavailable (import)'))).toBe(true);
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('embedding model unavailable'));
   });
+
+  it('stays quiet when a bundled MiniLM fallback loads after the import failure', async () => {
+    vi.resetModules();
+    vi.doMock('@huggingface/transformers', () => { throw new Error(ISSUE_ERROR); });
+    vi.doMock('@xenova/transformers', () => { throw new Error("Cannot find package '@xenova/transformers'"); });
+    vi.doMock('agentic-flow/reasoningbank', () => { throw new Error('absent'); });
+    vi.doMock('ruvector', () => ({
+      initOnnxEmbedder: async () => {},
+      getOptimizedOnnxEmbedder: () => ({ embed: async () => Array.from({ length: 384 }, (_, i) => (i % 7) + 1) }),
+    }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const mod = await import('../src/memory/memory-initializer.js');
+    const r = await mod.generateLocalEmbedding('hello');
+    expect(r.backend).toBe('onnx');
+    expect(mod.getLocalEmbeddingFailure()).toBeNull();
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('embedding model unavailable'))).toBe(false);
+  });
 });

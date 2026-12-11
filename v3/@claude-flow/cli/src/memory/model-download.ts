@@ -85,12 +85,13 @@ function parseSha256(res: Response): string | undefined {
  * response it points at does not.
  */
 export async function probeRemoteFile(url: string, fetchImpl: FetchLike = fetch): Promise<RemoteFileInfo> {
-  const first = await fetchImpl(url, { method: 'HEAD', redirect: 'manual' });
+  const headers = { 'Accept-Encoding': 'identity' };
+  const first = await fetchImpl(url, { method: 'HEAD', redirect: 'manual', headers });
   const linkedSize = parseIntHeader(first, 'x-linked-size');
   const sha256 = parseSha256(first);
   if (first.status >= 300 && first.status < 400) {
     if (linkedSize !== undefined) return { status: 200, size: linkedSize, sha256 };
-    const followed = await fetchImpl(url, { method: 'HEAD', redirect: 'follow' });
+    const followed = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', headers });
     return { status: followed.status, size: parseIntHeader(followed, 'content-length'), sha256: sha256 ?? parseSha256(followed) };
   }
   return { status: first.status, size: linkedSize ?? parseIntHeader(first, 'content-length'), sha256 };
@@ -192,7 +193,13 @@ export async function downloadFileResumable(url: string, dest: string, opts: Dow
     const resumedFrom = fileSize(partial);
     let lastError: unknown;
     let lastTouch = 0;
-    for (let attempt = 0; attempt <= retries; attempt++) {
+    // Only attempts that added no bytes count against `retries`: a large file
+    // over a link that drops every few minutes still finishes, while a dead
+    // link gives up after `retries + 1` fruitless tries.
+    let failures = 0;
+    let attempts = 0;
+    while (failures <= retries) {
+      attempts++;
       let offset = fileSize(partial);
       if (info.size !== undefined && offset > info.size) { fs.rmSync(partial, { force: true }); offset = 0; }
       if (info.size !== undefined && offset === info.size) { lastError = undefined; break; }
@@ -230,13 +237,18 @@ export async function downloadFileResumable(url: string, dest: string, opts: Dow
       } catch (err) {
         if (err instanceof ModelDownloadError) throw err;
         lastError = controller.signal.aborted ? new Error(`no data for ${idleTimeoutMs} ms`) : err;
-        if (attempt < retries) await sleep(Math.min(backoffMs * 2 ** attempt, 30_000));
+        if (fileSize(partial) > offset) {
+          await sleep(backoffMs);
+        } else {
+          failures++;
+          if (failures <= retries) await sleep(Math.min(backoffMs * 2 ** (failures - 1), 30_000));
+        }
       }
     }
     if (lastError !== undefined) {
       const got = fileSize(partial);
       throw new ModelDownloadError(
-        `download of ${url} failed after ${retries + 1} attempts (${lastError instanceof Error ? lastError.message : String(lastError)}); ` +
+        `download of ${url} failed after ${attempts} attempts (${lastError instanceof Error ? lastError.message : String(lastError)}); ` +
         `${got} bytes kept in ${partial}, the next attempt resumes from there`,
         'network', partial,
       );

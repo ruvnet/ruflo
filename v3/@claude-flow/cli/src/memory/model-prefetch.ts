@@ -103,9 +103,8 @@ export async function prefetchModelWeights(args: {
       try {
         await downloadFileResumable(remoteUrl(env, modelId, 'config.json'), configPath, args.download);
       } catch (err) {
-        if (err instanceof ModelDownloadError && err.code === 'not-found') {
-          return { status: 'skipped', reason: `${modelId} has no config.json on the Hub` };
-        }
+        const skip = libraryShouldTry(err);
+        if (skip) return { status: 'skipped', reason: skip };
         throw err;
       }
     }
@@ -117,12 +116,22 @@ export async function prefetchModelWeights(args: {
   try {
     await downloadFileResumable(remoteUrl(env, modelId, file), dest, args.download);
   } catch (err) {
-    // No such file: the model ships its weights under another name. Let the
-    // library resolve it; nothing to resume.
-    if (err instanceof ModelDownloadError && err.code === 'not-found') {
-      return { status: 'skipped', reason: `${modelId} has no ${file}` };
-    }
+    const skip = libraryShouldTry(err);
+    if (skip) return { status: 'skipped', reason: skip };
     throw err;
   }
   return { status: 'downloaded', file: dest };
+}
+
+/**
+ * Errors the library may still get past: no such file (weights under another
+ * name) or an HTTP refusal (gated/private models need the token the library
+ * sends and this prefetch does not; a mirror may reject HEAD). Network and
+ * integrity failures are not among them: the library would restart from zero.
+ */
+function libraryShouldTry(err: unknown): string | undefined {
+  if (err instanceof ModelDownloadError && (err.code === 'not-found' || err.code === 'http')) {
+    return `prefetch declined (${err.message})`;
+  }
+  return undefined;
 }
