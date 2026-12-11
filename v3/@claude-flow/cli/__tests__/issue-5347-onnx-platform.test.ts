@@ -12,13 +12,14 @@ import { classifyTransformersImportError, isKnownUnsupportedNativeOnnxPlatform }
 const ISSUE_ERROR = "Cannot find module '../bin/napi-v6/darwin/x64/onnxruntime_binding.node'";
 
 describe('classifyTransformersImportError', () => {
-  it('names the Intel Mac gap and the @xenova/transformers route', () => {
+  it('names the Intel Mac gap without recommending an advisory-flagged package', () => {
     const d = classifyTransformersImportError(new Error(ISSUE_ERROR), 'darwin', 'x64');
     expect(d.kind).toBe('missing-native-binding');
     expect(d.platform).toBe('darwin-x64');
     expect(d.message).toMatch(/Intel Macs \(darwin-x64\)/);
     expect(d.message).toMatch(/mock/);
-    expect(d.message).toMatch(/@xenova\/transformers@2\.17\.2/);
+    expect(d.message).not.toMatch(/@xenova\/transformers@/);
+    expect(d.message).toMatch(/#5347/);
     expect(d.message).toContain(ISSUE_ERROR);
   });
 
