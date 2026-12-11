@@ -20,6 +20,7 @@ import { registerRureOffer } from './rure-offer'
 import { registerRoute } from './route'
 import { registerSession } from './session'
 import { createState } from './state'
+import { registerWatch } from './watch'
 import { registerTrust } from './trust'
 
 /**
@@ -58,6 +59,7 @@ export const register: Register = (on, options) => {
   if (opts.compactCarry) registerCompact(on, state)
   if (opts.rureOffer) registerRureOffer(on, state)
   if (opts.learningLoop) registerLoop(on, state)
+  if (opts.watchers) registerWatch(on, state)
   if (opts.compactSnapshot) registerCompactSnapshot(on, state)
   if (opts.contextDelegation !== 'off') registerContextDelegate(on, state, opts.contextDelegation)
 }
