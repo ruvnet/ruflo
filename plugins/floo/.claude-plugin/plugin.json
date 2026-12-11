@@ -1,0 +1,30 @@
+{
+  "name": "floo",
+  "description": "Floo remote MCP server: build and run production web apps with your agent, with hosting, Postgres, auth, scheduled jobs and storage, managed through MCP",
+  "version": "0.1.0",
+  "repository": "https://github.com/ruvnet/ruflo",
+  "author": {
+    "name": "Floo",
+    "url": "https://getfloo.com"
+  },
+  "homepage": "https://getfloo.com/docs/guides/mcp",
+  "license": "MIT",
+  "keywords": [
+    "floo",
+    "mcp",
+    "hosting",
+    "deployment",
+    "postgres",
+    "remote-mcp",
+    "claude-code"
+  ],
+  "userConfig": {
+    "flooApiKey": {
+      "type": "string",
+      "title": "Floo API key",
+      "description": "Your Floo API key, sent as the FLOO_KEY bearer token to the Floo MCP server. Kept in the credential store, never in settings.",
+      "required": false,
+      "sensitive": true
+    }
+  }
+}

@@ -61,6 +61,7 @@ claude $(ls -d plugins/ruflo-*/ | sed 's|^|--plugin-dir |' | tr '\n' ' ')
 |--------|-------------|
 | [ruflo-jujutsu](ruflo-jujutsu/) | Diff analysis, risk scoring, reviewer recommendations |
 | [ruflo-docs](ruflo-docs/) | Doc generation, drift detection, API docs |
+| [floo](floo/) | Floo remote MCP server: build and run production web apps with your agent (hosting, Postgres, auth, scheduled jobs, storage) via `https://api.getfloo.com/mcp` with `FLOO_KEY` bearer auth |
 | [ruflo-ruvllm](ruflo-ruvllm/) | Local LLM inference, MicroLoRA, chat formatting |
 | [ruflo-agent](ruflo-agent/) | WASM agent sandboxing and gallery |
 | [ruflo-plugin-creator](ruflo-plugin-creator/) | Scaffold and validate new plugins |
