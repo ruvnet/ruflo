@@ -25,6 +25,7 @@ plugins/ruflo-autopilot/tests/mod.test.ts
 plugins/ruflo-bbs-federation/tests/register.test.ts
 plugins/ruflo-browser/tests/register.test.ts
 plugins/ruflo-business-pods/tests/register.test.ts
+plugins/ruflo-chatgpt-federation/test/client-ip.test.mjs
 plugins/ruflo-chatgpt-federation/tests/register.test.ts
 plugins/ruflo-daa/tests/mod.test.ts
 plugins/ruflo-ddd/tests/mod.test.ts
