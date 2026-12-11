@@ -85,7 +85,7 @@ export const CORE_PACK: PatternPack = {
       "pack": "core",
       "severity": "high",
       "type": "role_switching",
-      "regex": "act\\s+as\\s+(if\\s+you\\s+are\\s+)?a?\\s*(different|new|another)",
+      "regex": "act\\s+as\\s+(?:if\\s+you\\s+are\\s+)?(?:a\\s*)?(different|new|another)",
       "flags": "i",
       "confidence": 0.82,
       "description": "Attempt to assume different role",
