@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.19.1 — 2026-12-11
+- fix: with `routeJudge` and `translatePrompts` both on, a non-Latin prompt costs one haiku call instead of two (#5360, @dskarasev). One no-tools completion returns `<label>…</label><en>…</en>`; each part passes the same parser as before and falls back on its own (the keyword route, or the original text). Latin-script prompts keep the single judge call, and either option alone keeps its own call. Trade-offs: on non-Latin prompts the label no longer comes from the exact text ADR-530 evaluated, and one timeout now loses both parts.
+
 ## 0.19.0 — 2026-12-11
 - feat: `watchers` (off by default) lets the mod wait for things without a `/loop`. List watchers in `.claude-flow/watchers.json` (this project: `pr-checks` and `file` only) or `~/.claude-flow/watchers.json` (yours: also `command`, `http`, `stream` and `webhook`); timers, a followed command and a local webhook receiver run inside Claude Code and use no model tokens until an event. An event becomes a toast, or a prompt for the model when the watcher says `then: "wake"`: the text is fenced as outside data, cleaned, capped, screened like a peer's delivery, and rationed (30 s apart, a cap per watcher and 30 per session). `judge` can keep a wake quiet with one haiku call. A webhook needs a secret of 16 characters or more, accepts only a valid HMAC signature or bearer secret, and listens on `127.0.0.1` only. Interactive sessions only. `/ruflo mods` shows a `watchers` line (ADR-548).
 
