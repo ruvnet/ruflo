@@ -474,7 +474,7 @@ const rebalanceCommand: Command = {
     const service = createClaimService(ctx.cwd);
     await service.initialize();
 
-    const result = await service.rebalance('default');
+    const result = await service.rebalance('default', { apply });
 
     if (result.suggested.length === 0) {
       output.printSuccess('⚖️ Swarm is balanced');
@@ -491,7 +491,10 @@ const rebalanceCommand: Command = {
       output.writeln(`  ${s.issueId}: ${from} → ${to}`);
     }
 
-    if (!apply) {
+    if (apply) {
+      output.writeln();
+      output.printSuccess(`Moved ${result.moved.length} claim(s)`);
+    } else {
       output.writeln();
       output.printInfo('Use --apply to execute');
     }

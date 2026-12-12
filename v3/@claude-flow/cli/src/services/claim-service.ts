@@ -614,7 +614,7 @@ export class ClaimService extends EventEmitter {
     };
   }
 
-  async rebalance(swarmId: string): Promise<RebalanceResult> {
+  async rebalance(swarmId: string, options: { apply?: boolean } = {}): Promise<RebalanceResult> {
     this.loadClaims();
     const result: RebalanceResult = { moved: [], suggested: [] };
 
@@ -650,6 +650,8 @@ export class ClaimService extends EventEmitter {
         for (const claim of lowProgressClaims) {
           const target = underloaded.find(u => u.claimCount < u.maxClaims);
           if (target) {
+            // Count the move, so one target is not handed more than maxClaims.
+            target.claimCount++;
             result.suggested.push({
               issueId: claim.issueId,
               currentOwner: claim.claimant,
@@ -662,6 +664,27 @@ export class ClaimService extends EventEmitter {
             });
           }
         }
+      }
+    }
+
+    if (options.apply && result.suggested.length > 0) {
+      for (const s of result.suggested) {
+        const claim = this.claims.get(s.issueId);
+        if (!claim) continue;
+        claim.claimant = s.suggestedOwner;
+        claim.statusChangedAt = new Date();
+        result.moved.push({ issueId: s.issueId, from: s.currentOwner, to: s.suggestedOwner });
+      }
+      await this.saveClaims();
+      for (const m of result.moved) {
+        this.emitEvent({
+          type: 'swarm:rebalanced',
+          timestamp: new Date(),
+          issueId: m.issueId,
+          claimant: m.to,
+          previousClaimant: m.from,
+          data: { swarmId },
+        });
       }
     }
 
