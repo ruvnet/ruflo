@@ -133,12 +133,15 @@ function chunkByCharacter(
       tokenCount: Math.ceil(chunkText.length / 4),
     });
 
+    // This chunk reached the end; stepping back by the overlap would only
+    // emit tails already contained in it.
+    if (endPos === text.length) {
+      break;
+    }
+
     // Move position with overlap, ensuring forward progress
     const nextPos = endPos - overlap;
     pos = nextPos <= pos ? pos + 1 : nextPos;
-    if (pos >= text.length) {
-      break;
-    }
     index++;
   }
 
