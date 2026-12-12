@@ -121,6 +121,36 @@ console.log('Metrics:', status.metrics);
 await coordinator.shutdown();
 ```
 
+## Planning serial context lifetimes
+
+Use `planTaskContext` when reordering is safe and every input dependency is explicit.
+It accepts one static, single swarm DAG. Map task IDs to unique strings and mark
+outputs that must stay in working context with `retain: true`.
+
+```typescript
+import { planTaskContext } from '@claude-flow/swarm';
+
+const plan = planTaskContext([
+  { id: 'extract', dependencies: [], weight: 500 },
+  { id: 'review', dependencies: ['extract'], weight: 100, retain: true },
+]);
+console.log(plan.peakWeight, plan.steps[1].release); // 600, ['extract']
+```
+
+Weights estimate output sizes in one consistent unit. Omit them to count records.
+Peak includes the new output before last use releases. The planner scores FIFO,
+the supplied order if valid, and a ready stack in linear time and space. FIFO
+wins ties. The result is a heuristic. It never changes coordinator defaults.
+
+Only evict temporary copies after a successful step. Preserve authoritative
+results for audit and retries. Stop and replan if dependencies change. Do not
+apply this serial plan to concurrent work or tasks with undeclared side effects.
+
+Run `node benchmarks/task-context.mjs` on Node 24. It verifies output equality
+and reports peak records and median planning and replay times. Synthetic replay
+measures neither provider token use nor process memory. Planning can add latency
+even when it reduces the number of retained outputs.
+
 ## 15-Agent Domain Architecture
 
 The coordinator manages 5 domains with specific agent assignments:
