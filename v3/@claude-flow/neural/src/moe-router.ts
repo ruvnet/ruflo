@@ -812,11 +812,22 @@ export class MoERouter {
         closeSync(fd);
       }
       renameSync(tmpPath, weightsPath);
-      const dirFd = openSync(dir, 'r');
+
+      // The rename above already made the new weights live; a failure to
+      // fsync the containing directory only means a *future* crash could
+      // theoretically still lose this update on some filesystems -- it is
+      // not a sign this save failed, so it must not flip the return value
+      // to false (that would be a false negative on an already-successful
+      // save, post-critique finding).
       try {
-        fsyncSync(dirFd);
-      } finally {
-        closeSync(dirFd);
+        const dirFd = openSync(dir, 'r');
+        try {
+          fsyncSync(dirFd);
+        } finally {
+          closeSync(dirFd);
+        }
+      } catch (dirErr) {
+        console.warn(`[MoE] Saved weights but failed to fsync directory ${dir}: ${dirErr}`);
       }
 
       return true;
