@@ -101,7 +101,9 @@ export function resolveDistillConfig(ctx: CommandContext): ResolveResult {
   if (aggressive) cfg = { ...cfg, ...AGGRESSIVE_PRESET };
   if (conservative) cfg = { ...cfg, ...CONSERVATIVE_PRESET };
 
-  // Explicit CLI flags win over the config file and presets.
+  // Explicit CLI flags win over the config file and presets. These options
+  // have no parser defaults (DEFAULT_CONFIG holds them), so a flag that is set
+  // here was given on the command line.
   if (ctx.flags.dryRun === true) cfg.dryRun = true;
   if (typeof ctx.flags.namespace === 'string' && ctx.flags.namespace.length > 0) {
     cfg.namespaces = ctx.flags.namespace.split(',').map((s) => s.trim()).filter(Boolean);
@@ -135,14 +137,14 @@ const runCommand: Command = {
   options: [
     { name: 'dry-run', description: 'Report counts, write nothing', type: 'boolean', default: false },
     { name: 'namespace', description: 'Comma-separated namespace scope (default: all embedded namespaces)', type: 'string' },
-    { name: 'batch-size', description: 'Rows per transaction (default 200)', type: 'number', default: 200 },
-    { name: 'dedup-distance', description: 'Cosine distance for pattern clustering (default 0.12)', type: 'number', default: 0.12 },
+    { name: 'batch-size', description: 'Rows per transaction (default 200)', type: 'number' },
+    { name: 'dedup-distance', description: 'Cosine distance for pattern clustering (default 0.2)', type: 'number' },
     { name: 'max-entries', description: 'Per-invocation work cap (default unbounded)', type: 'number' },
     { name: 'since', description: 'Override the incremental cursor and rescan from this rowid', type: 'number' },
-    { name: 'budget-usd', description: '$0 by default; >0 required to unlock --judge fable (ADR-172)', type: 'number', default: 0 },
-    { name: 'judge', description: "'structural' (default, $0) or 'fable' (requires --budget-usd > 0)", type: 'string', default: 'structural', choices: ['structural', 'fable'] },
-    { name: 'aggressive', description: 'Preset: dedup-distance 0.2, batch-size 500', type: 'boolean' },
-    { name: 'conservative', description: 'Preset: dedup-distance 0.08, batch-size 100', type: 'boolean' },
+    { name: 'budget-usd', description: '$0 by default; >0 required to unlock --judge fable (ADR-172)', type: 'number' },
+    { name: 'judge', description: "'structural' (default, $0) or 'fable' (requires --budget-usd > 0)", type: 'string', choices: ['structural', 'fable'] },
+    { name: 'aggressive', description: 'Preset: dedup-distance 0.3, batch-size 500', type: 'boolean' },
+    { name: 'conservative', description: 'Preset: dedup-distance 0.1, batch-size 100', type: 'boolean' },
     { name: 'config', description: 'Load options from a JSON config file (see: memory distill config)', type: 'string' },
     { ...DB_OPTION },
     { name: 'verbose', short: 'v', description: 'Verbose service logging', type: 'boolean' },
@@ -394,8 +396,8 @@ const configCommand: Command = {
   description: 'Print the effective distill config (defaults + --config file + preset + explicit flags) as JSON',
   options: [
     { name: 'config', description: 'Load options from a JSON config file', type: 'string' },
-    { name: 'aggressive', description: 'Preset: dedup-distance 0.2, batch-size 500', type: 'boolean' },
-    { name: 'conservative', description: 'Preset: dedup-distance 0.08, batch-size 100', type: 'boolean' },
+    { name: 'aggressive', description: 'Preset: dedup-distance 0.3, batch-size 500', type: 'boolean' },
+    { name: 'conservative', description: 'Preset: dedup-distance 0.1, batch-size 100', type: 'boolean' },
     { name: 'namespace', description: 'Comma-separated namespace scope', type: 'string' },
     { name: 'batch-size', description: 'Rows per transaction', type: 'number' },
     { name: 'dedup-distance', description: 'Cosine distance for pattern clustering', type: 'number' },
