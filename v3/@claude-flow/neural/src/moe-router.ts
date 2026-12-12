@@ -16,7 +16,17 @@
  * @module moe-router
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs';
 import { dirname, join } from 'path';
 
 // ============================================================================
@@ -738,9 +748,12 @@ export class MoERouter {
    */
   async saveWeights(path?: string): Promise<boolean> {
     const weightsPath = path || this.config.weightsPath;
+    const dir = dirname(weightsPath);
+    // Same-directory temp path so the commit below renames across the same
+    // filesystem/volume, which is what makes the rename atomic.
+    const tmpPath = `${weightsPath}.tmp.${process.pid}.${Date.now()}`;
     try {
       // Ensure directory exists
-      const dir = dirname(weightsPath);
       if (!existsSync(dir)) {
         mkdirSync(dir, { recursive: true });
       }
@@ -784,10 +797,47 @@ export class MoERouter {
         },
       };
 
-      writeFileSync(weightsPath, JSON.stringify(model, null, 2));
+      // Atomic commit: write-temp -> fsync(file) -> rename -> fsync(dir).
+      // A direct writeFileSync against weightsPath lets a concurrent reader
+      // (or a crash mid-write) observe a torn/partial JSON file; renaming a
+      // fully-written same-directory temp file over the target is atomic on
+      // POSIX. The trailing directory fsync is also required -- rename
+      // alone can still be lost on a crash on ext4/XFS (arXiv:2511.18323).
+      const serialized = JSON.stringify(model, null, 2);
+      const fd = openSync(tmpPath, 'w');
+      try {
+        writeFileSync(fd, serialized);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmpPath, weightsPath);
+
+      // The rename above already made the new weights live; a failure to
+      // fsync the containing directory only means a *future* crash could
+      // theoretically still lose this update on some filesystems -- it is
+      // not a sign this save failed, so it must not flip the return value
+      // to false (that would be a false negative on an already-successful
+      // save, post-critique finding).
+      try {
+        const dirFd = openSync(dir, 'r');
+        try {
+          fsyncSync(dirFd);
+        } finally {
+          closeSync(dirFd);
+        }
+      } catch (dirErr) {
+        console.warn(`[MoE] Saved weights but failed to fsync directory ${dir}: ${dirErr}`);
+      }
+
       return true;
     } catch (err) {
       console.warn(`[MoE] Failed to save weights: ${err}`);
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // best-effort cleanup only; the original error is already reported
+      }
       return false;
     }
   }
