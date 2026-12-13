@@ -380,6 +380,20 @@ export abstract class BaseProvider extends EventEmitter implements ILLMProvider 
   }
 
   /**
+   * Price entry for a model. Models missing from the table cost zero, so a
+   * successful response is never lost to cost accounting.
+   */
+  protected pricingFor(model: LLMModel): NonNullable<ProviderCapabilities['pricing']>[string] {
+    return (
+      this.capabilities.pricing?.[model] ?? {
+        promptCostPer1k: 0,
+        completionCostPer1k: 0,
+        currency: 'USD',
+      }
+    );
+  }
+
+  /**
    * Estimate cost for a request
    */
   async estimateCost(request: LLMRequest): Promise<CostEstimate> {

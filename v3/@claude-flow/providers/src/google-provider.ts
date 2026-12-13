@@ -397,7 +397,7 @@ export class GoogleProvider extends BaseProvider {
   }
 
   private accountUsage(usageMetadata: GeminiResponse['usageMetadata'], model: string) {
-    const pricing = this.capabilities.pricing[model];
+    const pricing = this.pricingFor(model);
 
     // Gemini reports cached tokens as a SUBSET of promptTokenCount (not
     // additive, unlike Anthropic's cache_creation/cache_read fields) — same
