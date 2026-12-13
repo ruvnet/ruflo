@@ -1,14 +1,29 @@
-# Memory SOTA Report — 2026-12-13
+# Memory SOTA Report — 2026-12-13 (REJECTED, post-publication correction)
 
-TL;DR: Ruflo's HNSW index (`v3/@claude-flow/memory/src/hnsw-index.ts`)
-computes the standard Malkov & Yashunin level-assignment constant
-`levelMult = 1/ln(M)` in its constructor but its `getRandomLevel()` never
-reads it — a fixed `p=0.5` coin-flip loop makes every HNSW graph behave as
-if `M` were 2, regardless of the configured `M` (production default 16).
-Fixed to read `levelMult`. Separately, tonight's research also produced
-grounded evidence to finally REJECT a 3-times-deferred cache-eviction
-promotion, and caught the Darwin evaluator's own fitness function being
-non-reproducible across reruns due to wall-clock latency noise.
+**Correction notice (same session, before human review):** this report
+initially shipped as ACCEPT. After publication, CI's full test suite
+caught a real recall regression this session's own pre-push evaluation
+missed. The candidate has been **reverted** and the verdict changed to
+**REJECT**. This is the corrected version of record; see "What Actually
+Happened" below for the full story. Per this repo's own precedent (the
+2026-12-06/2026-12-07 addenda), a caught-after-the-fact correction is
+disclosed here rather than quietly amended.
+
+TL;DR: Ruflo's HNSW index computes the standard Malkov & Yashunin
+level-assignment constant `levelMult=1/ln(M)` but never reads it — every
+HNSW graph behaves as if `M` were 2, regardless of the configured `M`
+(production default 16). Fixing that formula is mathematically correct,
+but a full regression sweep shows it is **not a safe fix on its own**:
+real search recall@10 on an existing clustered-corpus test drops from a
+baseline mean of 0.9995 (0/40 trials below 0.85) to a mean of 0.960
+(4/40 trials below 0.85, worst case 0.737) once graphs actually take the
+intended M=16 shape. The accidental M=2-shaped bug was, in effect,
+load-bearing: it was quietly protecting this repo's simplified (non-
+diversified) neighbor-selection heuristic from a real navigability
+weakness that only manifests on correctly-tall graphs. Separately,
+tonight's research also produced grounded evidence to finally REJECT a
+3-times-deferred cache-eviction promotion, and caught the Darwin
+evaluator's own fitness function being non-reproducible across reruns.
 
 ## What's New in 2026
 
@@ -19,20 +34,23 @@ non-reproducible across reruns due to wall-clock latency noise.
 | The `arXiv:2603.10032` ("HTM-EAR") citation baked into `cache-manager.ts:428` and a test-file comment does not resolve to any real paper — appears fabricated | Direct WebSearch, no match found | **Finding is C/unverifiable — flagged as likely a hallucinated citation checked into source** |
 | MemoryOS's "Heat" score (retrieval frequency + exponential temporal decay) is the closest published analog to Ruflo's `frequencyWeight`, and it's adaptive/decayed, not a fixed scalar | 2026 agent-memory survey, arXiv:2606.24775 | B |
 | Redis's own `allkeys-lfu` guidance frames most real workloads as needing a decayed recency+frequency hybrid, reiterated in 2026 practitioner write-ups | Redis eviction docs; practitioner post, 2026-03-31 | A/B |
+| The original HNSW paper's neighbor-selection heuristic (Algorithm 4, `SELECT-NEIGHBORS-HEURISTIC`) includes a diversification criterion specifically to avoid the kind of poor navigability a naive "M closest" selection produces on taller graphs | Malkov & Yashunin 2016, §4 | A |
 
 ## Ruflo Current Capability
 
 `HNSWIndex`'s constructor computes `this.levelMult = 1/Math.log(this.config.M)`
-(`hnsw-index.ts:245`) — the standard HNSW level-assignment constant — but
-`getRandomLevel()` (`:871-877`, pre-fix) never referenced it, using a fixed
-`p=0.5` coin-flip loop instead. This is mathematically a geometric
-distribution with the implicit constant `mL=1/ln(2)` baked in, i.e. **every
-configured `M` produced the same level distribution as `M=2`**. At the
-production default `M=16`, the correct mean level is `1/(M-1) ≈ 0.067`
-(≈93.75% of nodes at level 0); the bug instead produced a mean of `1.0`
-(≈50% of nodes at level 0) — graphs ~15x taller on average than the
-M=16 formula intends, confirmed both analytically and by two independent
-agents reading the source directly.
+(`hnsw-index.ts:245`) but `getRandomLevel()` never referenced it, using a
+fixed `p=0.5` coin-flip loop instead — mathematically a geometric
+distribution with the implicit constant `mL=1/ln(2)` baked in, i.e. every
+configured `M` produced the same level distribution as `M=2`. At `M=16`
+the correct mean level is `1/(M-1) ≈ 0.067`; the bug instead produced a
+mean of `1.0`. **This part of the finding is confirmed correct and not in
+dispute.** What tonight's own evaluation discovered is that `selectNeighbors()`
+(`hnsw-index.ts:1081-1092`) uses a naive "take the M closest candidates"
+heuristic rather than the paper's diversification-aware heuristic, and
+this simplification is measurably worse at navigating the correctly-tall
+M=16 structure than it is at navigating the bug's accidentally-flat M=2
+structure — see "What Actually Happened" below.
 
 Separately: `CacheManager`'s optional frequency-blended eviction
 (`frequencyWeight`/`evictionScanWindow`) is live, unit-tested code, reached
@@ -72,110 +90,142 @@ when `HNSWIndex.getRandomLevel()` is changed to read the already-computed
 `levelMult` via the standard `floor(-ln(U) * mL)` formula instead of a
 fixed `p=0.5` coin-flip loop,
 then the empirical level distribution should match the theoretical
-`Geometric(1 - 1/M)` shape (mean `1/(M-1)`, `P(level=0) = 1-1/M`) instead
-of the old bug's implicit `M=2` shape (mean `1`, `P(level=0) = 0.5`),
+`Geometric(1 - 1/M)` shape instead of the old bug's implicit `M=2` shape,
 subject to:
 - existing search correctness (nearest-neighbor retrieval) must not regress
 - level values remain non-negative integers, capped at 16
-- behavior at `M=2` (the one point where old and new formulas coincide)
-  must be statistically unchanged, as an internal control.
+- behavior at `M=2` must be statistically unchanged, as an internal control.
 
-**STEP 3.2 candidate selection**: 5 candidates scored (weighted rubric,
-0.25 fit + 0.20 testability + 0.20 measurability + 0.15 production value +
-0.10 novelty + 0.10 reviewability, each sub-score 1-5): HNSW level fix
-scored highest (4.55/5) and was selected — not an override. Runner-up was
-a meta-finding on the Darwin evaluator's own non-reproducibility (4.1/5,
-disclosed below, not implemented). Promoting `frequencyWeight=0.85` scored
-lowest among testable candidates (2.7/5) given the grounded case against it.
+**Result: the first two subject-to clauses held under the committed unit
+tests (which measure the level-generation function's own output in
+isolation) but the hypothesis as a whole is REJECTED** — a clause this
+hypothesis didn't originally scope for (real end-to-end search recall on
+an existing, independent test) failed. STEP 3.2 candidate selection
+originally scored this highest (4.55/5) among 5 candidates and it was
+genuinely the best bet going in; the regression was not knowable from the
+unit-level tests alone and only surfaced via full-suite CI after push.
+
+## What Actually Happened (post-publication correction)
+
+This session's own pre-push evaluation (STEP 8/9) ran only the new
+`hnsw-level-generation.test.ts` file plus a full `@claude-flow/memory`
+`vitest run` pass — which DID include `hnsw-quantization.test.ts`
+(containing a real recall@10 regression test) and reported it green
+(762/763 → 767/768, "0 regressions"). That green result was a **false
+negative from flakiness, not a clean pass**: `getRandomLevel()` is driven
+by the unseeded global `Math.random()`, so the recall test's pass/fail is
+itself probabilistic. CI's independent re-run of the full suite on the
+pushed commit caught a failure this session's own single run did not.
+
+Once CI flagged it, a decisive 40-trial sweep (seeded corpus/query
+selection, unseeded level generation left as-is to match real behavior)
+settled the question:
+
+| | Baseline (pre-fix) | Candidate (`levelMult` fix) |
+|---|---|---|
+| Mean recall@10 (40 trials, N=1500, M=16, ef=200) | 0.9995 | 0.960 |
+| Min recall@10 | 0.99 | 0.737 |
+| Trials ≤ 0.85 (the test's own threshold) | 0/40 (0%) | 4/40 (10%) |
+
+This is not noise or an unlucky corpus: the bug's accidental M=2-shaped
+graphs were, in practice, being navigated *better* by this repo's naive
+"M closest" `selectNeighbors()` (`hnsw-index.ts:1081-1092`) than the
+correctly-tall M=16-shaped graphs the fix produces. The standard HNSW
+paper's neighbor-selection heuristic includes a diversification step
+specifically to keep taller, more hierarchical graphs navigable; this
+repo's simplified heuristic skips that step, and the level-generation bug
+had been silently compensating for the gap since root this index
+shipped. **Fixing `getRandomLevel()` alone, without also fixing
+`selectNeighbors()`, is a regression, not an improvement, on real
+search quality.**
+
+The candidate has been reverted on this branch. The actual `getRandomLevel()`
+bug remains real, confirmed, and worth fixing — but only paired with a
+proper diversification-aware neighbor-selection heuristic, which is a
+larger, two-part change than tonight's "keep the patch small" budget
+allows, and deserves its own fresh baseline/candidate evaluation and
+adversarial critique on a future memory-DEEP night.
 
 ## Benchmarks
 
-No new benchmark corpus needed — the fix is verified by a direct
-statistical test of the function's own output distribution against the
-closed-form theoretical distribution (geometric, from the standard HNSW
-level-assignment formula), not by an external workload corpus. The
-pre-existing memory-eviction corpus (`.harness/bench-memory-eviction-2026-11-18.json`)
+The pre-existing memory-eviction corpus (`.harness/bench-memory-eviction-2026-11-18.json`)
 was independently re-run for the periodic corpus-fairness check (STEP 10)
 required because it was authored by the same hypothesis it evaluates:
 the underlying `quality`/retention metric reproduced bit-for-bit across 3
 reruns, but the evaluator's overall `fitness` ranking (which folds in a
 wall-clock `latency` term) did NOT — re-running the full 3-generation
 Darwin sweep three times produced three different "winning" `evictionScanWindow`
-values (32, then 16, then 64) purely from measurement noise on a 2000-3000-op
-in-process workload. This is disclosed as a real finding, not fixed tonight
-(see Recommended Next Steps) — it's also the concrete reason the cache-eviction
-promotion candidate scored low on measurability.
+values (32, then 16, then 64) purely from measurement noise. Disclosed as
+a real finding, not fixed tonight (see Recommended Next Steps).
+
+The existing `hnsw-quantization.test.ts` (Dream Cycle 2026-08-25) served,
+unintentionally, as tonight's real evaluation corpus for the reverted
+candidate — see "What Actually Happened" above.
 
 ## Evaluation
 
-Real evaluator: `vitest run` inside `v3/@claude-flow/memory`, plus `tsc --noEmit`.
-5 new tests (3 discriminating on the M=16 distribution shape/cap, 2 control
-on M=2-unchanged and search-correctness). Stash-isolated baseline (`git stash`
-on just `hnsw-index.ts`) fails both discriminating tests exactly as predicted
-(empirical mean 0.992 ≈ the old bug's implicit M=2 mean of 1; fraction-at-level-0
-0.509 ≈ 0.5, not 0.9375) → candidate 5/5. Full `@claude-flow/memory` suite:
-762/763 → 767/768 (+5, 0 regressions), the same 1 pre-existing environmental
-failure (`auto-memory-bridge.test.ts`, a chmod-as-root quirk, confirmed
-present identically on baseline) byte-identical both ways. `tsc --noEmit`
-0 errors both ways. Checked for other scripts exercising the changed file
-(2026-12-06 ledger lesson applied proactively) — `benchmarks/hnsw-indexing.bench.ts`
-has its own independent reimplementation (doesn't call the real `getRandomLevel`)
-and `benchmarks/hnsw-search.bench.ts` asserts nothing about level distribution;
-neither is affected. `node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high`
-clean (medium/low config findings only, 0 high, unrelated repo-wide config).
+**Original (incomplete) evaluation, pre-push:** 5 new tests on the
+level-generation function's own output (3 discriminating, 2 control), all
+passing; stash-isolated baseline failed the 2 discriminating tests as
+predicted; full `@claude-flow/memory` suite reported 0 regressions —
+**this run got lucky and did not surface the recall regression.**
+`tsc --noEmit` clean both ways. `mcp-scan --fail-on high` clean.
+
+**Corrected evaluation, post-CI-catch:** 40-trial recall sweep (see table
+above) shows a real, reproducible regression. Candidate reverted; `tsc
+--noEmit` and the full `@claude-flow/memory` suite are clean again on the
+reverted code (762/763, same 1 pre-existing environmental failure as
+before this session touched anything).
 
 ## Darwin Results
 
-Skipped. Binary correctness fix (reads an already-computed constant
-instead of ignoring it) with no tunable parameter — same precedent as
-every binary-guard fix in the ledger since 2026-11-14.
+Skipped. The attempted fix was a binary correctness change with no
+tunable parameter; moot now that it's reverted.
 
 ## SOTA Proof & Witness
 
-Evaluated: accepted, pending independent adversarial critique in progress
-at publication time (a fresh-context critic agent was commissioned before
-this gist was finalized; any post-critique caveats will land as a
-follow-up commit on this branch, per this repo's own established
-convention — see e.g. 2026-12-04's and 2026-12-11's ledger entries). See
-Evaluation section above for the evidence gathered so far: 5/5 new
-discriminating+control tests, stash-isolated baseline fails the 2
-discriminating tests exactly as predicted, full `@claude-flow/memory`
-suite 767/768 (+5, 0 regressions, 1 pre-existing unrelated environmental
-failure byte-identical both ways), `tsc --noEmit` clean both ways,
-`mcp-scan --fail-on high` clean. Darwin skipped (binary guard, no tunable
-parameter). Reward-hack check: manual diff/test review plus `mcp-scan`,
-clean.
+Evaluated: **REJECTED**, after an initial incomplete-evaluation ACCEPT
+was caught and corrected by CI within this same session, before any human
+review. Independent adversarial critique (a separate fresh-context agent)
+had already reproduced the stash-isolated baseline and the math derivation
+and flagged, as a disclosed-not-measured caveat, exactly the risk that
+then materialized: "whether the taller M=16 graphs this fix now produces
+change recall/memory/perf at production scale... not a substitute for
+running the repo's own benchmark suite." That caveat was correct and
+is the reason this verdict changed. Reward-hack check: clean (`mcp-scan`,
+manual review) — this was a genuine evaluation gap, not gaming.
 
 Session commit: c509778f9c44eae601d848232682de4aa850a4b1
 Branch: dream/2026-12-13-memory
-Evaluation receipt: `v3/@claude-flow/memory/src/hnsw-level-generation.test.ts` (5 tests, 3 discriminating/2 control)
-Flywheel evidence: no local `.claude-flow/flywheel/` store in this checkout (confirmed absent, same as 2026-12-12) — evidence retained via this gist, the issue, and the PR instead
-Darwin lineage: none (skipped — binary correctness fix, no tunable parameter)
-Report SHA256: df7109bfab217950b1bc6b32ddebc894e62558611cd3e2b9847b5cca5a9cdf8a
-Witness stamp: 8d9cd829a8092d558cb3ddbfdd0dfc462a5df8d64faebe7a6b353d326956e476
+Evaluation receipt: 40-trial recall sweep (table above), reproducible via `scripts/` (see Recommended Next Steps #4)
+Flywheel evidence: no local `.claude-flow/flywheel/` store in this checkout — evidence retained via this gist, the issue, and the PR instead
+Darwin lineage: none (skipped)
+Report SHA256: 7e25519a915faa3b536ded0d5b4aae13cde6cf9cb619dbf5a6a24a865b90db4c
+Witness stamp: 4007e11c5b6151765ccd1a9d9a66d1b27deee8750dd6de23b5ece1d91138c60c
 
 Verifier procedure: fetch this gist raw, compute SHA256, concatenate with
 the session commit above, compute SHA256 again; the result must equal
 the witness stamp above. (As with every prior night's gist, this hash was
 computed on the file as it stood immediately before this Witness section
-was filled in with its own final values — a documented, self-disclosed
-limitation of the scheme, not unique to tonight.)
+was filled in with its own final values.)
 
 ## Recommended Next Steps
 
-1. Decide (human-gated) whether to broaden `CacheManager`'s eviction
+1. **Primary recommendation**: a future memory-DEEP night should implement
+   `getRandomLevel()`'s `levelMult` fix together with a proper
+   diversification-aware `selectNeighbors()` (Malkov & Yashunin Algorithm 4)
+   as one paired change, with its own fresh recall-sweep evaluation (reuse
+   the 40-trial harness from tonight) before claiming ACCEPT.
+2. Add a seeded-PRNG option to `HNSWIndex` (or at least to `getRandomLevel()`)
+   so future recall/level-distribution tests aren't themselves subject to
+   unseeded-`Math.random()` flakiness — this would have caught tonight's
+   regression locally before push, not after.
+3. Decide (human-gated) whether to broaden `CacheManager`'s eviction
    benchmark beyond one synthetic Zipfian trace before revisiting the
    `frequencyWeight=0.85` promotion a 4th time — or move toward an
-   adaptive/decayed frequency signal (closer to W-TinyLFU/Redis `allkeys-lfu`)
-   instead of a fixed scalar one sweep away from the measured safety cliff.
-2. Remove or correct the `arXiv:2603.10032` ("HTM-EAR") citation in
-   `cache-manager.ts:428` and `cache-manager-frequency-eviction.test.ts:5` —
-   it does not appear to resolve to a real paper; replace with an honest
-   framing (this repo's own empirical Darwin result, not external literature).
-3. Harden `scripts/bench-cache-eviction.mts`'s fitness function to average
-   `opsPerSec`/`latency` over multiple trials (or drop wall-clock latency
-   from winner-selection when quality is tied) before it's used again to
-   pick a Darwin winner — tonight's rerun showed its current single-sample
-   latency term is noisy enough to flip which `evictionScanWindow` value
-   "wins" across identical reruns, even though the quality/retention metric
-   itself is fully reproducible.
+   adaptive/decayed frequency signal instead of a fixed scalar one sweep
+   from the measured safety cliff.
+4. Harden `scripts/bench-cache-eviction.mts`'s fitness function to average
+   `opsPerSec`/`latency` over multiple trials before it's trusted to pick
+   a Darwin winner again; and remove/correct the likely-fabricated
+   `arXiv:2603.10032` citation in `cache-manager.ts`/its test.

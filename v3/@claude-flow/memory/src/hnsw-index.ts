@@ -868,20 +868,12 @@ export class HNSWIndex extends EventEmitter {
     };
   }
 
-  /**
-   * Malkov & Yashunin (2016) §4.1 level-assignment formula:
-   * level = floor(-ln(U) * mL), where mL = 1/ln(M) is `this.levelMult`,
-   * already computed in the constructor from the configured `M`. Previously
-   * this used a fixed p=0.5 coin-flip loop that never read `levelMult`,
-   * which is mathematically equivalent to the formula above with a hardcoded
-   * mL = 1/ln(2) — i.e. it always behaved as if M were 2, regardless of the
-   * configured M (at the production M=16 default, ~4x the intended mean
-   * level: ln(16)/ln(2) = 4). `1 - Math.random()` keeps the sample in (0, 1]
-   * so `Math.log()` never sees exactly 0.
-   */
   private getRandomLevel(): number {
-    const level = Math.floor(-Math.log(1 - Math.random()) * this.levelMult);
-    return Math.min(level, 16);
+    let level = 0;
+    while (Math.random() < 0.5 && level < 16) {
+      level++;
+    }
+    return level;
   }
 
   private async insertNode(node: HNSWNode): Promise<void> {
