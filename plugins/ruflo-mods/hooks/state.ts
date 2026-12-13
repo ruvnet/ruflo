@@ -11,6 +11,7 @@ import { loopLine, loopSegment, loopState, type LoopState } from './loop/status'
 import { snapshotLine, snapshotState, type SnapshotState } from './compact-snapshot/snapshot'
 import type { RouteResult } from './route/route-task'
 import { writeWithoutLinks, type WriteHost } from './files'
+import { watchReport, watchState, type WatchState } from './watch'
 import { createDelegateState, type ContextDelegateState } from './context-delegate/stats'
 
 /**
@@ -61,6 +62,8 @@ export type ModState = {
   rollup: RollupState
   /** The verified-outcome learning loop (#4581, ADR-502): off unless the learningLoop option is on. */
   loop: LoopState
+  /** Watchers (ADR-548): off unless the watchers option is on. */
+  watch: WatchState
   /** Automatic context delegation (ADR-522): off unless the contextDelegation option is observe or enforce. */
   contextDelegate: ContextDelegateState
   /** Other mods' status segments, by id (`$.ruflo.segment`). */
@@ -98,6 +101,7 @@ export function createState(): ModState {
     grounding: groundingState(),
     rollup: rollupState(),
     loop: loopState(),
+    watch: watchState(),
     contextDelegate: createDelegateState(),
     segments: new Map(),
     draw: () => undefined,
@@ -212,6 +216,7 @@ export function report(s: ModState): string {
     `  grounding:   ${groundingLine(s.grounding)}`,
     `  sessions:    ${s.rollup.enabled ? ledgerLines(s.rollup.recent).join('\n               ') : 'off (set the sessionRollup option)'}`,
     `  loop:        ${loopLine(s.loop)}`,
+    `  watchers:    ${watchReport(s.watch)}`,
     `  segments:    ${segments.join(', ') || 'none'}`,
     `  guidance:    ${s.guidance.status}; ${s.guidance.saved} unverified observation(s), ${s.guidance.pending.length} pending, ${s.guidance.dropped} dropped`,
   ]

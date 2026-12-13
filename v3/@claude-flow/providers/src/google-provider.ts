@@ -57,6 +57,8 @@ interface GeminiResponse {
     promptTokenCount: number;
     candidatesTokenCount: number;
     totalTokenCount: number;
+    /** Subset of promptTokenCount that hit Gemini's context cache. */
+    cachedContentTokenCount?: number;
   };
 }
 
@@ -104,16 +106,33 @@ export class GoogleProvider extends BaseProvider {
         promptCostPer1k: 0.00125,
         completionCostPer1k: 0.005,
         currency: 'USD',
+        // ~90% cached-input discount, the rate observed consistently across
+        // 3 independent CURRENT (2.5+-generation) Gemini tiers on the live
+        // pricing page (aistudio.google.com/docs/pricing, checked 2026-12-10).
+        // Google's docs show this discount is generation-dependent: 90% for
+        // 2.5+-generation models but only 75% for the 2.0 generation — and
+        // this model ID predates even the 2.0 generation, so 90% may be
+        // mildly optimistic (overstate the discount) for this specific ID.
+        // This exact ID is no longer listed on the live pricing page at all
+        // (likely retired); this is the best cross-tier-consistent evidence
+        // available, not a rate independently confirmed for this ID — see
+        // dream-cycle 2026-12-10 gist for the full disclosure. Still strictly
+        // better than the pre-fix 0%-discount (full-rate) behavior either way.
+        cachedPromptCostPer1k: 0.000125,
       },
       'gemini-1.5-flash': {
         promptCostPer1k: 0.000075,
         completionCostPer1k: 0.0003,
         currency: 'USD',
+        // Same ~90% cross-tier-consistent rate and disclosure as gemini-1.5-pro above.
+        cachedPromptCostPer1k: 0.0000075,
       },
       'gemini-pro': {
         promptCostPer1k: 0.0005,
         completionCostPer1k: 0.0015,
         currency: 'USD',
+        // Same ~90% cross-tier-consistent rate and disclosure as gemini-1.5-pro above.
+        cachedPromptCostPer1k: 0.00005,
       },
     },
   };
@@ -372,7 +391,26 @@ export class GoogleProvider extends BaseProvider {
         },
       }));
 
-    const promptCost = (data.usageMetadata.promptTokenCount / 1000) * pricing.promptCostPer1k;
+    // Gemini reports cached tokens as a SUBSET of promptTokenCount (not
+    // additive, unlike Anthropic's cache_creation/cache_read fields) — same
+    // subset shape as OpenAI's prompt_tokens_details.cached_tokens, billed at
+    // a per-model discount when the model's discount rate is on file; falls
+    // back to the full promptCostPer1k rate otherwise (today's behavior).
+    const rawCachedTokens = data.usageMetadata.cachedContentTokenCount;
+    // Clamp defensively for cost math: a malformed/future response reporting
+    // cachedContentTokenCount outside [0, promptTokenCount] must never drive
+    // the uncached term negative or bill more than promptTokenCount total.
+    // The raw value is still reported as-is in `usage.cachedPromptTokens`
+    // below for visibility.
+    const cachedTokens = Math.min(
+      Math.max(0, rawCachedTokens ?? 0),
+      data.usageMetadata.promptTokenCount
+    );
+    const cachedPromptCostPer1k = pricing.cachedPromptCostPer1k ?? pricing.promptCostPer1k;
+    const uncachedPromptTokens = data.usageMetadata.promptTokenCount - cachedTokens;
+    const promptCost =
+      (uncachedPromptTokens / 1000) * pricing.promptCostPer1k +
+      (cachedTokens / 1000) * cachedPromptCostPer1k;
     const completionCost =
       (data.usageMetadata.candidatesTokenCount / 1000) * pricing.completionCostPer1k;
 
@@ -386,6 +424,7 @@ export class GoogleProvider extends BaseProvider {
         promptTokens: data.usageMetadata.promptTokenCount,
         completionTokens: data.usageMetadata.candidatesTokenCount,
         totalTokens: data.usageMetadata.totalTokenCount,
+        ...(rawCachedTokens !== undefined ? { cachedPromptTokens: rawCachedTokens } : {}),
       },
       cost: {
         promptCost,

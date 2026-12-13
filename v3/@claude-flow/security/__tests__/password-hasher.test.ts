@@ -19,7 +19,7 @@ describe('PasswordHasher', () => {
   let hasher: PasswordHasher;
 
   beforeEach(() => {
-    hasher = new PasswordHasher({ rounds: 12 });
+    hasher = new PasswordHasher({ rounds: 12, algorithm: 'bcrypt' });
   });
 
   describe('Configuration', () => {

@@ -57,11 +57,11 @@ describe('CLI removal of default memory and its AgentDB mirror', () => {
     vi.stubEnv('CLAUDE_FLOW_ENCRYPT_AT_REST', '1');
     vi.stubEnv('CLAUDE_FLOW_ENCRYPTION_KEY', '11'.repeat(32));
     writeFileRestricted(primary, readFileSync(primary), { encrypt: true });
-    expect(readFileSync(primary).subarray(0, 4).toString()).toBe('RFE1');
+    expect(readFileSync(primary).subarray(0, 4).toString()).toBe('RFE2');
     expect(readFileSync(mirror).subarray(0, 16).toString()).toBe('SQLite format 3\0');
     expect((await invoke(command === 'preview' ? 'purge' : command, { dryRun: command === 'preview' })).success).toBe(true);
     // Inspect raw bytes before any list helper can rewrite schema metadata.
-    expect(readFileSync(primary).subarray(0, 4).toString()).toBe('RFE1');
+    expect(readFileSync(primary).subarray(0, 4).toString()).toBe('RFE2');
     expect(readFileSync(mirror).subarray(0, 16).toString()).toBe('SQLite format 3\0');
     // Open the native file directly with SQLite, bypassing the decrypting reader.
     const SQL = await (await import('sql.js')).default();

@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-ruvector`.
 
+## 0.4.2 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.4.1 — 2026-11-06
 - feat: pin ruvector 0.3.12 → 0.3.13 (smoke 14/14). Documents `diskann build|search` and the `diskann_build`/`diskann_search` MCP tools (verified with a build + search round trip), RaBitQ-backed hook recall above `RUVECTOR_RABITQ_THRESHOLD` (default 5000), the `ruvector add` extras with their library entry points, and the 0.3.13 security moves (`@ruvector/attention` ^2.2.3, GHSA-p62c-q7fc-qmg9; `@ruvector/sona` ^0.1.11)
 - fix: the agent listed `sona_*`, `attention_*` and `gnn_*` MCP tools the server never registered; they are CLI-only. MCP tool count is 118 from `tools/list` (`mcp tools` prints 97). Drops the `benchmark` "Missing field 'dimensions'" limitation, which no longer reproduces

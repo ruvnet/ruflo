@@ -76,6 +76,7 @@ export function sharedMemoryAndLearning(cli: string = DEFAULT_CLI): string {
 ${cli} memory search --query "[task keywords]" --namespace patterns
 ${cli} hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash

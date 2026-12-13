@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.7 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.3.6 — 2026-11-04
 - fix: `observe-trace` writes its execution-flow summary from the spans itself, and no longer calls `agentdb_context-synthesize`, which summarizes validated task episodes and answers `no-eligible-episodes` for trace spans (#4691, thanks @sparkling)
 

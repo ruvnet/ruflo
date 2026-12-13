@@ -82,6 +82,11 @@ describe('stats describes the selected store', () => {
     expect(result.data.storage.location).toBe(selected);
   });
 
+  it('counts entries with embeddings as vectors in JSON output', async () => {
+    const result = await run({ path: selected }) as any;
+    expect(result.data.entries).toEqual({ total: 2, vectors: 1, text: 1 });
+  });
+
   it('reports unavailable stores as a failed command, including JSON mode', async () => {
     mocks.list.mockResolvedValue({ success: false, entries: [], total: 0, error: 'read refused' });
     const result = await run({ path: selected });

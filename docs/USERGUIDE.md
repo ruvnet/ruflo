@@ -6362,6 +6362,42 @@ const consensus = calculateSecurityConsensus(assessments);
 | Audit security events | Regular review | `security defend --stats` |
 | Update patterns | Pull from store | `transfer-store download --name security-essentials` |
 
+### Encrypted stores and the appliance key vault (3.85.3+)
+
+Ruflo can encrypt its local stores (memory database, sessions, terminal logs) at rest. It is off until you turn it on:
+
+```bash
+export CLAUDE_FLOW_ENCRYPT_AT_REST=1
+export CLAUDE_FLOW_ENCRYPTION_KEY=$(openssl rand -hex 32)   # keep this safe: lose it, lose the data
+npx ruflo@latest doctor                                     # confirms the gate and key are valid
+```
+
+| Topic | What to know |
+|-------|--------------|
+| Format | New files are written as `RFE2` (AES-256-GCM, separate keys for encryption and key-id derived from your master key, header bound to the data so tampering is detected). Existing `RFE1` files still open; they are rewritten as `RFE2` the next time they are saved. |
+| Rollback | `export CLAUDE_FLOW_ENCRYPT_FORMAT=rfe1` makes Ruflo write the old format. Use it only if an older Ruflo (before 3.85.3) must read the same files. |
+| Wrong key | A key that does not match the file stops with a clear "key id mismatch" error instead of returning garbage. |
+| Rotating a key | The library exposes `rotateBlob(blob, oldKey, newKey)`; it re-encrypts one file without exposing the plaintext on disk. |
+
+**Appliance key vault.** `ruflo appliance build --api-keys <file>` embeds your API keys in the image, encrypted with a passphrase (scrypt, 128 MiB cost, AES-256-GCM). You must supply the passphrase:
+
+```bash
+ruflo appliance build --api-keys keys.json --vault-passphrase "<long passphrase>"
+# or: export RVFA_VAULT_PASSPHRASE="<long passphrase>"
+```
+
+The same passphrase unlocks the vault when the appliance runs. A wrong passphrase, or a tampered image, stops the run with an error. Builds made before 3.85.3 generated a random passphrase and threw it away, so those vaults cannot be opened; rebuild them.
+
+**Post-quantum building blocks (3.85.4+).**
+
+| Feature | What it does | How to use it |
+|---------|--------------|---------------|
+| Hybrid RVFA signatures | Adds an Ed25519 + ML-DSA-65/87 envelope next to the normal signature. Old verifiers ignore it. | `RvfaSigner.signAppliance(path, by, hybridKey)`; verify with `verifyAppliance(path, { hybridPublicKey, policy })`. `policy: 'either'` while publishers roll out, `'both'` once they have. |
+| Hybrid key exchange | X25519 + ML-KEM-768/1024; the session key stays safe unless both are broken. | Federation handshake (3.85.5+, opt-in): pass `handshakeKem: createFederationKem({ required: true })` in the plugin config. `required` refuses peers that skip the exchange. A stripped or swapped ciphertext fails the signature check. |
+| Argon2id passwords | `PasswordHasher` hashes new passwords with Argon2id (64 MiB, 3 passes, ~350 ms). bcrypt hashes still verify; `needsRehash()` flags them. | `new PasswordHasher({ algorithm: 'bcrypt' })` keeps the old behaviour. |
+
+Design notes and the roadmap (hybrid ML-DSA signing, ML-KEM key exchange, Argon2id) are in `v3/docs/adr/ADR-547-cryptographic-hardening-and-pq-migration.md`.
+
 </details>
 
 ---

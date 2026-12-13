@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.5 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.3.4 — 2026-11-05
 - feat: README documents the two new places aidefence's detector runs: AgentDB 3.4's opt-in `AGENTDB_INJECTION_GUARD=warn|block` on memory writes, and agentic-flow 3.2's `prompt_injection_scan` MCP tool (with `ecosystem_status` for the active engine and policy). Links the `injection-defense` skill from `ruflo init` instead of duplicating it
 

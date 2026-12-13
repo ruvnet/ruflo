@@ -69,6 +69,10 @@ Three deliberate omissions in `signing-key.mjs`, each one load-bearing:
 
 Anything shaped like key material is scrubbed from errors and logs by `redact()`.
 
+## Rate limiting
+
+Writes and reads are limited to 60 requests a minute per client address, counted in each instance's memory (so the ceiling is 60 times the instance count, `maxScale` 3 on the deployed service). The address is the last `X-Forwarded-For` entry, the one Cloud Run appends; the first is whatever the caller sent and is never used. Behind a load balancer you own, set `CGF_PROXY_HOPS` to the number of proxies in front of Cloud Run. This is a flood brake, not a quota: put Cloud Armor or a load balancer limit in front of the service if you need a hard cap.
+
 ## Deploy
 
 ```bash

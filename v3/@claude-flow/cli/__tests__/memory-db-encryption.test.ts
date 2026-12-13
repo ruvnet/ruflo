@@ -30,7 +30,7 @@ import {
   readFileMaybeEncrypted,
   writeFileRestricted,
 } from '../src/fs-secure.js';
-import { MAGIC, isEncryptedBlob } from '../src/encryption/vault.js';
+import { MAGIC_V2, isEncryptedBlob } from '../src/encryption/vault.js';
 
 const SAVED_ENV: Record<string, string | undefined> = {};
 function saveEnv(...names: string[]) {
@@ -100,11 +100,11 @@ describe('memory-initializer DB encryption (ADR-096 Phase 4)', () => {
       process.env.CLAUDE_FLOW_ENCRYPTION_KEY = randomBytes(32).toString('hex');
     });
 
-    it('writes a blob that starts with the RFE1 magic, NOT the SQLite header', () => {
+    it('writes a blob that starts with the RFE2 magic (ADR-547), NOT the SQLite header', () => {
       const db = makeSyntheticDbBuffer();
       writeFileRestricted(dbPath, db, { encrypt: true });
       const onDisk = readFileSync(dbPath);
-      expect(onDisk.subarray(0, 4)).toEqual(MAGIC);
+      expect(onDisk.subarray(0, 4)).toEqual(MAGIC_V2);
       // Critical: the SQLite header must NOT appear at offset 0 — the
       // encryption ran and replaced the on-disk bytes.
       expect(onDisk.subarray(0, 16).toString('utf-8')).not.toBe('SQLite format 3\0');

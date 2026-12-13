@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.7 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.3.6 — 2026-10-14
 - fix: the README, command, git-specialist agent and diff-analyze skill now say `analyze_diff-reviewers` suggests reviewer roles from file paths and risk, not people from history, and does not read CODEOWNERS (#4163, thanks @rudycelekli)
 

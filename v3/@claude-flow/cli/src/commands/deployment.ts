@@ -317,6 +317,11 @@ const rollbackCommand: Command = {
       }
 
       const targetVersion = ctx.flags['version'] ? String(ctx.flags['version']) : null;
+      const steps = ctx.flags['steps'] === undefined ? 1 : Number(ctx.flags['steps']);
+      if (!targetVersion && (!Number.isInteger(steps) || steps < 1)) {
+        output.printError('--steps must be a positive integer');
+        return { success: false, exitCode: 1 };
+      }
       const state = loadDeploymentState(ctx.cwd);
 
       // Find deployments for this environment in reverse chronological order
@@ -324,8 +329,12 @@ const rollbackCommand: Command = {
         .filter(r => r.environment === envName && r.status === 'deployed')
         .reverse();
 
-      if (envHistory.length < 2 && !targetVersion) {
-        output.printWarning('No previous deployment to rollback to');
+      if (envHistory.length <= steps && !targetVersion) {
+        output.printWarning(
+          envHistory.length < 2
+            ? 'No previous deployment to rollback to'
+            : `Only ${envHistory.length - 1} previous deployment(s) to rollback to, cannot go back ${steps}`,
+        );
         return { success: false, exitCode: 1 };
       }
 
@@ -338,8 +347,8 @@ const rollbackCommand: Command = {
           return { success: false, exitCode: 1 };
         }
       } else {
-        // Rollback to the deployment before the most recent one
-        rollbackTo = envHistory[1];
+        // Rollback `steps` deployments before the most recent one (default 1)
+        rollbackTo = envHistory[steps];
       }
 
       // Mark current active deployment for this env as rolled-back

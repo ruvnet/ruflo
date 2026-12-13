@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { MCPTool } from './types.js';
 import { validateIdentifier, validateText } from './validate-input.js';
+import { KNOWN_MODELS, knownDimension } from '../memory/embedding-config.js';
 
 // Configuration paths
 const CONFIG_DIR = '.claude-flow';
@@ -70,7 +71,16 @@ function loadConfig(): EmbeddingsConfig | null {
   try {
     const path = getConfigPath();
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf-8'));
+      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<EmbeddingsConfig>;
+      // #5315 — a hand-written minimal config (just `model`/`dimension`, the
+      // shape memory/embedding-config.ts reads) omits `neural`/`hyperbolic`
+      // entirely. Every reader below assumes both objects exist, so backfill
+      // them here once rather than guard every call site.
+      return {
+        ...parsed,
+        hyperbolic: parsed.hyperbolic ?? { enabled: false, curvature: -1, epsilon: 1e-15, maxNorm: 1 - 1e-5 },
+        neural: parsed.neural ?? { enabled: false, driftThreshold: 0.3, decayRate: 0.01 },
+      } as EmbeddingsConfig;
     }
   } catch {
     // Return null on error
@@ -81,6 +91,23 @@ function loadConfig(): EmbeddingsConfig | null {
 function saveConfig(config: EmbeddingsConfig): void {
   ensureConfigDir();
   writeFileSync(getConfigPath(), JSON.stringify(config, null, 2), 'utf-8');
+}
+
+function validateEmbeddingModelId(model: unknown): string | null {
+  if (typeof model !== 'string' || model.length === 0) {
+    return 'model must be a non-empty Hugging Face model ID';
+  }
+  if (model.includes('..')) {
+    return 'model must not contain ".."';
+  }
+  const segment = '[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?';
+  if (!new RegExp(`^${segment}(?:/${segment})?$`).test(model)) {
+    return 'model must be a bare name or owner/name using only letters, digits, "-", "_", and "."';
+  }
+  if (model.split('/').some(part => part.length > 96)) {
+    return 'model owner and name segments must each be at most 96 characters';
+  }
+  return null;
 }
 
 // Real ONNX embedding generation via memory-initializer
@@ -214,9 +241,14 @@ export const embeddingsTools: MCPTool[] = [
       properties: {
         model: {
           type: 'string',
-          description: 'ONNX model ID',
-          enum: ['Xenova/all-MiniLM-L6-v2', 'Xenova/all-mpnet-base-v2'],
+          description: 'Hugging Face feature-extraction model ID. Known presets: Xenova/all-MiniLM-L6-v2 (384), Xenova/all-mpnet-base-v2 (768), Xenova/bge-small-en-v1.5 (384), Xenova/paraphrase-multilingual-MiniLM-L12-v2 (384). Models such as e5 and LaBSE can give unrelated pairs higher similarity than MiniLM, which can cause false graph edges or merges at the tuned thresholds.',
+          maxLength: 193,
           default: 'Xenova/all-MiniLM-L6-v2',
+        },
+        dimension: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Embedding output dimension. Required for models not in the known preset table.',
         },
         hyperbolic: {
           type: 'boolean',
@@ -241,7 +273,45 @@ export const embeddingsTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
-      const model = (input.model as string) || 'Xenova/all-MiniLM-L6-v2';
+      const modelInput = input.model === undefined ? 'Xenova/all-MiniLM-L6-v2' : input.model;
+      const modelError = validateEmbeddingModelId(modelInput);
+      if (modelError) {
+        return { success: false, error: `Invalid embedding model: ${modelError}.` };
+      }
+      const model = modelInput as string;
+      const modelLower = model.toLowerCase();
+      const exactKnownModel = KNOWN_MODELS.find(({ id }) => {
+        const idLower = id.toLowerCase();
+        return idLower === modelLower || (!model.includes('/') && idLower.split('/').pop() === modelLower);
+      });
+      if (!model.includes('/') && exactKnownModel === undefined) {
+        return {
+          success: false,
+          error: `Invalid embedding model: model "${model}" must use owner/name because it is not a known preset.`,
+        };
+      }
+
+      const requestedDimension = input.dimension;
+      if (requestedDimension !== undefined &&
+          (typeof requestedDimension !== 'number' || !Number.isInteger(requestedDimension) || requestedDimension <= 0)) {
+        return { success: false, error: 'Invalid dimension: dimension must be a positive integer.' };
+      }
+
+      const knownModelDimension = knownDimension(model);
+      if (exactKnownModel !== undefined && requestedDimension !== undefined && requestedDimension !== exactKnownModel.dimension) {
+        return {
+          success: false,
+          error: `Invalid dimension: model "${model}" has a fixed output size of ${exactKnownModel.dimension}.`,
+        };
+      }
+      if (knownModelDimension === undefined && requestedDimension === undefined) {
+        return {
+          success: false,
+          error: `Invalid dimension: dimension is required for model "${model}" because ruflo does not know its output size.`,
+        };
+      }
+
+      const dimension = requestedDimension ?? knownModelDimension as number;
       const hyperbolic = input.hyperbolic !== false;
       const curvature = (input.curvature as number) || -1;
       const cacheSize = (input.cacheSize as number) || 256;
@@ -259,7 +329,6 @@ export const embeddingsTools: MCPTool[] = [
         };
       }
 
-      const dimension = model.includes('mpnet') ? 768 : 384;
       const modelPath = resolve(join(CONFIG_DIR, MODELS_DIR));
 
       // Create models directory
@@ -956,6 +1025,14 @@ export const embeddingsTools: MCPTool[] = [
       const ruvectorEnabled = config.neural.ruvector?.enabled ?? false;
       const backendProbe = await generateRealEmbedding('ruflo embedding backend probe', config.dimension);
       const semanticGrounded = backendProbe.backend === 'onnx';
+      // #5347/#5348: say why the model did not load, not just 'mock'.
+      let modelLoadError: unknown;
+      if (!semanticGrounded) {
+        try {
+          const { getLocalEmbeddingFailure } = await import('../memory/memory-initializer.js');
+          modelLoadError = getLocalEmbeddingFailure() ?? undefined;
+        } catch { /* initializer unavailable */ }
+      }
 
       return {
         success: true,
@@ -986,6 +1063,7 @@ export const embeddingsTools: MCPTool[] = [
         initializedAt: config.initialized,
         embeddingBackend: backendProbe.backend,
         semanticGrounded,
+        ...(modelLoadError ? { modelLoadError } : {}),
         warning: semanticGrounded
           ? undefined
           : 'Hash fallback is active. Similarity scores are deterministic but not semantically meaningful.',

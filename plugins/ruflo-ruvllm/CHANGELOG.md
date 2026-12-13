@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.1 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.4.0 — 2026-11-05
 - feat: new `ruvllm-runtime` skill: which of `@ruvector/ruvllm-wasm` (the `ruvllm_*` MCP tools), `@ruvector/ruvllm` ^4.1.0 (native SonaCoordinator / LoraAdapter / TrainingPipeline runtime and the `ruvllm` CLI) and `@ruvector/ruvllm-gpu-loop` 1.1.x (GPU experiments, `ruvllm gpu …`) a job needs, how `ruvllm_status` reports each, and how to spot the broken 4.0.x publish
 - fix: the README documents the native runtime install (`@ruvector/ruvllm@^4.1.0`, never 4.0.x) next to the WASM add-on, links the CLI's `lora-learning` skill, and no longer says ruflo-ruvector pins ruvector 0.2.25 (it pins 0.3.12)

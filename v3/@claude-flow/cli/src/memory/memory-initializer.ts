@@ -26,12 +26,15 @@ import { readFileMaybeEncrypted, writeDbImagePreservingFormat, writeFileAtomic, 
 import {
   _resetEmbeddingConfigCache,
   DEFAULT_EMBEDDING_DIMENSION,
+  canUseBundledMiniLm,
   resolveEffectiveEmbeddingConfig,
   resolveEmbeddingConfig,
 } from './embedding-config.js';
 import { restoreMemoryDbFromBackup } from '../services/memory-backup.js';
 import { validateIdentifier } from '../mcp-tools/validate-input.js';
 import { resolveModelCacheDir } from './model-cache-dir.js';
+import { prefetchModelWeights } from './model-prefetch.js';
+import { classifyTransformersImportError } from './onnx-platform.js';
 
 /**
  * ADR-323 — typed memory provenance. Distinguishes WHO/WHAT wrote a memory
@@ -881,12 +884,14 @@ export async function reconcileHNSWIndex(dbPath?: string): Promise<number> {
 export async function addToHNSWIndex(
   id: string,
   embedding: number[],
-  entry: HNSWEntry
+  entry: HNSWEntry,
+  /** The stored row's tags and expiry, so the AgentDB mirror keeps them. */
+  row?: { tags: string[]; expiresAt: number | null }
 ): Promise<boolean> {
   // ADR-053: Try AgentDB v3 bridge first
   const bridge = await getBridge();
   if (bridge) {
-    const bridgeResult = await bridge.bridgeAddEmbedding(id, embedding, entry);
+    const bridgeResult = await bridge.bridgeAddEmbedding(id, embedding, { ...entry, ...row });
     if (bridgeResult === true) return true;
   }
 
@@ -2344,6 +2349,45 @@ let embeddingModelState: EmbeddingModel | null = null;
 let bridgeEmbeddingInfo: { dimensions: number } | null = null;
 
 /**
+ * #5347/#5348: why the local transformers.js chain did not produce a model on
+ * the last attempt. Surfaced by embeddings_status instead of a bare 'mock'.
+ */
+export interface LocalEmbeddingFailure {
+  stage: 'import' | 'download' | 'pipeline';
+  message: string;
+  at: string;
+}
+let lastLocalEmbeddingFailure: LocalEmbeddingFailure | null = null;
+const warnedLocalEmbeddingFailures = new Set<string>();
+
+function recordLocalEmbeddingFailure(stage: LocalEmbeddingFailure['stage'], message: string): void {
+  lastLocalEmbeddingFailure = { stage, message, at: new Date().toISOString() };
+  // stderr only (stdout is the MCP stdio channel); once per distinct message.
+  const key = `${stage}:${message}`;
+  if (!warnedLocalEmbeddingFailures.has(key)) {
+    warnedLocalEmbeddingFailures.add(key);
+    console.warn(`[ruflo] embedding model unavailable (${stage}): ${message}`);
+  }
+}
+
+function makeDownloadProgressLogger(model: string): (p: { bytes: number; total?: number }) => void {
+  let lastPct = -10;
+  return ({ bytes, total }) => {
+    if (!total) return;
+    const pct = Math.floor((bytes / total) * 100);
+    if (pct >= lastPct + 10) {
+      lastPct = pct;
+      console.error(`Downloading ${model}: ${pct}% (${(bytes / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB)`);
+    }
+  };
+}
+
+/** Last local-embedder failure, or null when the last attempt loaded a model. */
+export function getLocalEmbeddingFailure(): LocalEmbeddingFailure | null {
+  return lastLocalEmbeddingFailure;
+}
+
+/**
  * Lazy load ONNX embedding model
  * Only loads when first embedding is requested
  */
@@ -2422,9 +2466,9 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     root: process.cwd(),
     dbPaths: [memoryDbPath, path.join(path.dirname(memoryDbPath), 'agentdb-memory.db')],
   });
-  // The agentic-flow and ruvector fallbacks below bundle MiniLM only; using
-  // them for any other configured dimension would mix vector sizes.
-  const bundledMiniLmFits = embCfg.dimension === DEFAULT_EMBEDDING_DIMENSION;
+  // Both fallback packages bundle MiniLM only. A different 384-dimension
+  // model still produces vectors in a different space.
+  const bundledMiniLmFits = canUseBundledMiniLm(embCfg);
 
   try {
     // ADR-094: prefer @huggingface/transformers (clears protobufjs <7.5.5
@@ -2436,12 +2480,16 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     let pipelineFn: ((task: string, model?: string) => Promise<unknown>) | null = null;
     let transformersModule: Record<string, unknown> | null = null;
 
+    // #5347: keep the import error. On a platform with no onnxruntime-node
+    // binding (Intel Macs) @huggingface/transformers throws at import, and
+    // that must be reported rather than silently ending on the hash fallback.
+    let hfImportError: unknown = null;
     {
-      const tryLoad = async (specifier: string): Promise<Record<string, unknown> | null> => {
+      const tryLoad = async (specifier: string, onError?: (e: unknown) => void): Promise<Record<string, unknown> | null> => {
         try { return (await import(specifier)) as Record<string, unknown>; }
-        catch { return null; }
+        catch (e) { onError?.(e); return null; }
       };
-      const hf = await tryLoad('@huggingface/transformers');
+      const hf = await tryLoad('@huggingface/transformers', (e) => { hfImportError = e; });
       if (hf && typeof hf.pipeline === 'function') {
         pipelineFn = hf.pipeline as (t: string, m?: string) => Promise<unknown>;
         transformersSource = '@huggingface/transformers';
@@ -2453,6 +2501,18 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
           transformersSource = '@xenova/transformers';
           transformersModule = xen;
         }
+      }
+    }
+
+    // Recorded only if every branch below fails too: a bundled-MiniLM
+    // fallback that loads is a working embedder, not a failure to report.
+    let pendingFailure: { stage: LocalEmbeddingFailure['stage']; message: string } | null = null;
+    const hfDiagnosis = hfImportError ? classifyTransformersImportError(hfImportError) : null;
+    if (hfDiagnosis && hfDiagnosis.kind !== 'not-installed') {
+      if (!pipelineFn) {
+        pendingFailure = { stage: 'import', message: hfDiagnosis.message };
+      } else if (verbose) {
+        console.warn(`${hfDiagnosis.message} Using ${transformersSource} instead.`);
       }
     }
 
@@ -2478,7 +2538,31 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
         const env = transformersModule?.env as { cacheDir: string } | undefined;
         if (env) env.cacheDir = cacheDir;
 
-        const embedder = await pipelineFn('feature-extraction', embCfg.model);
+        // #5348: fetch the weights resumably into the library's own cache
+        // first. A failure here keeps the partial file for the next attempt
+        // and skips the pipeline, which would otherwise restart from byte 0.
+        let stage: LocalEmbeddingFailure['stage'] = 'download';
+        let embedder: unknown;
+        try {
+          const prefetch = await prefetchModelWeights({
+            modelId: embCfg.model,
+            cacheDir,
+            source: transformersSource,
+            env: env as Record<string, unknown> | undefined,
+            download: verbose
+              ? { onProgress: makeDownloadProgressLogger(embCfg.model) }
+              : undefined,
+          });
+          if (verbose && prefetch.status === 'skipped') {
+            console.log(`Model prefetch skipped (${prefetch.reason}); ${transformersSource} will fetch it.`);
+          }
+          stage = 'pipeline';
+          embedder = await pipelineFn('feature-extraction', embCfg.model);
+        } catch (err) {
+          pendingFailure = { stage, message: err instanceof Error ? err.message : String(err) };
+          throw err;
+        }
+        lastLocalEmbeddingFailure = null;
 
         embeddingModelState = {
           loaded: true,
@@ -2510,9 +2594,11 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     }
 
     // Fallback: Check for agentic-flow ReasoningBank embeddings (v3)
-    const reasoningBank = await import('agentic-flow/reasoningbank').catch(() => null);
+    const reasoningBank = bundledMiniLmFits
+      ? await import('agentic-flow/reasoningbank').catch(() => null)
+      : null;
 
-    if (bundledMiniLmFits && reasoningBank?.computeEmbedding) {
+    if (reasoningBank?.computeEmbedding) {
       if (verbose) {
         console.log('Loading agentic-flow ReasoningBank embedding model...');
       }
@@ -2528,6 +2614,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
         dimensions: 384,
         modelId: 'agentic-flow/all-MiniLM-L6-v2',
       };
+      lastLocalEmbeddingFailure = null;
 
       return {
         success: true,
@@ -2541,7 +2628,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     // v0.2.16: LoRA B=0 fix makes AdaptiveEmbedder safe (identity when untrained)
     // Note: isReady() returns false until first embed() call (lazy init), so we
     // skip the isReady() gate and verify with a probe embed instead.
-    const ruvector = await import('ruvector').catch(() => null);
+    const ruvector = bundledMiniLmFits ? await import('ruvector').catch(() => null) : null;
 
     if (ruvector?.initOnnxEmbedder) {
       try {
@@ -2563,6 +2650,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
               dimensions: probe.length || 384,
               modelId: 'ruvector/all-MiniLM-L6-v2',
             };
+            lastLocalEmbeddingFailure = null;
             return {
               success: true,
               dimensions: probe.length || 384,
@@ -2584,6 +2672,7 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
     // all) or retryable (a backend existed but init failed for an
     // environmental reason) degraded state, so a later call can re-attempt
     // real initialization once the condition is fixed.
+    if (pendingFailure) recordLocalEmbeddingFailure(pendingFailure.stage, pendingFailure.message);
     embeddingModelState = {
       loaded: true,
       model: null, // Will use simple hash-based fallback
@@ -3110,7 +3199,7 @@ export async function storeEntry(options: {
           key: options.key,
           namespace: ns,
           content: options.value,
-        }).catch(() => {});
+        }, { tags: options.tags ?? [], expiresAt: bridgeResult.expiresAt ?? null }).catch(() => {});
       }
       return bridgeResult;
     }
@@ -3159,6 +3248,7 @@ export async function storeEntry(options: {
 
     const id = `entry_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     const now = Date.now();
+    const expiresAt = ttl ? now + (ttl * 1000) : null;
 
     // Generate embedding if requested.
     // #2878: deliberately BEFORE the lock. Embedding generation can take
@@ -3243,7 +3333,7 @@ export async function storeEntry(options: {
           persistedProvenance,
           now,
           now,
-          ttl ? now + (ttl * 1000) : null
+          expiresAt
         ]);
       } catch (e) {
         // Don't leave the handle open (and the lock held) on a constraint
@@ -3267,7 +3357,7 @@ export async function storeEntry(options: {
         key,
         namespace,
         content: value
-      });
+      }, { tags, expiresAt });
     }
 
     return {

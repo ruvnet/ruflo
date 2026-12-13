@@ -25,6 +25,7 @@ plugins/ruflo-autopilot/tests/mod.test.ts
 plugins/ruflo-bbs-federation/tests/register.test.ts
 plugins/ruflo-browser/tests/register.test.ts
 plugins/ruflo-business-pods/tests/register.test.ts
+plugins/ruflo-chatgpt-federation/test/client-ip.test.mjs
 plugins/ruflo-chatgpt-federation/tests/register.test.ts
 plugins/ruflo-daa/tests/mod.test.ts
 plugins/ruflo-ddd/tests/mod.test.ts
@@ -62,6 +63,7 @@ plugins/ruflo-mods/tests/rollup.test.ts
 plugins/ruflo-mods/tests/route-judge.test.ts
 plugins/ruflo-mods/tests/route-translate.test.ts
 plugins/ruflo-mods/tests/toast.test.ts
+plugins/ruflo-mods/tests/watch.test.ts
 plugins/ruflo-music/tests/music-mod.test.ts
 plugins/ruflo-neural-trader/tests/trader-mod.test.ts
 plugins/ruflo-observability/tests/observe-mod.test.ts

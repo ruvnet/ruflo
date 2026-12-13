@@ -47,6 +47,7 @@
   },
   "dependencies": {
     "@noble/ed25519": "^2.1.0",
+    "@noble/hashes": "^2.0.1",
     "bcryptjs": "^3.0.3",
     "zod": "^4.6.7"
   },

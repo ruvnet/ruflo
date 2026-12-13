@@ -28,6 +28,8 @@ export type ModOptions = {
   readonly compactSnapshot: boolean
   readonly rureOffer: boolean
   readonly learningLoop: boolean
+  /** Watchers (ADR-548): timers, streams and a local webhook receiver that wake the session only on an event. */
+  readonly watchers: boolean
   readonly capabilityProbe: boolean
   readonly sessionRollup: boolean
   readonly sessionAttention: boolean
@@ -72,6 +74,7 @@ export function readOptions(options: PluginOptions | undefined): ModOptions {
     compactSnapshot: bool(o.compactSnapshot, true),
     rureOffer: bool(o.rureOffer, false),
     learningLoop: bool(o.learningLoop, true),
+    watchers: bool(o.watchers, false),
     capabilityProbe: bool(o.capabilityProbe, false),
     sessionRollup: bool(o.sessionRollup, false),
     sessionAttention: bool(o.sessionAttention, false),

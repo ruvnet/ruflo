@@ -138,7 +138,12 @@ export class RvfaRunner {
       if (options.passphrase && this.header.models.provider !== 'ruvllm') {
         const vault = tryExtract(this.reader, 'models');
         if (vault) {
-          const keys = await this.decryptVault(vault, options.passphrase);
+          let keys: Record<string, string> | null;
+          try {
+            keys = await this.decryptVault(vault, options.passphrase);
+          } catch (err) {
+            return fail((err as Error).message);
+          }
           if (keys) Object.assign(env, keys);
         }
       }
@@ -146,9 +151,10 @@ export class RvfaRunner {
       const args = [...this.header.boot.args];
       if (options.mode === 'mcp') args.push('--mcp', '--transport', 'stdio');
 
-      return spawnAsync(this.header.boot.entrypoint || 'node', [entryFile, ...args], {
+      const result = await spawnAsync(this.header.boot.entrypoint || 'node', [entryFile, ...args], {
         cwd: workDir, env, verbose: options.verbose,
       });
+      return result;
     } finally {
       await cleanup(workDir);
     }
@@ -195,7 +201,8 @@ export class RvfaRunner {
         return { ...build, stderr: `Docker build failed:\n${build.stderr}` };
       }
 
-      return spawnAsync('docker', ['run', '--rm', ...envFlags, imageName], { verbose: options.verbose });
+      const result = await spawnAsync('docker', ['run', '--rm', ...envFlags, imageName], { verbose: options.verbose });
+      return result;
     } finally {
       await cleanup(workDir);
     }
@@ -230,10 +237,11 @@ export class RvfaRunner {
     try {
       await mkdir(workDir, { recursive: true });
       await writeFile(join(workDir, 'verify.js'), verifyPayload);
-      return spawnAsync('node', [join(workDir, 'verify.js')], {
+      const result = await spawnAsync('node', [join(workDir, 'verify.js')], {
         cwd: workDir, verbose: options.verbose,
         env: { RVFA_APPLIANCE_NAME: this.header.name, RVFA_APPLIANCE_VERSION: this.header.appVersion },
       });
+      return result;
     } finally {
       await cleanup(workDir);
     }
@@ -257,26 +265,25 @@ export class RvfaRunner {
   // ── Private ───────────────────────────────────────────────
 
   /**
-   * Decrypt an API-key vault (AES-256-GCM).
-   * Layout: [16-byte IV][ciphertext][16-byte auth-tag]
-   * Key derived via PBKDF2 with salt = "rvfa-vault-{name}".
+   * Decrypt the API-key vault from the "models" section (ADR-547).
+   * The section is JSON; `vault.encrypted` is base64 of the RVK2 blob (or the
+   * legacy layout, which decryptApiKeys still reads). Returns null when there is
+   * no vault; throws on a wrong passphrase or tampering so the caller fails loudly.
    */
   private async decryptVault(payload: Buffer, passphrase: string): Promise<Record<string, string> | null> {
+    let section: { vault?: { encrypted?: string } | null };
     try {
-      const { createDecipheriv, pbkdf2Sync } = await import('node:crypto');
-      if (payload.length < 33) return null;
-
-      const iv = payload.subarray(0, 16);
-      const tag = payload.subarray(payload.length - 16);
-      const ciphertext = payload.subarray(16, payload.length - 16);
-      const key = pbkdf2Sync(passphrase, Buffer.from(`rvfa-vault-${this.header.name}`), 100_000, 32, 'sha256');
-
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      const dec = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-      return JSON.parse(dec.toString('utf-8'));
+      section = JSON.parse(payload.toString('utf-8'));
     } catch {
       return null;
+    }
+    const encrypted = section.vault?.encrypted;
+    if (!encrypted) return null;
+    const { decryptApiKeys } = await import('./rvfa-builder.js');
+    try {
+      return decryptApiKeys(Buffer.from(encrypted, 'base64'), passphrase);
+    } catch {
+      throw new Error('API-key vault could not be decrypted (wrong passphrase or tampered vault)');
     }
   }
 }

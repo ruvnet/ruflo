@@ -97,30 +97,25 @@ function isPidAlive(pid: number): boolean {
  *
  *   - PID-based: if `pid` is set and the process is dead, the swarm is an
  *     orphan (host crashed / shell exited / daemon backgrounded poorly).
- *   - TTL fallback: pre-#1799 entries have no `pid`; reap them when their
- *     `updatedAt` is older than 24h. This is conservative — long-idle but
- *     legitimately running swarms can recover by writing a heartbeat.
+ *   - No age-based fallback: default `swarm_init` deliberately omits `pid`
+ *     unless `config.trackHostProcess === true`, because the short-lived CLI
+ *     process is not the swarm lifetime. A missing pid therefore means "not
+ *     host-tracked", not "abandoned" — a status read does not write a
+ *     heartbeat, so `updatedAt` age is not evidence that the native executors
+ *     have ended (#5194). Only an explicit `swarm_shutdown`, or a tracked
+ *     PID that is gone, terminates a swarm.
  *
  * Mutates `store` in place; returns the count for the caller to decide
  * whether to persist.
  */
-const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000;
 function reconcileOrphanSwarms(store: SwarmStore): number {
   let reconciled = 0;
   const nowIso = new Date().toISOString();
-  const nowMs = Date.now();
   for (const swarm of Object.values(store.swarms)) {
     if (swarm.status !== 'running') continue;
     let orphanReason: string | null = null;
-    if (typeof swarm.pid === 'number') {
-      if (!isPidAlive(swarm.pid)) {
-        orphanReason = `host process ${swarm.pid} exited`;
-      }
-    } else {
-      const ageMs = nowMs - new Date(swarm.updatedAt).getTime();
-      if (Number.isFinite(ageMs) && ageMs > ORPHAN_TTL_MS) {
-        orphanReason = `no pid recorded and heartbeat is ${Math.round(ageMs / 3600000)}h stale`;
-      }
+    if (typeof swarm.pid === 'number' && !isPidAlive(swarm.pid)) {
+      orphanReason = `host process ${swarm.pid} exited`;
     }
     if (orphanReason) {
       swarm.status = 'terminated';

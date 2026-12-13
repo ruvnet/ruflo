@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import * as bridge from '../src/memory/memory-bridge.js';
 
 let dir: string;
 let dbPath: string;
@@ -116,5 +117,60 @@ describe('memory getEntry is read-only — issue #4734', () => {
     expect(fresh.success).toBe(true);
     expect(fresh.found).toBe(true);
     expect(fresh.entry?.content).toBe('fresh-value');
+  });
+});
+
+describe('memory bridge getEntry is read-only — issue #4734', () => {
+  it('does not update access_count when the native bridge serves a get', async () => {
+    const previous = process.env.CLAUDE_FLOW_DISABLE_BRIDGE;
+    delete process.env.CLAUDE_FLOW_DISABLE_BRIDGE;
+
+    const runCalls: string[] = [];
+    const row = {
+      id: 'id-1',
+      key: 'k1',
+      namespace: 'default',
+      content: 'v1',
+      embedding: null,
+      access_count: 0,
+      created_at: 1,
+      updated_at: 1,
+      tags: null,
+      expires_at: null,
+    };
+    const fakeDb = {
+      exec: () => undefined,
+      prepare(sql: string) {
+        if (/^\s*UPDATE/i.test(sql)) {
+          return {
+            run: (...args: unknown[]) => {
+              runCalls.push(JSON.stringify(args));
+              return { changes: 1 };
+            },
+          };
+        }
+        return { get: () => row, free: () => undefined };
+      },
+    };
+
+    bridge.__setMemoryBridgeRegistryForTests({
+      getAgentDB: () => ({ database: fakeDb }),
+      get: () => null,
+    });
+
+    try {
+      const result = await bridge.bridgeGetEntry({ key: 'k1', namespace: 'default', dbPath });
+      expect(result?.success).toBe(true);
+      expect(result?.found).toBe(true);
+      // Display-only, matching the sql.js fallback: stored(0) + 1.
+      expect(result?.entry?.accessCount).toBe(1);
+      // The fix: no access_count/last_accessed_at UPDATE is issued on a read.
+      expect(runCalls).toEqual([]);
+    } finally {
+      bridge.__setMemoryBridgeRegistryForTests(null);
+      bridge._resetRegistryCacheForTest();
+      if (previous === undefined) delete process.env.CLAUDE_FLOW_DISABLE_BRIDGE;
+      else process.env.CLAUDE_FLOW_DISABLE_BRIDGE = previous;
+    }
   });
 });
