@@ -31,6 +31,28 @@ export const DEFAULT_EMBEDDING_DIMENSION = 384;
 export const EMBEDDINGS_CONFIG_DIR = '.claude-flow';
 export const EMBEDDINGS_CONFIG_FILE = 'embeddings.json';
 
+/**
+ * Reject a model id that is not a bare name or owner/name (for example `../x`)
+ * before it reaches a download path. Shared by `embeddings init` and the
+ * `embeddings_init` MCP tool. Returns an error message, or null when valid.
+ */
+export function validateEmbeddingModelId(model: unknown): string | null {
+  if (typeof model !== 'string' || model.length === 0) {
+    return 'model must be a non-empty Hugging Face model ID';
+  }
+  if (model.includes('..')) {
+    return 'model must not contain ".."';
+  }
+  const segment = '[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?';
+  if (!new RegExp(`^${segment}(?:/${segment})?$`).test(model)) {
+    return 'model must be a bare name or owner/name using only letters, digits, "-", "_", and "."';
+  }
+  if (model.split('/').some(part => part.length > 96)) {
+    return 'model owner and name segments must each be at most 96 characters';
+  }
+  return null;
+}
+
 /** Output dimension of models the CLI offers (`embeddings init`, `init --embedding-model`). */
 export const KNOWN_MODELS: ReadonlyArray<{ id: string; dimension: number }> = [
   { id: DEFAULT_EMBEDDING_MODEL, dimension: DEFAULT_EMBEDDING_DIMENSION },

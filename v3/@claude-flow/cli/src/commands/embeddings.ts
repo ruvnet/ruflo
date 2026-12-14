@@ -15,7 +15,7 @@
 
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
-import { KNOWN_MODELS, knownDimension } from '../memory/embedding-config.js';
+import { KNOWN_MODELS, knownDimension, validateEmbeddingModelId } from '../memory/embedding-config.js';
 
 // Dynamic imports for embeddings package
 async function getEmbeddings() {
@@ -745,6 +745,12 @@ const initCommand: Command = {
     const hyperbolic = ctx.flags.hyperbolic !== false;
     const download = ctx.flags.download !== false;
     const force = ctx.flags.force === true;
+
+    const modelError = validateEmbeddingModelId(model);
+    if (modelError) {
+      output.printError(`Invalid embedding model: ${modelError}`);
+      return { success: false, exitCode: 1 };
+    }
 
     const dimensionRaw = ctx.flags.dimension;
     const presetDimension = knownDimension(model);

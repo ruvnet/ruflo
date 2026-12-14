@@ -2,6 +2,10 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
+## 0.31.6 — 2026-12-13
+
+- Quote the skill `description` so YAML loaders read it as one string; an unquoted `: ` made the skill fail to load (#5384 by @dajiaohuang).
+
 ## 0.31.5 — 2026-11-28
 - fix: each Claude version has its own row in `data/prices.json` (as of 2026-11-28), so it no longer falls through to a family row priced at another version's rates (#5169). Opus 4.5 to 4.8 were priced at the Opus 4.1 rates (3x too high). Opus 5 was priced at the Opus 5.5 rates, Fable 5 and 5.2 at the 5.1 rates, and Haiku 5.5 at the Haiku 3 fallback. Sonnet 5.5 cache reads are now 0.10. Dashed and dotted ids (`claude-opus-4-8`, `anthropic/claude-opus-4.8`) both resolve. An unlisted Fable version uses the Fable 5.2 rates, flagged approximate. The advisor's downshift map covers every new row, and Sonnet 5 and 5.5 now downshift to Haiku 5.5. `scripts/test-price-book-5169.mjs` checks the rows against literal rates from the pricing page.
 - fix: Haiku 5.5 is priced by prompt length. A request whose prompt (input plus cache reads and writes) is over 100,000 tokens pays the higher rates (new `long_prompt` field). `counterfactual.mjs` works on aggregated tokens and cannot apply this.
