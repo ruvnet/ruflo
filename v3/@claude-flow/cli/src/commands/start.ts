@@ -22,6 +22,14 @@ export function isInitialized(cwd: string): boolean {
   return fs.existsSync(configPath);
 }
 
+// Strip YAML comments while preserving a leading quoted scalar.
+function stripYamlComment(value: string): string {
+  const v = value.trim();
+  const quoted = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')/.exec(v)?.[0].length ?? 0;
+  const comment = (quoted ? /\s#/ : /(^|\s)#/).exec(v.slice(quoted));
+  return comment ? v.slice(0, quoted + comment.index).trimEnd() : v;
+}
+
 // Simple YAML parser for config (basic implementation)
 function parseSimpleYaml(content: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
@@ -39,7 +47,7 @@ function parseSimpleYaml(content: string): Record<string, unknown> {
 
     const indent = match[1].length;
     const key = match[2];
-    let value: unknown = match[3].trim();
+    let value: unknown = stripYamlComment(match[3]).trim();
 
     // Parse value
     if (value === '' || value === undefined) {
@@ -107,7 +115,7 @@ export const startAction = async (ctx: CommandContext): Promise<CommandResult> =
   const swarmConfig = (config?.swarm as Record<string, unknown>) || {};
   const mcpConfig = (config?.mcp as Record<string, unknown>) || {};
 
-  const finalTopology = topology || (swarmConfig.topology as string) || DEFAULT_TOPOLOGY;
+  const finalTopology = topology || (typeof swarmConfig.topology === 'string' && swarmConfig.topology) || DEFAULT_TOPOLOGY;
   const maxAgents = (swarmConfig.maxAgents as number) || DEFAULT_MAX_AGENTS;
   const autoStartMcp = (mcpConfig.autoStart as boolean) !== false && !skipMcp;
   const configPort = [mcpConfig.port, mcpConfig.serverPort].find((value) => typeof value === 'number') as number | undefined;
