@@ -903,8 +903,11 @@ export function resolveAutoMemoryDir(workingDir: string): string {
   // ensureMemoryDir() failed with ENOENT and doSync() swallowed it as
   // "Sync failed (non-critical)" — the sync had never run on Windows. Claude
   // Code writes `D--projects-...`, both characters replaced (#3303).
-  const normalized = basePath.split(path.sep).join('/');
-  const projectKey = normalized.replace(/[\/_:]/g, '-');
+  // Claude Code actually replaces every character other than [A-Za-z0-9], so a
+  // space, dot or non-ASCII letter must become a dash too: `C:\dev\my app` is
+  // `C--dev-my-app` on disk, and keeping the space pointed the bridge at a
+  // directory Claude Code never reads (#2423; same rule as #4677).
+  const projectKey = basePath.replace(/[^a-zA-Z0-9]/g, '-');
 
   return path.join(
     process.env.HOME || process.env.USERPROFILE || '~',
