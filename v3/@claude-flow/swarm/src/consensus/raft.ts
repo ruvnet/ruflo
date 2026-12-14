@@ -4,7 +4,7 @@
  */
 
 import { EventEmitter } from 'events';
-import type { ConsensusTransport, ConsensusMessage } from './transport.js';
+import type { ConsensusTransport, ConsensusMessage, ConsensusReply } from './transport.js';
 import {
   ConsensusProposal,
   ConsensusVote,
@@ -31,6 +31,21 @@ export interface RaftLogEntry {
   command: unknown;
   timestamp: Date;
 }
+
+/** AppendEntries reply payload (Raft §5.3). The conflict hints let a leader back off. */
+interface AppendEntriesReplyPayload {
+  term?: number;
+  success?: boolean;
+  lastLogIndex?: number;
+  conflictIndex?: number;
+  conflictTerm?: number;
+}
+
+type TransportAppendOutcome =
+  | { status: 'success'; reply: AppendEntriesReplyPayload }
+  | { status: 'rejected'; reply: AppendEntriesReplyPayload }
+  | { status: 'unreachable' }
+  | { status: 'stepped-down' };
 
 export interface RaftConfig extends Partial<ConsensusConfig> {
   electionTimeoutMinMs?: number;
@@ -129,24 +144,117 @@ export class RaftConsensus extends EventEmitter {
     if (msg.type === 'append-entries') {
       // §5.2/5.3 — reject if leader's term is stale.
       if (term < this.node.currentTerm) {
-        return { type: 'append-entries-response', from: this.node.id, to: msg.from, payload: { term: this.node.currentTerm, success: false }, term: this.node.currentTerm };
+        return this.appendEntriesReply(msg.from, false, { lastLogIndex: this.lastLogInfo().index });
       }
       // Valid leader heartbeat/append → become/stay follower, reset election timer.
       this.node.state = 'follower';
       this.resetElectionTimeout();
       const entries = Array.isArray(p.entries) ? (p.entries as RaftLogEntry[]) : [];
-      // (Simplified log matching: append entries not already present by index.
-      // Full prevLogIndex/prevLogTerm conflict resolution is the next refinement.)
-      for (const e of entries) {
-        if (!this.node.log.some(x => x.index === e.index)) this.node.log.push(e);
-      }
       const leaderCommit = typeof p.leaderCommit === 'number' ? p.leaderCommit : this.node.commitIndex;
-      if (leaderCommit > this.node.commitIndex) {
-        this.node.commitIndex = Math.min(leaderCommit, this.lastLogInfo().index);
+
+      // Mixed-version compatibility: a pre-log-matching sender omits the
+      // prev fields. Keep its old append-by-index behavior; senders in this
+      // class always include them, so the checks below are the live path.
+      if (typeof p.prevLogIndex !== 'number') {
+        for (const e of entries) {
+          if (!this.node.log.some(x => x.index === e.index)) this.node.log.push(e);
+        }
+        if (leaderCommit > this.node.commitIndex) {
+          this.node.commitIndex = Math.min(leaderCommit, this.lastLogInfo().index);
+        }
+        return this.appendEntriesReply(msg.from, true);
       }
-      return { type: 'append-entries-response', from: this.node.id, to: msg.from, payload: { term: this.node.currentTerm, success: true }, term: this.node.currentTerm };
+
+      const prevLogIndex = p.prevLogIndex;
+      const prevLogTerm = typeof p.prevLogTerm === 'number' ? p.prevLogTerm : -1;
+      const lastLogIndex = this.lastLogInfo().index;
+
+      if (!Number.isInteger(prevLogIndex) || prevLogIndex < 0) {
+        return this.appendEntriesReply(msg.from, false, { lastLogIndex });
+      }
+
+      // Figure 2: the follower must have the leader's entry at
+      // prevLogIndex/prevLogTerm before anything is appended. A follower
+      // that is behind (or whose log has a gap) rejects; it must never
+      // accept a suffix that leaves a hole beneath it.
+      if (prevLogIndex > lastLogIndex) {
+        return this.appendEntriesReply(msg.from, false, {
+          lastLogIndex,
+          conflictIndex: lastLogIndex + 1,
+        });
+      }
+      if (prevLogIndex > 0) {
+        const prev = this.node.log.find(e => e.index === prevLogIndex);
+        if (!prev || prev.term !== prevLogTerm) {
+          // §5.3 optimization: report the first index of the follower's
+          // conflicting term so the leader can skip its whole run of that
+          // term instead of backing up one entry at a time.
+          const conflictTerm = prev?.term;
+          let conflictIndex = lastLogIndex + 1;
+          if (prev && conflictTerm !== undefined) {
+            conflictIndex = prevLogIndex;
+            while (conflictIndex > 1) {
+              const before = this.node.log.find(e => e.index === conflictIndex - 1);
+              if (!before || before.term !== conflictTerm) break;
+              conflictIndex--;
+            }
+          }
+          return this.appendEntriesReply(msg.from, false, {
+            lastLogIndex,
+            ...(conflictTerm !== undefined ? { conflictTerm } : {}),
+            conflictIndex,
+          });
+        }
+      }
+
+      // The entries must be the contiguous suffix that follows
+      // prevLogIndex; anything else is malformed and is refused untouched.
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i].index !== prevLogIndex + i + 1) {
+          return this.appendEntriesReply(msg.from, false, { lastLogIndex });
+        }
+      }
+
+      // Delete a conflicting suffix, then append. Same index + same term is
+      // an identical entry (Log Matching), so retried RPCs are idempotent.
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        const existing = this.node.log.findIndex(x => x.index === e.index);
+        if (existing === -1) {
+          this.node.log.push(e);
+          continue;
+        }
+        if (this.node.log[existing].term === e.term) continue;
+        this.node.log.splice(existing);
+        this.node.log.push(...entries.slice(i));
+        break;
+      }
+
+      // Commit only through the last index this RPC actually covered. The
+      // follower can still hold a divergent suffix beyond it (for example
+      // after a legacy gap); leaderCommit alone is not evidence that those
+      // entries match the leader's log.
+      if (leaderCommit > this.node.commitIndex) {
+        const lastCoveredIndex = entries.length > 0 ? entries[entries.length - 1].index : prevLogIndex;
+        this.node.commitIndex = Math.min(leaderCommit, lastCoveredIndex);
+      }
+      return this.appendEntriesReply(msg.from, true, { lastLogIndex: this.lastLogInfo().index });
     }
     return;
+  }
+
+  private appendEntriesReply(
+    to: string | undefined,
+    success: boolean,
+    extra: Partial<AppendEntriesReplyPayload> = {},
+  ): ConsensusMessage {
+    return {
+      type: 'append-entries-response',
+      from: this.node.id,
+      to,
+      payload: { term: this.node.currentTerm, success, ...extra },
+      term: this.node.currentTerm,
+    };
   }
 
   async initialize(): Promise<void> {
@@ -426,24 +534,15 @@ export class RaftConsensus extends EventEmitter {
   private async appendEntries(peerId: string, entries: RaftLogEntry[]): Promise<boolean> {
     // ADR-095 G2 — over the transport when wired: real AppendEntries RPC.
     if (this.transport) {
-      try {
-        const reply = await this.transport.send(peerId, {
-          type: 'append-entries',
-          payload: { term: this.node.currentTerm, leaderId: this.node.id, entries, leaderCommit: this.node.commitIndex },
-          term: this.node.currentTerm,
-        });
-        const rp = (reply?.payload ?? {}) as Record<string, unknown>;
-        if (typeof rp.term === 'number' && rp.term > this.node.currentTerm) {
-          this.node.currentTerm = rp.term;
-          this.node.votedFor = undefined;
-          this.node.state = 'follower';
-          if (this.heartbeatInterval) { clearInterval(this.heartbeatInterval); this.heartbeatInterval = undefined; }
-          return false;
-        }
-        return rp.success === true;
-      } catch {
-        return false; // unreachable peer / timeout.
-      }
+      // The receiver validates the entry immediately before the new suffix:
+      // the leader's term at that index. A heartbeat has no entries and its
+      // basis is the leader's last log entry; a follower that is behind
+      // rejects it, and sendHeartbeats() does not consume the result.
+      const prev = entries.length > 0
+        ? { index: entries[0].index - 1, term: this.entryTermAt(entries[0].index - 1) }
+        : this.lastLogInfo();
+      const outcome = await this.sendTransportAppendEntries(peerId, entries, prev.index, prev.term);
+      return outcome.status === 'success';
     }
 
     // Legacy in-process path — the only path real swarms exercise (no
@@ -505,6 +604,113 @@ export class RaftConsensus extends EventEmitter {
     return true;
   }
 
+  /** Term of this node's log entry at `index`; 0 for the empty prefix. */
+  private entryTermAt(index: number): number {
+    if (index <= 0) return 0;
+    return this.node.log.find(e => e.index === index)?.term ?? -1;
+  }
+
+  private async sendTransportAppendEntries(
+    peerId: string,
+    entries: RaftLogEntry[],
+    prevLogIndex: number,
+    prevLogTerm: number,
+  ): Promise<TransportAppendOutcome> {
+    let reply: ConsensusReply;
+    try {
+      reply = await this.transport!.send(peerId, {
+        type: 'append-entries',
+        payload: {
+          term: this.node.currentTerm,
+          leaderId: this.node.id,
+          prevLogIndex,
+          prevLogTerm,
+          entries,
+          leaderCommit: this.node.commitIndex,
+        },
+        term: this.node.currentTerm,
+      });
+    } catch {
+      return { status: 'unreachable' };
+    }
+    const rp = (reply?.payload ?? {}) as AppendEntriesReplyPayload;
+    // §5.1 — a responder with a higher term makes us a follower.
+    if (typeof rp.term === 'number' && rp.term > this.node.currentTerm) {
+      this.node.currentTerm = rp.term;
+      this.node.votedFor = undefined;
+      this.node.state = 'follower';
+      if (this.heartbeatInterval) { clearInterval(this.heartbeatInterval); this.heartbeatInterval = undefined; }
+      return { status: 'stepped-down' };
+    }
+    return rp.success === true
+      ? { status: 'success', reply: rp }
+      : { status: 'rejected', reply: rp };
+  }
+
+  /**
+   * After a transport AppendEntries rejection, back the follower up to the
+   * last index its log and ours agree on, then resend the missing suffix.
+   *
+   * Raft's leader normally keeps a per-peer nextIndex; this class does not.
+   * The follower's §5.3 conflict hints make the same back-off possible in
+   * one bounded loop, with no per-peer state to keep in sync. Without it, a
+   * follower that was down (or added after an earlier proposal) rejects
+   * every new entry forever and can stop the cluster from committing.
+   */
+  private async catchUpTransportPeer(
+    peerId: string,
+    targetIndex: number,
+    rejection: AppendEntriesReplyPayload,
+  ): Promise<boolean> {
+    let nextIndex = this.nextIndexFromRejection(rejection, targetIndex);
+    for (let attempt = 0; attempt <= this.node.log.length; attempt++) {
+      const prevLogIndex = nextIndex - 1;
+      const entries = this.node.log.filter(e => e.index >= nextIndex && e.index <= targetIndex);
+      if (entries.length === 0) return false;
+      const outcome = await this.sendTransportAppendEntries(
+        peerId,
+        entries,
+        prevLogIndex,
+        this.entryTermAt(prevLogIndex),
+      );
+      if (outcome.status === 'success') return true;
+      if (outcome.status !== 'rejected') return false;
+      const next = this.nextIndexFromRejection(outcome.reply, nextIndex);
+      // Every retry must start strictly earlier, or this cannot terminate.
+      if (next >= nextIndex) return false;
+      nextIndex = next;
+    }
+    return false;
+  }
+
+  /** §5.3 leader back-off: the next index to try, strictly before `currentNextIndex`. */
+  private nextIndexFromRejection(
+    reply: AppendEntriesReplyPayload,
+    currentNextIndex: number,
+  ): number {
+    const conflictTerm = typeof reply.conflictTerm === 'number' ? reply.conflictTerm : undefined;
+    const conflictIndex = typeof reply.conflictIndex === 'number' ? reply.conflictIndex : undefined;
+    let next = 1;
+    if (conflictTerm !== undefined) {
+      // If the leader has that term, skip its whole run; otherwise start at
+      // the first index the follower reported for the conflicting term.
+      let lastWithTerm = 0;
+      for (const e of this.node.log) {
+        if (e.term === conflictTerm) lastWithTerm = e.index;
+      }
+      if (lastWithTerm > 0) next = lastWithTerm + 1;
+      else if (conflictIndex !== undefined) next = conflictIndex;
+    } else if (conflictIndex !== undefined) {
+      next = conflictIndex;
+    } else if (typeof reply.lastLogIndex === 'number') {
+      next = reply.lastLogIndex + 1;
+    }
+    // A hint that does not move backwards cannot make progress (for example
+    // a malformed reply); step back one entry instead.
+    if (next >= currentNextIndex) next = currentNextIndex - 1;
+    return Math.max(1, next);
+  }
+
   private async replicateToFollowers(entry: RaftLogEntry): Promise<void> {
     const replicationPromises = Array.from(this.peers.keys()).map(
       peerId => this.replicateToPeer(peerId, entry)
@@ -524,18 +730,29 @@ export class RaftConsensus extends EventEmitter {
   }
 
   /**
-   * Send one new entry to a peer. On the legacy in-process path, a refusal
-   * because the peer's log does not match at prevLogIndex is followed by one
-   * resend of every entry after the last index both logs agree on (Raft's
-   * nextIndex back-off, done in one step because the leader can read the
-   * peer's log directly). Without it, a peer added after the first proposal
-   * — UnifiedSwarmCoordinator adds every agent it registers — starts with an
-   * empty log, refuses every later entry and never catches up, and enough
-   * such peers stop the cluster from committing.
+   * Send one new entry to a peer. A refusal because the peer's log does not
+   * match at prevLogIndex is followed by a resend of every entry after the
+   * last index both logs agree on (Raft's nextIndex back-off). The legacy
+   * in-process path reads the peer's log directly; the transport path uses
+   * the follower's §5.3 conflict hints. Without it, a peer added after the
+   * first proposal — UnifiedSwarmCoordinator adds every agent it registers —
+   * starts with an empty log, refuses every later entry and never catches
+   * up, and enough such peers stop the cluster from committing.
    */
   private async replicateToPeer(peerId: string, entry: RaftLogEntry): Promise<boolean> {
+    if (this.transport) {
+      const prevLogIndex = entry.index - 1;
+      const outcome = await this.sendTransportAppendEntries(
+        peerId,
+        [entry],
+        prevLogIndex,
+        this.entryTermAt(prevLogIndex),
+      );
+      if (outcome.status === 'success') return true;
+      if (outcome.status !== 'rejected') return false;
+      return this.catchUpTransportPeer(peerId, entry.index, outcome.reply);
+    }
     if (await this.appendEntries(peerId, [entry])) return true;
-    if (this.transport) return false;
 
     const peer = this.peers.get(peerId);
     if (!peer || this.node.currentTerm < peer.currentTerm) return false;
