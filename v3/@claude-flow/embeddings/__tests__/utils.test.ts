@@ -60,6 +60,16 @@ describe('Document Chunking', () => {
     expect(result.chunks.length).toBeGreaterThan(1);
   });
 
+  it('stops character chunking once a chunk reaches the end of the text', () => {
+    const chunksOf = (text: string, overlap: number) =>
+      chunkText(text, { maxChunkSize: 4, overlap, strategy: 'character' }).chunks.map(c => c.text);
+
+    expect(chunksOf('abcdef', 2)).toEqual(['abcd', 'cdef']);
+    expect(chunksOf('abcdefg', 2)).toEqual(['abcd', 'cdef', 'efg']);
+    expect(chunksOf('abc', 2)).toEqual(['abc']);
+    expect(chunksOf('abcdef', 0)).toEqual(['abcd', 'ef']);
+  });
+
   it('estimates tokens correctly', () => {
     const text = 'Hello world';
     const tokens = estimateTokens(text);
