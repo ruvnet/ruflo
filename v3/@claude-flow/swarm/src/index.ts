@@ -41,6 +41,7 @@
 // =============================================================================
 
 export * from './types.js';
+export * from './task-context.js';
 
 // Re-export commonly used types for convenience
 export type {
