@@ -314,6 +314,14 @@ const TASK_PATTERNS: Record<string, RoutingPattern> = {
   },
 };
 
+// A character hash can score unrelated words highly. For the opt-in hash
+// pilot, corroborate static routes with one complete keyword from the same
+// pattern. Learned routes retain their support and reliability checks.
+const staticRouteEvidence = new Map(Object.entries(TASK_PATTERNS).map(([intent, pattern]) => [
+  intent,
+  new RegExp(`\\b(?:${pattern.keywords.map(keyword => keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?:s|es|ed|ing)?\\b`, 'i'),
+]));
+
 /** Wrap hooks_route so the opt-in typesafe router (src/ruvector/typesafe-router.ts) can override the legacy pick. */
 function withTypesafeRouting(legacy: (params: Record<string, unknown>) => Promise<object>) {
   return async (params: Record<string, unknown>) =>
@@ -1573,10 +1581,11 @@ async function routeTaskLocal(
     // store's output on the majority of routes).
     // A task with no letters or digits has nothing for the embedder to mean;
     // any similarity it scores is noise, so it never becomes a semantic match.
+    const requireHashEvidence = handle.embedder === 'hash' && process.env.CLAUDE_FLOW_ROUTER_HASH_EVIDENCE === '1';
     const eligibleSemantic = !hasRoutableText(task) ? undefined : semanticResult.find((match) => {
       if (match.score <= 0.4) return false;
       const learned = match.intent.startsWith('learned-') || match.metadata.source === 'learned';
-      if (!learned) return true;
+      if (!learned) return !requireHashEvidence || staticRouteEvidence.get(match.intent)?.test(queryText) === true;
       return Number(match.metadata.support ?? 0) >= 2
         && Number(match.metadata.reliability ?? 0) >= 0.75;
     });
