@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Statusline energy and carbon estimate (opt-in): `RUFLO_STATUSLINE_ENERGY_CSV` points at the CLEER dashboard CSV and replaces the cost segment with `⚡ ~44-66 Wh · 30-45 gCO₂e` (session cost × CLEER's agentic Wh per dollar, ±1 SD). Matches any model CLEER lists; newer Claude versions use the closest same-family row, marked `~`. `RUFLO_STATUSLINE_GRID_G_PER_KWH` overrides the grid intensity, `RUFLO_STATUSLINE_ENERGY_CARBON=0` shows energy only. Unset, the display is unchanged.
+
 ### Security
 - `pre-bash` fails closed on Windows again (#5166). The classic `hook-handler.cjs` and its inline fallback took the command from `prompt`, which falls back to `process.env.PROMPT`; cmd.exe always sets it (`$P$G`), so under a cmd environment an empty or command-less payload validated that text and passed the #4743 gate. The command now comes only from the hook payload. The classic helpers, the fallback and the ruflo-mods guard also block wiping or formatting a whole Windows drive: `format <drive>`, `rd`/`rmdir /s <drive>`, and `Remove-Item` (or an alias) with `-Recurse` on a drive root such as `C:\`, `C:/` or `C:\*`. Paths below the root and `Format-Table` are unaffected.
 - `@claude-flow/plugin-agent-federation`: `signatureMode` defaults to `require-jcs`. A legacy-v1 signature covers only `id` and `type`, so `payload`, `targetNodeId` and `sessionId` went unsigned (#4748). **Breaking:** a peer that does not advertise `ruflo-signature-jcs-v1` (an older release, or one joined by endpoint without a verified manifest) can no longer exchange heartbeat or status messages. Set `signatureMode: 'prefer-jcs'` to allow legacy-v1 for those two types again.
