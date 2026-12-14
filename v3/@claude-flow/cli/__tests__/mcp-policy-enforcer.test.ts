@@ -409,6 +409,71 @@ describe('checkCapabilityAllowed — browser_* tools (dream-cycle 2026-12-02)', 
   });
 });
 
+describe('checkCapabilityAllowed — direct network egress tools (dream-cycle 2026-12-05)', () => {
+  // Every tool below was traced by file:line read to call fetch() from its
+  // own handler path, not through a child process. See the table comment in
+  // policy-enforcer.ts for the exact call chains. allowNetwork:false must
+  // gate them; allowNetwork unset/true must stay byte-identical.
+  const FEDERATION_NETWORK_TOOLS = [
+    'x_federation_sync',
+    'x_federation_roster',
+    'x_federation_claims',
+    'x_federation_registry',
+    'x_federation_publish',
+    'x_federation_invite_mint',
+    'x_federation_invite_revoke',
+    'x_federation_admit',
+    'x_federation_join',
+    'seraphina_guidance',
+  ];
+  const AGENT_NETWORK_TOOLS = ['agent_execute', 'workflow_execute'];
+  const MANAGED_AGENT_NETWORK_TOOLS = [
+    'managed_agent_create',
+    'managed_agent_prompt',
+    'managed_agent_status',
+    'managed_agent_events',
+    'managed_agent_list',
+    'managed_agent_interrupt',
+    'managed_agent_terminate',
+    'managed_agent_control',
+  ];
+  const NETWORK_TOOLS = [
+    ...FEDERATION_NETWORK_TOOLS,
+    ...AGENT_NETWORK_TOOLS,
+    ...MANAGED_AGENT_NETWORK_TOOLS,
+  ];
+
+  it('covers all 20 traced direct-egress tool names (regression guard against an incomplete list)', () => {
+    expect(NETWORK_TOOLS).toHaveLength(20);
+  });
+
+  it.each(NETWORK_TOOLS)('denies %s when allowNetwork is explicitly false', (toolName) => {
+    const result = checkCapabilityAllowed({ allowNetwork: false }, toolName);
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('allowNetwork');
+    expect(result.reason).toContain(toolName);
+  });
+
+  it.each(NETWORK_TOOLS)('allows %s when allowNetwork is left undefined (no behavior change)', (toolName) => {
+    expect(checkCapabilityAllowed({}, toolName).allowed).toBe(true);
+  });
+
+  it.each(NETWORK_TOOLS)('allows %s when allowNetwork is explicitly true', (toolName) => {
+    expect(checkCapabilityAllowed({ allowNetwork: true }, toolName).allowed).toBe(true);
+  });
+
+  it('does not cross-wire: denying allowShell/allowFileWrite does not deny a network tool', () => {
+    for (const toolName of NETWORK_TOOLS) {
+      expect(checkCapabilityAllowed({ allowShell: false, allowFileWrite: false }, toolName).allowed).toBe(true);
+    }
+  });
+
+  it('does NOT classify managed_agent_capabilities or managed_agent_learning as network (both handlers are local)', () => {
+    expect(checkCapabilityAllowed({ allowNetwork: false }, 'managed_agent_capabilities').allowed).toBe(true);
+    expect(checkCapabilityAllowed({ allowNetwork: false }, 'managed_agent_learning').allowed).toBe(true);
+  });
+});
+
 describe('evaluateToolCall — capability denial (dream-cycle 2026-11-26)', () => {
   let logFile: string;
   beforeEach(() => {
