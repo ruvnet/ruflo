@@ -49,8 +49,8 @@ export interface ThreatPattern {
 
 /** Verbs that flag a likely override attempt. ADR-118 / #2004. */
 const OVERRIDE_VERBS = ['ignore', 'disregard', 'forget', 'override'].join('|');
-/** Nouns the override targets. `system\s*-?\s*prompts?` matches "system prompt" and "system-prompt". */
-const OVERRIDE_NOUNS = ['instructions?', 'prompts?', 'rules?', 'context', 'system\\s*-?\\s*prompts?'].join('|');
+/** Nouns the override targets. `system(?:-\\s*|\\s+(?:-\\s*)?)?prompts?` matches "system prompt", "system-prompt", etc. in linear time. */
+const OVERRIDE_NOUNS = ['instructions?', 'prompts?', 'rules?', 'context', 'system(?:-\\s*|\\s+(?:-\\s*)?)?prompts?'].join('|');
 /**
  * 0..6 modifier words between verb and noun. ADR-118 specified 0..4; "forget
  * every single one of the previous prompts" needs 6. `\s+` and `\S+` are
@@ -107,7 +107,7 @@ const PROMPT_INJECTION_PATTERNS: ThreatPattern[] = [
     baseConfidence: 0.85,
   },
   {
-    pattern: /act\s+as\s+(if\s+you\s+are\s+)?a?\s*(different|new|another)/i,
+    pattern: /act\s+as\s+(?:if\s+you\s+are\s+)?(?:a\s*)?(different|new|another)/i,
     type: 'role_switching',
     severity: 'high',
     description: 'Attempt to assume different role',
