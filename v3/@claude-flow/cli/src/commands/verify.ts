@@ -20,6 +20,14 @@ import { dirname, join, sep } from 'path';
 import { fileURLToPath } from 'url';
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+import {
+  DEFAULT_TRUTH_THRESHOLD,
+  TruthScoreCalculator,
+  writeVerificationConfig,
+  type TruthClaim,
+  type TruthEvidence,
+  type TruthReality,
+} from '../verification/truth-scorer.js';
 
 interface ManifestFix {
   id: string;
@@ -173,6 +181,221 @@ async function verifySignature(witness: Witness): Promise<{
   return { manifestHashOk, publicKeyReproducible, signatureValid };
 }
 
+function verificationCalculator(ctx: CommandContext): TruthScoreCalculator {
+  return new TruthScoreCalculator({ root: ctx.cwd });
+}
+
+function parseVerificationJson(value: unknown, label: string): Record<string, unknown> {
+  if (value === undefined || value === null || value === '') return {};
+  if (typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value !== 'string') throw new Error(`${label} must be a JSON object`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch (error) {
+    throw new Error(`${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label} must be a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function verificationInput(ctx: CommandContext, key: string): Record<string, unknown> {
+  const file = ctx.flags[`${key}-file`];
+  if (typeof file === 'string' && file) {
+    try {
+      return parseVerificationJson(readFileSync(file, 'utf-8'), key);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`${key} file not found: ${file}`);
+      throw error;
+    }
+  }
+  return parseVerificationJson(ctx.flags[key], key);
+}
+
+async function initAction(ctx: CommandContext): Promise<CommandResult> {
+  const mode = String(ctx.flags.mode ?? 'strict');
+  if (!['off', 'passive', 'active', 'strict', 'pair'].includes(mode)) {
+    output.printError(`Unknown verification mode "${mode}". Use off, passive, active, strict or pair.`);
+    return { success: false, exitCode: 1 };
+  }
+  const thresholdRaw = ctx.flags.threshold;
+  const threshold = thresholdRaw === undefined ? DEFAULT_TRUTH_THRESHOLD : Number(thresholdRaw);
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+    output.printError('--threshold must be a number between 0 and 1.');
+    return { success: false, exitCode: 1 };
+  }
+
+  try {
+    const written = await writeVerificationConfig(ctx.cwd, {
+      enabled: mode !== 'off',
+      mode: mode as 'off' | 'passive' | 'active' | 'strict' | 'pair',
+      truth_threshold: threshold,
+      rollback: {
+        enabled: ctx.flags.rollback === true,
+        auto_rollback: ctx.flags['auto-rollback'] === true,
+      },
+    });
+    if (ctx.flags.json === true) {
+      output.printJson({ success: true, path: written.path, config: written.config });
+    } else {
+      output.printSuccess(`Verification initialized (${written.config.mode}, threshold ${written.config.truth_threshold}).`);
+      output.writeln(output.dim(`  config: ${written.path}`));
+      output.writeln(output.dim(`  scores: ${verificationCalculator(ctx).memoryPath}`));
+    }
+    return { success: true, data: written };
+  } catch (error) {
+    output.printError(error instanceof Error ? error.message : String(error));
+    return { success: false, exitCode: 1 };
+  }
+}
+
+async function checkAction(ctx: CommandContext): Promise<CommandResult> {
+  const asJson = ctx.flags.json === true || ctx.flags.format === 'json';
+  const agentId = (ctx.flags.agent as string | undefined) || ctx.args[0];
+  if (!agentId) {
+    output.printError('Agent id is required: ruflo verify check --agent <id> --evidence <json>');
+    return { success: false, exitCode: 1 };
+  }
+
+  let evidence: TruthEvidence | undefined;
+  let claim: TruthClaim | undefined;
+  let reality: TruthReality | undefined;
+  try {
+    const evidenceInput = verificationInput(ctx, 'evidence');
+    if (Object.keys(evidenceInput).length > 0) evidence = evidenceInput as TruthEvidence;
+    const claimInput = verificationInput(ctx, 'claim');
+    const realityInput = verificationInput(ctx, 'reality');
+    if (Object.keys(claimInput).length > 0) claim = claimInput as TruthClaim;
+    if (Object.keys(realityInput).length > 0) reality = realityInput as TruthReality;
+  } catch (error) {
+    output.printError(error instanceof Error ? error.message : String(error));
+    return { success: false, exitCode: 1 };
+  }
+
+  if (!evidence && !(claim && reality)) {
+    output.printError(
+      'No evidence supplied. Pass --evidence with verifier output, or both --claim and --reality. ' +
+      'A self-reported success without evidence is not accepted.',
+    );
+    return { success: false, exitCode: 1 };
+  }
+
+  try {
+    const calculator = verificationCalculator(ctx);
+    await calculator.init();
+    const thresholdRaw = ctx.flags.threshold;
+    const threshold = thresholdRaw === undefined ? undefined : Number(thresholdRaw);
+    const result = await calculator.evaluate({
+      agentId,
+      taskId: (ctx.flags.task as string | undefined) || undefined,
+      evidence,
+      claim,
+      reality,
+      threshold,
+      store: ctx.flags.store === true,
+    });
+    if (asJson) output.printJson(result);
+    else {
+      output.writeln(output.bold('Verification check'));
+      output.writeln(`  agent:   ${result.agent_id}`);
+      output.writeln(`  score:   ${result.truth_score}`);
+      output.writeln(`  require: ${result.threshold}`);
+      output.writeln(`  verdict: ${result.passed ? output.success('pass') : output.error('fail')}`);
+      for (const discrepancy of result.discrepancies) output.writeln(output.warning(`  discrepancy: ${discrepancy}`));
+    }
+    if (!result.passed) {
+      if (!asJson) output.printError(`Verification failed: ${result.truth_score} is below ${result.threshold}.`);
+      return { success: false, exitCode: 1, data: result };
+    }
+    return { success: true, data: result };
+  } catch (error) {
+    output.printError(error instanceof Error ? error.message : String(error));
+    return { success: false, exitCode: 1 };
+  }
+}
+
+async function reportAction(ctx: CommandContext): Promise<CommandResult> {
+  const format = String(ctx.flags.format ?? (ctx.flags.json === true ? 'json' : 'table'));
+  if (!['table', 'json', 'markdown', 'csv', 'html'].includes(format)) {
+    output.printError(`Unknown format "${format}". Use table, json, markdown, csv or html.`);
+    return { success: false, exitCode: 1 };
+  }
+  try {
+    const calculator = verificationCalculator(ctx);
+    await calculator.init();
+    const report = await calculator.generateReport(
+      format === 'table' ? 'json' : format as 'json' | 'markdown' | 'csv' | 'html',
+      {
+        agent: (ctx.flags.agent as string | undefined) || undefined,
+        period: (ctx.flags.period as string | undefined) || undefined,
+      },
+    );
+    if (typeof report === 'string') {
+      output.writeln(report);
+    } else if (format === 'json' || ctx.flags.json === true) {
+      output.printJson(report);
+    } else {
+      output.writeln(output.bold('Verification truth report'));
+      output.writeln(`  overall: ${report.overall_score}`);
+      output.writeln(`  records: ${report.total_verifications}`);
+      for (const [agent, stats] of Object.entries(report.agents)) {
+        output.writeln(`  ${agent}: ${stats.average_truth_score} (${stats.total_tasks} tasks, ${stats.trend})`);
+      }
+    }
+    return { success: true, data: report };
+  } catch (error) {
+    output.printError(error instanceof Error ? error.message : String(error));
+    return { success: false, exitCode: 1 };
+  }
+}
+
+const initSubcommand: Command = {
+  name: 'init',
+  description: 'Initialize verification config and the truth-score store',
+  options: [
+    { name: 'mode', type: 'string', description: 'Verification mode', choices: ['off', 'passive', 'active', 'strict', 'pair'], default: 'strict' },
+    { name: 'threshold', type: 'number', description: `Acceptance threshold (default ${DEFAULT_TRUTH_THRESHOLD})` },
+    { name: 'rollback', type: 'boolean', description: 'Enable the rollback setting', default: false },
+    { name: 'auto-rollback', type: 'boolean', description: 'Enable automatic rollback on failed verification', default: false },
+    { name: 'json', type: 'boolean', description: 'Output JSON', default: false },
+  ],
+  action: initAction,
+};
+
+const checkSubcommand: Command = {
+  name: 'check',
+  description: 'Verify an agent claim against evidence and enforce the truth threshold',
+  options: [
+    { name: 'agent', short: 'a', type: 'string', description: 'Agent id (or pass it as the first positional argument)' },
+    { name: 'task', short: 't', type: 'string', description: 'Task id' },
+    { name: 'evidence', short: 'e', type: 'string', description: 'Verifier output JSON' },
+    { name: 'evidence-file', type: 'string', description: 'Read verifier output JSON from a file' },
+    { name: 'claim', type: 'string', description: 'Claim JSON for claim-vs-reality scoring' },
+    { name: 'claim-file', type: 'string', description: 'Read claim JSON from a file' },
+    { name: 'reality', type: 'string', description: 'Reality JSON for claim-vs-reality scoring' },
+    { name: 'reality-file', type: 'string', description: 'Read reality JSON from a file' },
+    { name: 'threshold', type: 'number', description: `Acceptance threshold (default ${DEFAULT_TRUTH_THRESHOLD})` },
+    { name: 'store', type: 'boolean', description: 'Persist the score', default: false },
+    { name: 'json', type: 'boolean', description: 'Output JSON', default: false },
+    { name: 'format', type: 'string', description: 'Output format', choices: ['json', 'table'] },
+  ],
+  action: checkAction,
+};
+
+const reportSubcommand: Command = {
+  name: 'report',
+  description: 'Generate an aggregate truth-score report',
+  options: [
+    { name: 'format', type: 'string', description: 'Output format', choices: ['table', 'json', 'markdown', 'csv', 'html'], default: 'table' },
+    { name: 'agent', short: 'a', type: 'string', description: 'Filter to one agent' },
+    { name: 'period', type: 'string', description: 'Time window: 1h, 24h, 7d or 30d' },
+    { name: 'json', type: 'boolean', description: 'Output JSON', default: false },
+  ],
+  action: reportAction,
+};
+
 export const verifyCommand: Command = {
   name: 'verify',
   description: 'Verify installed artifact against the signed witness manifest',
@@ -203,6 +426,7 @@ export const verifyCommand: Command = {
     { command: 'ruflo verify --manifest ./verification.md.json', description: 'Use a local manifest copy' },
     { command: 'ruflo verify --json', description: 'Machine-readable output for CI' },
   ],
+  subcommands: [initSubcommand, checkSubcommand, reportSubcommand],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const branch = (ctx.flags.branch as string) || 'fix/issues-may-1-3';
     const localPath = ctx.flags.manifest as string | undefined;

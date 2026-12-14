@@ -57,6 +57,8 @@ const commandLoaders: Record<string, CommandLoader> = {
   harness: () => import('./harness.js'),
   // Verification (ADR-095, signed witness manifest)
   verify: () => import('./verify.js'),
+  // Truth scoring and verification enforcement (#640)
+  truth: () => import('./truth.js'),
   // Analysis Commands
   analyze: () => import('./analyze.js'),
   // Q-Learning Routing Commands
@@ -231,6 +233,7 @@ export async function getApplianceCommand() { return loadCommand('appliance'); }
 export async function getCleanupCommand() { return loadCommand('cleanup'); }
 export async function getAutopilotCommand() { return loadCommand('autopilot'); }
 export async function getPairCommand() { return loadCommand('pair'); }
+export async function getTruthCommand() { return loadCommand('truth'); }
 export async function getPhoneCommand() { return loadCommand('phone'); }
 export async function getTransportCommand() { return loadCommand('transport'); }
 
@@ -289,7 +292,7 @@ export async function getCommandsByCategory(): Promise<Record<string, Command[]>
     pluginsCmd, deploymentCmd, claimsCmd, issuesCmd,
     updateCmd, processCmd, guidanceCmd, applianceCmd,
     cleanupCmd, autopilotCmd, policyCmd, pairCmd,
-    phoneCmd,
+    phoneCmd, truthCmd,
   ] = await Promise.all([
     loadCommand('daemon'), loadCommand('doctor'), loadCommand('embeddings'), loadCommand('neural'),
     loadCommand('performance'), loadCommand('security'), loadCommand('ruvector'), loadCommand('hive-mind'),
@@ -298,7 +301,7 @@ export async function getCommandsByCategory(): Promise<Record<string, Command[]>
     loadCommand('plugins'), loadCommand('deployment'), loadCommand('claims'), loadCommand('issues'),
     loadCommand('update'), loadCommand('process'), loadCommand('guidance'), loadCommand('appliance'),
     loadCommand('cleanup'), loadCommand('autopilot'), loadCommand('policy'), loadCommand('pair'),
-    loadCommand('phone'),
+    loadCommand('phone'), loadCommand('truth'),
   ]);
 
   return {
@@ -313,7 +316,7 @@ export async function getCommandsByCategory(): Promise<Record<string, Command[]>
     ].filter(Boolean) as Command[],
     utility: [
       configCmd, doctorCmd, daemonCmd, completionsCmd,
-      migrateCmd, workflowCmd, pairCmd, phoneCmd,
+      migrateCmd, workflowCmd, pairCmd, phoneCmd, truthCmd,
     ].filter(Boolean) as Command[],
     analysis: [
       analyzeCmd, routeCmd, progressCmd,
