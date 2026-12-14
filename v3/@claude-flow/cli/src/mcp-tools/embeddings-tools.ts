@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { MCPTool } from './types.js';
 import { validateIdentifier, validateText } from './validate-input.js';
-import { KNOWN_MODELS, knownDimension } from '../memory/embedding-config.js';
+import { KNOWN_MODELS, knownDimension, validateEmbeddingModelId } from '../memory/embedding-config.js';
 
 // Configuration paths
 const CONFIG_DIR = '.claude-flow';
@@ -91,23 +91,6 @@ function loadConfig(): EmbeddingsConfig | null {
 function saveConfig(config: EmbeddingsConfig): void {
   ensureConfigDir();
   writeFileSync(getConfigPath(), JSON.stringify(config, null, 2), 'utf-8');
-}
-
-function validateEmbeddingModelId(model: unknown): string | null {
-  if (typeof model !== 'string' || model.length === 0) {
-    return 'model must be a non-empty Hugging Face model ID';
-  }
-  if (model.includes('..')) {
-    return 'model must not contain ".."';
-  }
-  const segment = '[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?';
-  if (!new RegExp(`^${segment}(?:/${segment})?$`).test(model)) {
-    return 'model must be a bare name or owner/name using only letters, digits, "-", "_", and "."';
-  }
-  if (model.split('/').some(part => part.length > 96)) {
-    return 'model owner and name segments must each be at most 96 characters';
-  }
-  return null;
 }
 
 // Real ONNX embedding generation via memory-initializer
