@@ -204,7 +204,7 @@ export class GoogleProvider extends BaseProvider {
       const reader = response.body!.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-      let totalTokens = 0;
+      let usageMetadata: GeminiResponse['usageMetadata'] | undefined;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -235,7 +235,7 @@ export class GoogleProvider extends BaseProvider {
               }
 
               if (chunk.usageMetadata) {
-                totalTokens = chunk.usageMetadata.totalTokenCount;
+                usageMetadata = chunk.usageMetadata;
               }
             } catch {
               // Ignore parse errors
@@ -244,26 +244,18 @@ export class GoogleProvider extends BaseProvider {
         }
       }
 
-      // Final event
-      const pricing = this.capabilities.pricing[model];
-      const promptTokens = this.estimateTokens(JSON.stringify(request.messages));
+      // Final event: usageMetadata is cumulative, so the last one is the total.
+      // Estimate the prompt only if the server sent none.
+      if (!usageMetadata) {
+        const promptTokens = this.estimateTokens(JSON.stringify(request.messages));
+        usageMetadata = {
+          promptTokenCount: promptTokens,
+          candidatesTokenCount: 0,
+          totalTokenCount: promptTokens,
+        };
+      }
 
-      yield {
-        type: 'done',
-        usage: {
-          promptTokens,
-          completionTokens: totalTokens - promptTokens,
-          totalTokens,
-        },
-        cost: {
-          promptCost: (promptTokens / 1000) * pricing.promptCostPer1k,
-          completionCost: ((totalTokens - promptTokens) / 1000) * pricing.completionCostPer1k,
-          totalCost:
-            (promptTokens / 1000) * pricing.promptCostPer1k +
-            ((totalTokens - promptTokens) / 1000) * pricing.completionCostPer1k,
-          currency: 'USD',
-        },
-      };
+      yield { type: 'done', ...this.accountUsage(usageMetadata, model) };
     } catch (error) {
       clearTimeout(timeout);
       throw this.transformError(error);
@@ -375,7 +367,6 @@ export class GoogleProvider extends BaseProvider {
   private transformResponse(data: GeminiResponse, request: LLMRequest): LLMResponse {
     const candidate = data.candidates[0];
     const model = request.model || this.config.model;
-    const pricing = this.capabilities.pricing[model];
 
     const textParts = candidate.content.parts.filter((p) => p.text);
     const content = textParts.map((p) => p.text).join('');
@@ -391,28 +382,7 @@ export class GoogleProvider extends BaseProvider {
         },
       }));
 
-    // Gemini reports cached tokens as a SUBSET of promptTokenCount (not
-    // additive, unlike Anthropic's cache_creation/cache_read fields) — same
-    // subset shape as OpenAI's prompt_tokens_details.cached_tokens, billed at
-    // a per-model discount when the model's discount rate is on file; falls
-    // back to the full promptCostPer1k rate otherwise (today's behavior).
-    const rawCachedTokens = data.usageMetadata.cachedContentTokenCount;
-    // Clamp defensively for cost math: a malformed/future response reporting
-    // cachedContentTokenCount outside [0, promptTokenCount] must never drive
-    // the uncached term negative or bill more than promptTokenCount total.
-    // The raw value is still reported as-is in `usage.cachedPromptTokens`
-    // below for visibility.
-    const cachedTokens = Math.min(
-      Math.max(0, rawCachedTokens ?? 0),
-      data.usageMetadata.promptTokenCount
-    );
-    const cachedPromptCostPer1k = pricing.cachedPromptCostPer1k ?? pricing.promptCostPer1k;
-    const uncachedPromptTokens = data.usageMetadata.promptTokenCount - cachedTokens;
-    const promptCost =
-      (uncachedPromptTokens / 1000) * pricing.promptCostPer1k +
-      (cachedTokens / 1000) * cachedPromptCostPer1k;
-    const completionCost =
-      (data.usageMetadata.candidatesTokenCount / 1000) * pricing.completionCostPer1k;
+    const { usage, cost } = this.accountUsage(data.usageMetadata, model);
 
     return {
       id: `gemini-${Date.now()}`,
@@ -420,10 +390,43 @@ export class GoogleProvider extends BaseProvider {
       provider: 'google',
       content,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      usage,
+      cost,
+      finishReason: candidate.finishReason === 'STOP' ? 'stop' : 'length',
+    };
+  }
+
+  private accountUsage(usageMetadata: GeminiResponse['usageMetadata'], model: string) {
+    const pricing = this.pricingFor(model);
+
+    // Gemini reports cached tokens as a SUBSET of promptTokenCount (not
+    // additive, unlike Anthropic's cache_creation/cache_read fields) — same
+    // subset shape as OpenAI's prompt_tokens_details.cached_tokens, billed at
+    // a per-model discount when the model's discount rate is on file; falls
+    // back to the full promptCostPer1k rate otherwise (today's behavior).
+    const rawCachedTokens = usageMetadata.cachedContentTokenCount;
+    // Clamp defensively for cost math: a malformed/future response reporting
+    // cachedContentTokenCount outside [0, promptTokenCount] must never drive
+    // the uncached term negative or bill more than promptTokenCount total.
+    // The raw value is still reported as-is in `usage.cachedPromptTokens`
+    // below for visibility.
+    const cachedTokens = Math.min(
+      Math.max(0, rawCachedTokens ?? 0),
+      usageMetadata.promptTokenCount
+    );
+    const cachedPromptCostPer1k = pricing.cachedPromptCostPer1k ?? pricing.promptCostPer1k;
+    const uncachedPromptTokens = usageMetadata.promptTokenCount - cachedTokens;
+    const promptCost =
+      (uncachedPromptTokens / 1000) * pricing.promptCostPer1k +
+      (cachedTokens / 1000) * cachedPromptCostPer1k;
+    const completionCost =
+      ((usageMetadata.candidatesTokenCount ?? 0) / 1000) * pricing.completionCostPer1k;
+
+    return {
       usage: {
-        promptTokens: data.usageMetadata.promptTokenCount,
-        completionTokens: data.usageMetadata.candidatesTokenCount,
-        totalTokens: data.usageMetadata.totalTokenCount,
+        promptTokens: usageMetadata.promptTokenCount,
+        completionTokens: usageMetadata.candidatesTokenCount ?? 0,
+        totalTokens: usageMetadata.totalTokenCount,
         ...(rawCachedTokens !== undefined ? { cachedPromptTokens: rawCachedTokens } : {}),
       },
       cost: {
@@ -432,7 +435,6 @@ export class GoogleProvider extends BaseProvider {
         totalCost: promptCost + completionCost,
         currency: 'USD',
       },
-      finishReason: candidate.finishReason === 'STOP' ? 'stop' : 'length',
     };
   }
 

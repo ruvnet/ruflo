@@ -42,6 +42,7 @@ interface OpenAIRequest {
   presence_penalty?: number;
   stop?: string[];
   stream?: boolean;
+  stream_options?: { include_usage: boolean };
   tools?: Array<{
     type: 'function';
     function: {
@@ -248,6 +249,7 @@ export class OpenAIProvider extends BaseProvider {
       const reader = response.body!.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let streamUsage: OpenAIResponse['usage'] | undefined;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -261,36 +263,30 @@ export class OpenAIProvider extends BaseProvider {
           if (line.startsWith('data: ')) {
             const data = line.slice(6);
             if (data === '[DONE]') {
-              // Estimate final usage
-              const promptTokens = this.estimateTokens(JSON.stringify(request.messages));
               const model = request.model || this.config.model;
-              const baseModel = model.includes('/') ? model.split('/').pop()! : model;
-              const pricing = this.capabilities.pricing[model] || this.capabilities.pricing[baseModel];
-              const promptCostPer1k = pricing?.promptCostPer1k ?? 0;
-              const completionCostPer1k = pricing?.completionCostPer1k ?? 0;
+              // Estimate only if the server sent no usage chunk
+              // (some OpenAI-compatible APIs ignore stream_options).
+              let apiUsage = streamUsage;
+              if (!apiUsage) {
+                const promptTokens = this.estimateTokens(JSON.stringify(request.messages));
+                apiUsage = {
+                  prompt_tokens: promptTokens,
+                  completion_tokens: 100,
+                  total_tokens: promptTokens + 100,
+                };
+              }
 
-              yield {
-                type: 'done',
-                usage: {
-                  promptTokens,
-                  completionTokens: 100, // Estimate
-                  totalTokens: promptTokens + 100,
-                },
-                cost: {
-                  promptCost: (promptTokens / 1000) * promptCostPer1k,
-                  completionCost: (100 / 1000) * completionCostPer1k,
-                  totalCost:
-                    (promptTokens / 1000) * promptCostPer1k +
-                    (100 / 1000) * completionCostPer1k,
-                  currency: 'USD',
-                },
-              };
+              yield { type: 'done', ...this.accountUsage(apiUsage, model) };
               continue;
             }
 
             try {
               const chunk = JSON.parse(data);
               const delta = chunk.choices?.[0]?.delta;
+
+              if (chunk.usage) {
+                streamUsage = chunk.usage;
+              }
 
               if (delta?.content) {
                 yield {
@@ -390,6 +386,7 @@ export class OpenAIProvider extends BaseProvider {
         ...(msg.toolCalls && { tool_calls: msg.toolCalls }),
       })),
       stream,
+      ...(stream && { stream_options: { include_usage: true } }),
     };
 
     if (request.temperature !== undefined || this.config.temperature !== undefined) {
@@ -427,6 +424,21 @@ export class OpenAIProvider extends BaseProvider {
   private transformResponse(data: OpenAIResponse, request: LLMRequest): LLMResponse {
     const choice = data.choices[0];
     const model = request.model || this.config.model;
+    const { usage, cost } = this.accountUsage(data.usage, model);
+
+    return {
+      id: data.id,
+      model: model as LLMModel,
+      provider: 'openai',
+      content: choice.message.content || '',
+      toolCalls: choice.message.tool_calls,
+      usage,
+      cost,
+      finishReason: choice.finish_reason,
+    };
+  }
+
+  private accountUsage(apiUsage: OpenAIResponse['usage'], model: string) {
     // Handle OpenRouter and other compatible APIs with different model naming
     const baseModel = model.includes('/') ? model.split('/').pop()! : model;
     const pricing = this.capabilities.pricing[model] || this.capabilities.pricing[baseModel];
@@ -439,29 +451,24 @@ export class OpenAIProvider extends BaseProvider {
     // unlike Anthropic's cache_creation/cache_read fields), billed at a
     // per-model discount when the model's discount rate is on file; falls
     // back to the full promptCostPer1k rate otherwise (today's behavior).
-    const rawCachedTokens = data.usage.prompt_tokens_details?.cached_tokens;
+    const rawCachedTokens = apiUsage.prompt_tokens_details?.cached_tokens;
     // Clamp defensively for cost math: a malformed/future response reporting
     // cached_tokens outside [0, prompt_tokens] must never drive the uncached
     // term negative or bill more than prompt_tokens total. The raw value is
     // still reported as-is in `usage.cachedPromptTokens` below for visibility.
-    const cachedTokens = Math.min(Math.max(0, rawCachedTokens ?? 0), data.usage.prompt_tokens);
+    const cachedTokens = Math.min(Math.max(0, rawCachedTokens ?? 0), apiUsage.prompt_tokens);
     const cachedPromptCostPer1k = pricing?.cachedPromptCostPer1k ?? promptCostPer1k;
-    const uncachedPromptTokens = data.usage.prompt_tokens - cachedTokens;
+    const uncachedPromptTokens = apiUsage.prompt_tokens - cachedTokens;
     const promptCost =
       (uncachedPromptTokens / 1000) * promptCostPer1k +
       (cachedTokens / 1000) * cachedPromptCostPer1k;
-    const completionCost = (data.usage.completion_tokens / 1000) * completionCostPer1k;
+    const completionCost = (apiUsage.completion_tokens / 1000) * completionCostPer1k;
 
     return {
-      id: data.id,
-      model: model as LLMModel,
-      provider: 'openai',
-      content: choice.message.content || '',
-      toolCalls: choice.message.tool_calls,
       usage: {
-        promptTokens: data.usage.prompt_tokens,
-        completionTokens: data.usage.completion_tokens,
-        totalTokens: data.usage.total_tokens,
+        promptTokens: apiUsage.prompt_tokens,
+        completionTokens: apiUsage.completion_tokens,
+        totalTokens: apiUsage.total_tokens,
         ...(rawCachedTokens !== undefined ? { cachedPromptTokens: rawCachedTokens } : {}),
       },
       cost: {
@@ -470,7 +477,6 @@ export class OpenAIProvider extends BaseProvider {
         totalCost: promptCost + completionCost,
         currency: 'USD',
       },
-      finishReason: choice.finish_reason,
     };
   }
 
