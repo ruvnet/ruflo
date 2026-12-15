@@ -14,15 +14,25 @@
 // their argv. No network, no real CLI. The end-to-end cases use POSIX sh
 // fakes and are skipped on win32; the win32 shim-mapping case runs everywhere.
 //
+// The npx fallback never goes through a shell. It used shell:true on win32,
+// where cmd.exe receives the argv joined unquoted, so oia-audit's
+// `--value <JSON payload>` (finding text from the scanned project) was split
+// at spaces and an unquoted `&` ran as a command. The last case runs the real
+// npx against an npm registry on 127.0.0.1 started by the test (empty npmrc
+// files, temp npm cache) serving a fake @claude-flow/cli that logs its argv.
+//
 // USAGE
 //   node --test plugins/ruflo-metaharness/scripts/test-cli-resolution-3558.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const posixOnly = { skip: process.platform === 'win32' ? 'fake CLIs are POSIX sh scripts' : false };
@@ -138,4 +148,162 @@ test('published layout: the @claude-flow/cli that ships the plugin still wins ov
   const c = auditList(env, scripts);
   assert.ok(c.some((l) => l.startsWith('shipping-cli memory list')), c.join(' | '));
   assert.deepEqual(c.filter((l) => !l.startsWith('shipping-cli ')), []);
+});
+
+// ---------------------------------------------------------------------------
+// The npx fallback never goes through a shell
+// ---------------------------------------------------------------------------
+
+test('resolveNpmBinLaunch: win32 runs npx-cli.js with node, never cmd.exe', async () => {
+  const { resolveNpmBinLaunch } = await import(pathToFileURL(join(PLUGIN_ROOT, 'scripts', '_invoke.mjs')).href);
+  assert.equal(typeof resolveNpmBinLaunch, 'function', '_invoke.mjs must export resolveNpmBinLaunch');
+  // npm bundled next to the running node.
+  const nodeDir = join(TMP, 'node dir');
+  const bundled = join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js');
+  write(bundled, '');
+  const execPath = join(nodeDir, 'node.exe');
+  assert.deepEqual(resolveNpmBinLaunch('npx', { PATH: '' }, 'win32', execPath), { command: execPath, args: [bundled] });
+  // Otherwise an npm prefix on PATH (npx.cmd + node_modules/npm); a relative
+  // PATH entry — the working directory — is never searched.
+  const bare = join(TMP, 'bare node', 'node.exe');
+  const prefix = join(TMP, 'npm prefix');
+  const onPath = join(prefix, 'node_modules', 'npm', 'bin', 'npx-cli.js');
+  write(join(prefix, 'npx.cmd'), '@ECHO off\r\n');
+  write(onPath, '');
+  write(join(PROJECT, 'npx.cmd'), '@ECHO off\r\n');
+  write(join(PROJECT, 'node_modules', 'npm', 'bin', 'npx-cli.js'), '');
+  assert.deepEqual(resolveNpmBinLaunch('npx', { Path: `.;${prefix}` }, 'win32', bare), { command: bare, args: [onPath] });
+  assert.equal(resolveNpmBinLaunch('npx', { PATH: '.' }, 'win32', bare), null);
+  // POSIX: npx itself.
+  assert.deepEqual(resolveNpmBinLaunch('npx', { PATH: '' }, 'linux', execPath), { command: 'npx', args: [] });
+});
+
+test('no installed CLI → the npx fallback (and CLI_CORE=1) runs without a shell', () => {
+  const skipPath = { RUFLO_PLUGIN_SKIP_PATH_CLI: '1' };
+  for (const [env, spec, source] of [
+    [skipPath, '@claude-flow/cli@latest', 'npx'],
+    [{ ...skipPath, CLI_CORE: '1' }, '@claude-flow/cli-core@alpha', 'npx-cli-core'],
+  ]) {
+    const r = resolved(env);
+    if (process.platform === 'win32') {
+      assert.equal(r.shell, false, `${source}: cmd.exe would get the argv unquoted`);
+      assert.equal(r.command, process.execPath);
+      assert.match(r.args[0], /[\\/]node_modules[\\/]npm[\\/]bin[\\/]npx-cli\.js$/);
+      assert.deepEqual([...r.args.slice(1), r.source], [spec, source]);
+    } else {
+      assert.deepEqual(r, { command: 'npx', args: [spec], shell: false, source });
+    }
+  }
+});
+
+/** Minimal ustar + gzip, enough for npm to unpack a package tarball. */
+function tarGz(files) {
+  const blocks = [];
+  for (const [name, content] of Object.entries(files)) {
+    const body = Buffer.from(content);
+    const h = Buffer.alloc(512);
+    h.write(name, 0);
+    h.write('0000755\0', 100);
+    h.write('0000000\0', 108);
+    h.write('0000000\0', 116);
+    h.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124);
+    h.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136);
+    h.write('        ', 148);
+    h.write('0', 156);
+    h.write('ustar\0', 257);
+    h.write('00', 263);
+    let sum = 0;
+    for (const b of h) sum += b;
+    h.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    blocks.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+test('npx fallback: argv with spaces, quotes and `&` reaches the CLI intact and runs nothing', { timeout: 240_000 }, async () => {
+  const pkg = '@claude-flow/cli';
+  const tgz = tarGz({
+    'package/package.json': JSON.stringify({ name: pkg, version: '0.0.0-npx-test', bin: { cli: 'bin/cli.js' } }),
+    'package/bin/cli.js': "#!/usr/bin/env node\nrequire('fs').writeFileSync(process.env.RUFLO_TEST_ARGV_LOG, JSON.stringify(process.argv.slice(2)));\nconsole.log('[]');\n",
+  });
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    const url = decodeURIComponent(req.url);
+    if (url === `/${pkg}`) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        name: pkg,
+        'dist-tags': { latest: '0.0.0-npx-test' },
+        versions: {
+          '0.0.0-npx-test': {
+            name: pkg,
+            version: '0.0.0-npx-test',
+            bin: { cli: 'bin/cli.js' },
+            dist: {
+              tarball: `http://127.0.0.1:${server.address().port}/tarballs/cli.tgz`,
+              integrity: `sha512-${createHash('sha512').update(tgz).digest('base64')}`,
+            },
+          },
+        },
+      }));
+    } else if (url === '/tarballs/cli.tgz') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.end(tgz);
+    } else {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end('{"error":"not found"}');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const canary = join(TMP, 'injected.txt');
+    const argvLog = join(TMP, 'npx-argv.json');
+    // oia-audit's shape: `memory store … --value <JSON>`, plus a bare `&` that
+    // cmd.exe would run as a second command if it ever saw this argv.
+    const args = [
+      'memory', 'store', '--namespace', 'metaharness-audit',
+      '--key', `k & echo INJECTED> "${canary}"`,
+      '--value', JSON.stringify({ note: 'a b "quoted" | <x> ^ & c' }),
+    ];
+    write(join(TMP, 'npx-user.npmrc'), '');
+    write(join(TMP, 'npx-global.npmrc'), '');
+    const env = { ...baseEnv, RUFLO_PLUGIN_SKIP_PATH_CLI: '1', RUFLO_TEST_ARGV_LOG: argvLog, RUFLO_TEST_ARGS: JSON.stringify(args) };
+    for (const k of Object.keys(env)) if (/^npm_config_|_proxy$/i.test(k)) delete env[k];
+    Object.assign(env, {
+      npm_config_registry: `http://127.0.0.1:${server.address().port}/`,
+      npm_config_userconfig: join(TMP, 'npx-user.npmrc'),
+      npm_config_globalconfig: join(TMP, 'npx-global.npmrc'),
+      npm_config_cache: join(TMP, 'npx cache'),
+      npm_config_update_notifier: 'false',
+      npm_config_yes: 'true',
+      npm_config_audit: 'false',
+      npm_config_fund: 'false',
+      npm_config_noproxy: '127.0.0.1',
+    });
+    const src = `import { resolveRufloCli, runRufloCli } from ${JSON.stringify(pathToFileURL(join(CACHE, 'scripts', '_invoke.mjs')).href)};\n`
+      + 'const r = runRufloCli(JSON.parse(process.env.RUFLO_TEST_ARGS), { timeout: 180000 });\n'
+      + 'console.log(JSON.stringify({ source: resolveRufloCli().source, status: r.status, stderr: String(r.stderr || r.error || "").slice(-2000) }));';
+    // Async spawn: this process has to keep serving the registry meanwhile.
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', src], { cwd: PROJECT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+    assert.equal(out.code, 0, out.stderr);
+    const r = JSON.parse(out.stdout.trim().split('\n').pop());
+    assert.equal(r.source, 'npx');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(argvLog), 'the fake @claude-flow/cli never ran');
+    assert.deepEqual(JSON.parse(readFileSync(argvLog, 'utf-8')), args);
+    assert.ok(!existsSync(canary), 'an argument was run as a shell command');
+    for (const u of requests) assert.match(decodeURIComponent(u), /^\/(@claude-flow\/cli|tarballs\/cli\.tgz)$/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

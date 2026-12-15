@@ -385,12 +385,46 @@ export function findRufloOnPath(env = process.env, platform = process.platform) 
   return null;
 }
 
+/**
+ * How to run npm's own `npm` / `npx` (`bin`) without a shell: `{ command, args }`.
+ * POSIX: `bin` itself. win32: `node <npm>/bin/<bin>-cli.js` from the npm next
+ * to the running node, else from an absolute PATH dir holding `<bin>.cmd`
+ * (never the cwd); null when neither exists. `env` / `platform` / `execPath`
+ * are parameters so the win32 branch is testable anywhere.
+ */
+export function resolveNpmBinLaunch(bin, env = process.env, platform = process.platform, execPath = process.execPath) {
+  if (platform !== 'win32') return { command: bin, args: [] };
+  const prefixes = (envValue(env, 'PATH') || '')
+    .split(';')
+    .filter((d) => isAbsolute(d) && existsSync(join(d, `${bin}.cmd`)));
+  for (const dir of [dirname(execPath), ...prefixes]) {
+    const entry = join(dir, 'node_modules', 'npm', 'bin', `${bin}-cli.js`);
+    try {
+      if (statSync(entry).isFile()) return { command: execPath, args: [entry] };
+    } catch { /* not this one */ }
+  }
+  return null;
+}
+
+/**
+ * The `npx <spec>` fallback, never through a shell. It used shell:true on
+ * win32, where cmd.exe gets runRufloCli()'s argv joined unquoted: oia-audit's
+ * `--value <JSON payload>` (finding text from the scanned project) was split
+ * at spaces and an unquoted `&` ran the rest as a command. With no npx-cli.js
+ * on win32 the plain `npx` spawn fails (ENOENT), which every caller already
+ * reports as an unavailable CLI.
+ */
+function npxCli(spec, source) {
+  const npx = resolveNpmBinLaunch('npx') ?? { command: 'npx', args: [] };
+  return { command: npx.command, args: [...npx.args, spec], shell: false, source };
+}
+
 let RUFLO_CLI = null;
 /** `{ command, args, shell, source }` for invoking the ruflo CLI. Memoized. */
 export function resolveRufloCli() {
   if (RUFLO_CLI) return RUFLO_CLI;
   if (process.env.CLI_CORE === '1') {
-    return (RUFLO_CLI = { command: 'npx', args: ['@claude-flow/cli-core@alpha'], shell: process.platform === 'win32', source: 'npx-cli-core' });
+    return (RUFLO_CLI = npxCli('@claude-flow/cli-core@alpha', 'npx-cli-core'));
   }
   const candidates = process.env.RUFLO_PLUGIN_SKIP_LOCAL_CLI === '1' ? [] : [
     join(PLUGIN_SCRIPTS_DIR, '..', '..', '..'),                              // published: <cli>/plugins/ruflo-metaharness/scripts
@@ -407,7 +441,7 @@ export function resolveRufloCli() {
   }
   const onPath = process.env.RUFLO_PLUGIN_SKIP_PATH_CLI === '1' ? null : findRufloOnPath();
   if (onPath) return (RUFLO_CLI = onPath);
-  return (RUFLO_CLI = { command: 'npx', args: ['@claude-flow/cli@latest'], shell: process.platform === 'win32', source: 'npx' });
+  return (RUFLO_CLI = npxCli('@claude-flow/cli@latest', 'npx'));
 }
 
 /** spawnSync the ruflo CLI with `args` (e.g. ['memory', 'list', …]); same result shape as before. */
