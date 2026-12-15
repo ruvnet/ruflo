@@ -115,16 +115,17 @@ function makeCheckout(name, { cliName = '@claude-flow/cli', probeVersion = '1.0.
 // Bug 1 — the cache install must survive a cache dir with a space in it
 // ---------------------------------------------------------------------------
 
-test('resolveNpmLaunch: win32 runs npm-cli.js with node, never cmd.exe', async () => {
-  const { resolveNpmLaunch } = await import(INVOKE_URL);
-  assert.equal(typeof resolveNpmLaunch, 'function', '_invoke.mjs must export resolveNpmLaunch');
+test('resolveNpmBinLaunch(\'npm\'): win32 runs npm-cli.js with node, never cmd.exe', async () => {
+  const { resolveNpmBinLaunch } = await import(INVOKE_URL);
+  assert.equal(typeof resolveNpmBinLaunch, 'function', '_invoke.mjs must export resolveNpmBinLaunch');
+  const resolveNpmLaunch = (...a) => resolveNpmBinLaunch('npm', ...a);
 
   // npm bundled next to the running node.
   const nodeDir = join(TMP, 'node dir');
   const bundled = join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
   write(bundled, '');
   const execPath = join(nodeDir, 'node.exe');
-  assert.deepEqual(resolveNpmLaunch({ PATH: '' }, 'win32', execPath), { command: execPath, args: [bundled], shell: false });
+  assert.deepEqual(resolveNpmLaunch({ PATH: '' }, 'win32', execPath), { command: execPath, args: [bundled] });
 
   // Otherwise an npm prefix on PATH (npm.cmd + node_modules/npm); relative
   // PATH entries — the current directory — are never searched.
@@ -135,11 +136,11 @@ test('resolveNpmLaunch: win32 runs npm-cli.js with node, never cmd.exe', async (
   write(onPath, '');
   write(join(PROJECT, 'npm.cmd'), '@ECHO off\r\n');
   write(join(PROJECT, 'node_modules', 'npm', 'bin', 'npm-cli.js'), '');
-  assert.deepEqual(resolveNpmLaunch({ Path: `.;${prefix}` }, 'win32', bare), { command: bare, args: [onPath], shell: false });
+  assert.deepEqual(resolveNpmLaunch({ Path: `.;${prefix}` }, 'win32', bare), { command: bare, args: [onPath] });
   assert.equal(resolveNpmLaunch({ PATH: '.' }, 'win32', bare), null);
 
-  // POSIX: npm itself, no shell (unchanged).
-  assert.deepEqual(resolveNpmLaunch({ PATH: '' }, 'linux', execPath), { command: 'npm', args: [], shell: false });
+  // POSIX: npm itself (unchanged).
+  assert.deepEqual(resolveNpmLaunch({ PATH: '' }, 'linux', execPath), { command: 'npm', args: [] });
 });
 
 /** Minimal ustar + gzip, enough for npm to unpack a package tarball. */

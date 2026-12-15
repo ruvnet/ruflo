@@ -19,8 +19,8 @@
 //                             of a PINNED range — generalizes _redblue.mjs /
 //                             gepa.mjs; the versioned dir means pin bumps
 //                             invalidate stale caches automatically
-//   - resolveNpmLaunch()      npm without a shell (win32: node npm-cli.js), so
-//                             a cache dir with a space stays one argument
+//   - resolveNpmBinLaunch()   npm / npx without a shell (win32: node <bin>-cli.js),
+//                             so a spaced or `&`-bearing argument stays one argument
 //   - findLocalPackageDir()   walk-up node_modules resolution so an already
 //                             installed optionalDependency is used for free
 //   - resolvePackageBin()     realpath'd bin-map entry of a resolved package
@@ -215,23 +215,23 @@ export function packageBinRelPath(pkgDir, binName) {
 }
 
 /**
- * How to run npm without a shell: `{ command, args, shell: false }`, or null.
- *
- * POSIX: `npm`. win32: `node <npm>/bin/npm-cli.js` from the npm next to the
- * running node, else from an absolute PATH dir holding `npm.cmd` (never the
- * cwd). Through cmd.exe (shell:true) Node joins argv unquoted, so a cache dir
- * under `C:\Users\First Last` reached npm as two arguments and every
- * darwin / metaharness install failed. Parameters keep win32 testable anywhere.
+ * How to run npm's own `npm` / `npx` (`bin`) without a shell: `{ command, args }`.
+ * POSIX: `bin` itself. win32: `node <npm>/bin/<bin>-cli.js` from the npm next
+ * to the running node, else from an absolute PATH dir holding `<bin>.cmd`
+ * (never the cwd); null when neither exists. Through cmd.exe (shell:true)
+ * Node joins argv unquoted: a cache dir under `C:\Users\First Last` reached
+ * npm as two arguments, and an unquoted `&` in an npx argument ran as a
+ * command. Parameters keep the win32 branch testable anywhere.
  */
-export function resolveNpmLaunch(env = process.env, platform = process.platform, execPath = process.execPath) {
-  if (platform !== 'win32') return { command: 'npm', args: [], shell: false };
+export function resolveNpmBinLaunch(bin, env = process.env, platform = process.platform, execPath = process.execPath) {
+  if (platform !== 'win32') return { command: bin, args: [] };
   const prefixes = (envValue(env, 'PATH') || '')
     .split(';')
-    .filter((d) => isAbsolute(d) && existsSync(join(d, 'npm.cmd')));
+    .filter((d) => isAbsolute(d) && existsSync(join(d, `${bin}.cmd`)));
   for (const dir of [dirname(execPath), ...prefixes]) {
-    const entry = join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const entry = join(dir, 'node_modules', 'npm', 'bin', `${bin}-cli.js`);
     try {
-      if (statSync(entry).isFile()) return { command: execPath, args: [entry], shell: false };
+      if (statSync(entry).isFile()) return { command: execPath, args: [entry] };
     } catch { /* not this one */ }
   }
   return null;
@@ -270,8 +270,8 @@ export function ensureCachedInstall({ pkg, pinVersion, cliRelPath, timeoutMs = I
   // `npm install --prefix` puts the package in a known location; this both
   // avoids npx's symlinked bin shim (the _redblue isMain upstream bug) and
   // removes the per-call registry check that `npx -y pkg@latest` forced.
-  // shell:false on every platform; argv only (see resolveNpmLaunch).
-  const npm = resolveNpmLaunch();
+  // shell:false on every platform; argv only (see resolveNpmBinLaunch).
+  const npm = resolveNpmBinLaunch('npm');
   if (!npm) {
     return { ok: false, reason: 'install-failed', stdout: '', stderr: 'npm not found: no npm-cli.js next to node or behind an npm.cmd on PATH' };
   }
@@ -285,7 +285,7 @@ export function ensureCachedInstall({ pkg, pinVersion, cliRelPath, timeoutMs = I
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
     timeout: timeoutMs,
-    shell: npm.shell,
+    shell: false,
   });
   if (r.status !== 0 || !existsSync(probe)) {
     return {
@@ -443,27 +443,6 @@ export function findRufloOnPath(env = process.env, platform = process.platform) 
         if (statSync(file).isFile()) return { command: file, args: [], shell: false, source: 'path' };
       } catch { /* keep searching */ }
     }
-  }
-  return null;
-}
-
-/**
- * How to run npm's own `npm` / `npx` (`bin`) without a shell: `{ command, args }`.
- * POSIX: `bin` itself. win32: `node <npm>/bin/<bin>-cli.js` from the npm next
- * to the running node, else from an absolute PATH dir holding `<bin>.cmd`
- * (never the cwd); null when neither exists. `env` / `platform` / `execPath`
- * are parameters so the win32 branch is testable anywhere.
- */
-export function resolveNpmBinLaunch(bin, env = process.env, platform = process.platform, execPath = process.execPath) {
-  if (platform !== 'win32') return { command: bin, args: [] };
-  const prefixes = (envValue(env, 'PATH') || '')
-    .split(';')
-    .filter((d) => isAbsolute(d) && existsSync(join(d, `${bin}.cmd`)));
-  for (const dir of [dirname(execPath), ...prefixes]) {
-    const entry = join(dir, 'node_modules', 'npm', 'bin', `${bin}-cli.js`);
-    try {
-      if (statSync(entry).isFile()) return { command: execPath, args: [entry] };
-    } catch { /* not this one */ }
   }
   return null;
 }
