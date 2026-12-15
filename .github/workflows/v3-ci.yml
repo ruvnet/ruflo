@@ -15,6 +15,8 @@ on:
       - 'plugins/ruflo-cost-tracker/scripts/_npx.mjs'
       - 'plugins/ruflo-cost-tracker/scripts/_ruflo-cli.mjs'
       - 'plugins/ruflo-cost-tracker/scripts/test-cli-resolution-3558.mjs'
+      # cost-tracker's npx fallback never runs through a shell
+      - 'plugins/ruflo-cost-tracker/scripts/test-npx-noshell.mjs'
       - 'verification/**'
       # scripts/*.mjs audits (tool-descriptions, plugin-packages, hook-commands)
       - 'scripts/**'
@@ -171,6 +173,8 @@ on:
       - 'plugins/ruflo-cost-tracker/scripts/_npx.mjs'
       - 'plugins/ruflo-cost-tracker/scripts/_ruflo-cli.mjs'
       - 'plugins/ruflo-cost-tracker/scripts/test-cli-resolution-3558.mjs'
+      # cost-tracker's npx fallback never runs through a shell
+      - 'plugins/ruflo-cost-tracker/scripts/test-npx-noshell.mjs'
       - 'scripts/**'
       - '**/hooks/hooks.json'
       - '**/scripts/ruflo-hook.cjs'
@@ -706,6 +710,11 @@ jobs:
         shell: bash
         run: |
           node plugins/ruflo-cost-tracker/scripts/test-cli-resolution-3558.mjs
+
+      - name: cost-tracker npx fallback keeps argv intact without a shell
+        shell: bash
+        run: |
+          node plugins/ruflo-cost-tracker/scripts/test-npx-noshell.mjs
 
   browser-rvf-create-flags-smoke:
     # Regression guard for ruvnet/ruflo#2015 — the ruflo-browser
