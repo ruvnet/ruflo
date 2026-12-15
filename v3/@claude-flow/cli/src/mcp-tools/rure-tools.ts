@@ -9,7 +9,7 @@
 
 import { openSync, fstatSync, readFileSync, closeSync } from 'node:fs';
 import type { MCPTool, MCPToolResult } from './types.js';
-import { validatePath, validateText } from './validate-input.js';
+import { validateLocalPath, validateText } from './validate-input.js';
 import { extractAsarWithCaps, DEFAULT_ASAR_LIMITS } from '../rure/extract-asar.js';
 import { analyzeJsApp } from '../rure/analyze-js-app.js';
 import { findFeature } from '../rure/find-feature.js';
@@ -108,7 +108,7 @@ export const rureTools: MCPTool[] = [
       required: ['path'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       try {
         const result = await extractAsarWithCaps(v.sanitized, DEFAULT_ASAR_LIMITS);
@@ -140,7 +140,7 @@ export const rureTools: MCPTool[] = [
       required: ['path'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       try {
         const analysis = await analyzeJsApp(v.sanitized);
@@ -176,7 +176,7 @@ export const rureTools: MCPTool[] = [
       required: ['path', 'query'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       const q = validateText(input.query, 'query', 2000);
       if (!q.valid) return fail(q.error!);
@@ -216,7 +216,7 @@ export const rureTools: MCPTool[] = [
       required: ['path'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       try {
         const r = readCapped(v.sanitized, MAX_BINARY_BYTES);
@@ -262,7 +262,7 @@ export const rureTools: MCPTool[] = [
       required: ['path'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       try {
         const r = readCapped(v.sanitized, MAX_BINARY_BYTES);
@@ -319,7 +319,7 @@ export const rureTools: MCPTool[] = [
           if (!parsed.ok) return fail(parsed.error);
           bytes = parsed.bytes;
         } else {
-          const v = validatePath(input.path, 'path');
+          const v = validateLocalPath(input.path, 'path');
           if (!v.valid) return fail(v.error!);
           const r = readCapped(v.sanitized, MAX_EVM_BYTES * 2 + 64);
           if (!r.ok) return fail(r.error);
@@ -359,7 +359,7 @@ export const rureTools: MCPTool[] = [
       required: ['path'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       try {
         const r = readCapped(v.sanitized, MAX_BINARY_BYTES);
@@ -412,7 +412,7 @@ export const rureTools: MCPTool[] = [
       required: ['path'],
     },
     handler: async (input): Promise<MCPToolResult> => {
-      const v = validatePath(input.path, 'path');
+      const v = validateLocalPath(input.path, 'path');
       if (!v.valid) return fail(v.error!);
       if (input.arch !== undefined && (typeof input.arch !== 'string' || !/^sm_\d{2,3}$/.test(input.arch))) return fail('arch must look like sm_86');
       if (input.blockSizes !== undefined && !Array.isArray(input.blockSizes)) return fail('blockSizes must be an array of integers');

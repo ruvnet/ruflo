@@ -10,6 +10,7 @@
 import * as pathMod from 'node:path';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { isNetworkOrDevicePath } from '../mcp-tools/validate-input.js';
 
 // ============================================================================
 // Caching for Performance
@@ -491,6 +492,10 @@ export async function coverageGaps(
 function validateProjectPath(inputPath: string | undefined): string | null {
   // eslint-disable-next-line @typescript-eslint/no-var-requires -- sync function, top-level import at file head
   const { resolve, normalize, isAbsolute } = pathMod;
+
+  // A network or device path would make Windows contact that host as soon as
+  // the coverage files are looked up (see isNetworkOrDevicePath).
+  if (inputPath && isNetworkOrDevicePath(inputPath)) return null;
 
   // Default to cwd if not provided
   const basePath = inputPath || process.cwd();

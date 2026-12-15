@@ -40,6 +40,7 @@ import { resolve, isAbsolute, join, relative } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import type { MCPTool } from './types.js';
+import { isNetworkOrDevicePath } from './validate-input.js';
 import {
   getNodeIdentity,
   signEnvelope,
@@ -93,6 +94,7 @@ function resolveBasePath(input?: string): string {
     ? input
     : '.agentbbs';
   if (/\.\.[\\/]|\0/.test(p)) throw new Error('basePath contains disallowed characters');
+  if (isNetworkOrDevicePath(p)) throw new Error('basePath must not be a network or device path');
   const abs = isAbsolute(p) ? p : resolve(getProjectCwd(), p);
   return abs;
 }
