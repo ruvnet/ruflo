@@ -55,7 +55,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ownPluginDirs } from '../plugins/own-install.js';
-import { containedReadPath, containedWritePath, isLocalCliCall } from './path-containment.js';
+import { containedDirPath, containedReadPath, containedWritePath, isLocalCliCall } from './path-containment.js';
 import { runFlywheelWorker } from '../services/harness-flywheel-runtime.js';
 import { benchVerify, gepaOp } from '../metaharness/darwin-lib.js';
 import { evaluatePolicyRequest } from '../services/policy-runtime.js';
@@ -86,6 +86,20 @@ function toolFileArg(
   return { error: mode === 'write'
     ? `output path must be a ${(extensions ?? []).join(' or ')} file inside the project directory (not a symlink, not in .git)`
     : 'input path must be an existing regular file inside the project directory (not a symlink)' };
+}
+
+/**
+ * A directory from MCP input whose code a plugin script runs (with
+ * sandbox=real, metaharness_evolve runs the repo's package.json test script).
+ * Over MCP it must be the project or a directory inside it; the local CLI
+ * passes its own operator path through unchanged.
+ */
+function toolDirArg(value: unknown, context: unknown): { path?: string; error?: string } {
+  if (value === undefined || value === null || value === '') return {};
+  const raw = String(value);
+  if (isLocalCliCall(context)) return { path: raw };
+  const path = containedDirPath(raw);
+  return path ? { path } : { error: 'repo must be an existing directory inside the project directory (not a symlink, not in .git)' };
 }
 
 /**
@@ -426,7 +440,7 @@ export const metaharnessTools: MCPTool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        repo: { type: 'string', description: 'Repo path to evolve (default: cwd)', default: '.' },
+        repo: { type: 'string', description: 'Repo path to evolve (default: cwd). Over MCP it must be the project or a directory inside it', default: '.' },
         generations: { type: 'number', description: '1..50 (ruflo cap)', default: 3 },
         children: { type: 'number', description: '1..20 (ruflo cap) — variants per generation', default: 3 },
         concurrency: { type: 'number', description: '1..8 (ruflo cap)', default: 2 },
@@ -439,7 +453,7 @@ export const metaharnessTools: MCPTool[] = [
         riskBudget: { type: 'number', description: 'Max number of safety-near-miss variants allowed before halting' },
         fdr: { type: 'number', description: 'Benjamini-Hochberg FDR threshold for accepting variant fitness as significant' },
         tie: { type: 'string', enum: ['faster'], description: 'Tiebreaker when champions are within noise — "faster" prefers lower sandbox cost' },
-        bench: { type: 'string', description: 'Path to a bench suite JSON (use metaharness_bench --op create to scaffold)' },
+        bench: { type: 'string', description: 'Path to a bench suite JSON (use metaharness_bench --op create to scaffold). Over MCP it must be inside the project' },
         mutator: { type: 'string', enum: ['deterministic', 'ruvllm'], description: 'deterministic = template-based; ruvllm = local LLM-driven', default: 'deterministic' },
         ruvllmUrl: { type: 'string', description: 'RuVLLM endpoint URL (only used when mutator=ruvllm)' },
         ruvllmModel: { type: 'string', description: 'RuVLLM model id (only used when mutator=ruvllm)' },
@@ -448,9 +462,15 @@ export const metaharnessTools: MCPTool[] = [
         timeoutMs: { type: 'number', description: 'Override the computed timeout (default = generations×children×per-variant)' },
       },
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      // Both name code that runs: the repo's test script, and each bench
+      // task's public/hidden/regression test commands.
+      const repo = toolDirArg(input.repo, context);
+      const bench = toolFileArg(input.bench, 'read', context);
+      const bad = repo.error ?? bench.error;
+      if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
       const args: string[] = [];
-      if (input.repo) args.push('--repo', String(input.repo));
+      if (repo.path) args.push('--repo', repo.path);
       if (input.generations !== undefined) args.push('--generations', String(input.generations));
       if (input.children !== undefined) args.push('--children', String(input.children));
       if (input.concurrency !== undefined) args.push('--concurrency', String(input.concurrency));
@@ -463,7 +483,7 @@ export const metaharnessTools: MCPTool[] = [
       if (input.riskBudget !== undefined) args.push('--risk-budget', String(input.riskBudget));
       if (input.fdr !== undefined) args.push('--fdr', String(input.fdr));
       if (input.tie) args.push('--tie', String(input.tie));
-      if (input.bench) args.push('--bench', String(input.bench));
+      if (bench.path) args.push('--bench', bench.path);
       if (input.mutator) args.push('--mutator', String(input.mutator));
       if (input.ruvllmUrl) args.push('--ruvllm-url', String(input.ruvllmUrl));
       if (input.ruvllmModel) args.push('--ruvllm-model', String(input.ruvllmModel));

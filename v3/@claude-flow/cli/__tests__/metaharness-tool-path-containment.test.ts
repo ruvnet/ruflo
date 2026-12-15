@@ -1,10 +1,11 @@
 /**
  * metaharness_redblue / metaharness_bench forward caller-named files to plugin
- * scripts that read them back (or write them). Over MCP those paths must stay
+ * scripts that read them back (or write them), and metaharness_evolve runs code
+ * from a caller-named repo and bench suite. Over MCP those paths must stay
  * inside the project directory; the subprocess must not even start otherwise.
  */
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -119,6 +120,58 @@ describe('metaharness_bench file arguments', () => {
     await call('metaharness_bench', { op: 'create', repo: '.', out: 'reports/suite.json' });
     const args = spawnedArgs();
     expect(args[args.indexOf('--out') + 1]).toBe(join(project, 'reports', 'suite.json'));
+  });
+});
+
+// metaharness_evolve runs code it finds at these paths: with sandbox=real,
+// darwin execs `npm test` from <repo>/package.json, and each bench-suite task's
+// public/hidden/regression test commands.
+describe('metaharness_evolve repo and bench arguments', () => {
+  it.each([
+    ['an absolute repo outside the project', () => ({ repo: outside, confirm: true })],
+    ['a relative repo escaping the project', () => ({ repo: '../' + outside.split(/[\\/]/).pop(), confirm: true })],
+    ['a repo that is a file', () => ({ repo: 'package.json', confirm: true })],
+    ['a repo inside .git', () => { mkdirSync(join(project, '.git')); return { repo: '.git', confirm: true }; }],
+    ['a missing repo', () => ({ repo: 'no-such-dir', confirm: true })],
+    ['a network share repo', () => ({ repo: '\\\\127.0.0.1\\c$\\repo', confirm: true })],
+    ['a bench suite outside the project', () => ({ repo: '.', bench: join(outside, 'credentials.json'), confirm: true })],
+  ])('refuses %s without spawning', async (_label, input) => {
+    const r = await call('metaharness_evolve', input());
+    expect(r.success).toBe(false);
+    expect(String(r.error)).toMatch(/inside the project/);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses a repo reached through a link that leaves the project', async () => {
+    symlinkSync(outside, join(project, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    const r = await call('metaharness_evolve', { repo: 'linked', confirm: true });
+    expect(r.success).toBe(false);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it('forwards the project, a directory in it, and an in-project bench as resolved paths', async () => {
+    mkdirSync(join(project, 'pkg'));
+    writeFileSync(join(project, 'reports', 'suite.json'), '{"tasks":[]}');
+    await call('metaharness_evolve', { repo: '.', confirm: true });
+    let args = spawnedArgs();
+    expect(args[args.indexOf('--repo') + 1]).toBe(project);
+    mockSpawn.mockClear();
+    await call('metaharness_evolve', { repo: 'pkg', bench: 'reports/suite.json', confirm: true });
+    args = spawnedArgs();
+    expect(args[args.indexOf('--repo') + 1]).toBe(join(project, 'pkg'));
+    expect(args[args.indexOf('--bench') + 1]).toBe(join(project, 'reports', 'suite.json'));
+  });
+
+  it('leaves an omitted repo to the script default', async () => {
+    await call('metaharness_evolve', {});
+    expect(spawnedArgs()).not.toContain('--repo');
+  });
+
+  it('keeps operator paths for the local CLI', async () => {
+    await call('metaharness_evolve', { repo: outside, bench: join(outside, 'credentials.json') }, localCliContext());
+    const args = spawnedArgs();
+    expect(args[args.indexOf('--repo') + 1]).toBe(outside);
+    expect(args[args.indexOf('--bench') + 1]).toBe(join(outside, 'credentials.json'));
   });
 });
 

@@ -69,6 +69,30 @@ export function containedReadPath(p: string): string | null {
   }
 }
 
+/**
+ * Resolve a caller-named directory inside the project — the project root
+ * itself included — for a tool that runs code it finds there. It must be an
+ * existing directory, not a symlink, and outside `.git`. A network or device
+ * path (`\\host\share`, `//host/share`) is refused before the file system is
+ * touched, unless the project itself lives on one.
+ */
+export function containedDirPath(p: string): string | null {
+  if (!p || p.includes('\0')) return null;
+  try {
+    const root = projectRoot();
+    if (!root) return null;
+    const abs = resolve(root, p);
+    const networkOrDevice = /^[\\/]{2}/;
+    if (networkOrDevice.test(abs) && !networkOrDevice.test(root)) return null;
+    const existing = lstatOrNull(abs);
+    if (!existing || existing.isSymbolicLink() || !existing.isDirectory()) return null;
+    const target = realpathSync(abs);
+    return target === root || insideRoot(root, target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
 const DB_EXTENSIONS = ['.db', '.sqlite', '.sqlite3'];
 const SQLITE_HEADER = 'SQLite format 3\0';
 
