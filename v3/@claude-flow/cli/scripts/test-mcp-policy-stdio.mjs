@@ -136,6 +136,16 @@ for (const entry of ['cli.js', 'mcp-server.js']) {
     assert.ok(result.segments.every(segment => segment.records.every(record => record.projectPath && record.allowed)));
   });
 
+  test(`${entry}: defaultDeny refuses a tool allowTools does not name, before execution`, async () => {
+    const denied = await runSession(entry, { policy: JSON.stringify({ defaultDeny: true }) });
+    assert.equal(denied.responses[0].error.code, -32001);
+    assert.match(denied.responses[0].error.message, /not in policy\.allowTools/);
+    assert.deepEqual(denied.executions, []);
+    const listed = await runSession(entry, { policy: JSON.stringify({ defaultDeny: true, allowTools: ['demo_*'] }) });
+    assert.equal(listed.responses[0].result.content[0].type, 'text');
+    assert.deepEqual(listed.executions, ['demo_tool']);
+  });
+
   test(`${entry}: mandatory audit failure denies before execution`, async () => {
     const result = await runSession(entry, {
       policy: JSON.stringify({ auditLog: true }), badAuditPath: true,
