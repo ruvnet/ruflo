@@ -44,7 +44,7 @@ export const policyCommand: Command = {
   description: 'Agentic policy engine — evaluate actions, manage rules/approvals, and verify the decision ledger (ADR-324)',
   options: [
     { name: 'mode', type: 'string', description: 'Policy mode: legacy | observe | enforce' },
-    { name: 'project-root', type: 'string', description: 'Project root containing .claude-flow/policy' },
+    { name: 'project-root', type: 'string', description: 'Project root containing .claude-flow/policy (overridable via RUFLO_POLICY_DIR)' },
     { name: 'establish-anchor', type: 'boolean', description: 'verify: explicitly anchor a ledger that has receipts but no anchor (interactive, logged with user and time)' },
     { name: 'full', type: 'boolean', description: 'verify: additionally replay the archived receipts (receipts.ledger.jsonl) to verify the complete historical chain, not just the retained hot tail' },
   ],
