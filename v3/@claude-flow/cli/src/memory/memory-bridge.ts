@@ -2341,7 +2341,11 @@ async function rabitqSearchAndRerank(
       });
     }
 
-    if (results.length === 0) return null;
+    // The window is drawn from the whole store and filtered by namespace
+    // afterwards, so a small namespace can land only partly in it. Only a full
+    // page may skip the exhaustive scan, as in the sql.js path.
+    const namespaced = !!options.namespace && options.namespace !== 'all';
+    if (results.length === 0 || (namespaced && results.length < options.k)) return null;
     results.sort((a, b) => b.score - a.score);
     return results.slice(0, options.k);
   } catch {

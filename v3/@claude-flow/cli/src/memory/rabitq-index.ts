@@ -35,6 +35,9 @@ interface RabitqState {
    *  from one store must not answer a query aimed at another one — same reason
    *  the bridge registry cache is keyed by path (#3196). */
   sourcePath?: string;
+  /** File the rows were read from, and its storeStamp() taken before the read. */
+  stampPath: string;
+  sourceStamp: string;
 }
 
 const RABITQ_SEED = 42n;
@@ -52,11 +55,62 @@ let lastAutoBuildAttempt = 0;
  *  the same failing dynamic import on every search buys nothing. */
 let autoBuildDisabled = false;
 
-async function loadRabitqModule(): Promise<{
+/**
+ * The store's file and WAL at one moment. sql.js rewrites the file and the
+ * native path appends to the WAL, so any committed write, from any process,
+ * changes it. An empty WAL counts as none, so merely opening the file does not.
+ */
+function storeStamp(dbPath: string): string {
+  let main = 'missing';
+  let wal = '';
+  try {
+    const st = fs.statSync(dbPath);
+    main = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  } catch { /* not there */ }
+  try {
+    const st = fs.statSync(`${dbPath}-wal`);
+    if (st.size > 0) wal = `${st.size}:${st.mtimeMs}`;
+  } catch { /* no WAL */ }
+  return `${main}|${wal}`;
+}
+
+/**
+ * Drop an index whose store changed since the build. It lacks rows written
+ * since (an upsert moves a row to a new id, so updates too), and the 20% drift
+ * rule alone never rebuilt it. Callers scan exhaustively until the next build.
+ */
+function dropIfStale(): void {
+  if (!rabitqState || storeStamp(rabitqState.stampPath) === rabitqState.sourceStamp) return;
+  try { rabitqState.index.free(); } catch { /* already freed */ }
+  rabitqState = null;
+}
+
+/** The store a build without `dbPath` reads, resolved like the bridge does. */
+async function defaultStorePath(): Promise<string> {
+  try {
+    const { getMemoryRoot } = await import('./memory-initializer.js');
+    return path.join(getMemoryRoot(), 'memory.db');
+  } catch {
+    return path.join(path.resolve(process.cwd(), '.swarm'), 'memory.db');
+  }
+}
+
+interface RabitqModule {
   RabitqIndex: any;
   initSync: (m: any) => any;
   version: () => string;
-} | null> {
+}
+
+let moduleLoaderForTest: (() => Promise<RabitqModule | null>) | null = null;
+
+/** Test seam: vitest marks `@ruvector/*` external, which on Windows leaves the
+ *  bare specifier unresolvable, so the index never built under test. */
+export function _setRabitqModuleLoaderForTest(loader: (() => Promise<RabitqModule | null>) | null): void {
+  moduleLoaderForTest = loader;
+}
+
+async function loadRabitqModule(): Promise<RabitqModule | null> {
+  if (moduleLoaderForTest) return moduleLoaderForTest();
   try {
     const mod = await import('@ruvector/rabitq-wasm');
 
@@ -112,7 +166,10 @@ export async function buildRabitqIndex(options?: {
 
     const dimensions = options?.dimensions ?? 384;
     const swarmDir = path.resolve(process.cwd(), '.swarm');
-    const dbPath = options?.dbPath ? path.resolve(options.dbPath) : path.join(swarmDir, 'memory.db');
+    const dbPath = options?.dbPath ? path.resolve(options.dbPath) : await defaultStorePath();
+    // Taken before the rows are read: a write racing the read makes the index
+    // look stale, never fresh.
+    const sourceStamp = storeStamp(dbPath);
 
     const entries: RabitqEntry[] = [];
     const vectors: number[] = [];
@@ -191,6 +248,8 @@ export async function buildRabitqIndex(options?: {
       builtAt: Date.now(),
       vectorCount: entries.length,
       sourcePath: options?.dbPath ? path.resolve(options.dbPath) : undefined,
+      stampPath: dbPath,
+      sourceStamp,
     };
 
     // Persist metadata for fast reload hint
@@ -245,6 +304,7 @@ export async function searchRabitq(
   distance: number;
   position: number;
 }> | null> {
+  dropIfStale();
   if (!rabitqState?.index) return null;
 
   try {
@@ -383,6 +443,7 @@ export async function ensureRabitqIndex(options?: {
   /** Passed to buildRabitqIndex. */
   persistMeta?: boolean;
 }): Promise<boolean> {
+  dropIfStale();
   if (autoBuildDisabled || rabitqInitializing) return isRabitqUsable(options);
 
   const dimensions = options?.dimensions ?? 384;
