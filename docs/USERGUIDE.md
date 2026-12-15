@@ -7267,6 +7267,8 @@ export CLAUDE_FLOW_MEMORY_PATH="./data"
 | `JWT_SECRET` | JWT secret for authentication | Production |
 | `HMAC_SECRET` | HMAC secret for request signing | Production |
 | `CLAUDE_FLOW_TOKEN` | Internal authentication token | Optional |
+| `RUFLO_POLICY_DIR` | Override directory for per-project policy state (`state.json`, `state.lock`, `ledger-anchors.json`, `receipts.ledger.jsonl`); relative paths resolve against the project root (default `<projectRoot>/.claude-flow/policy`) | Optional |
+| `RUFLO_POLICY_LOCK_STALE_MS` | Opt-in positive integer age threshold (ms) for reclaiming stale foreign-host/boot/PID-namespace `state.lock` files on shared volumes; unset preserves fail-closed behavior and live local owners are never reclaimed by age | Optional |
 
 ### Output Formatting
 
