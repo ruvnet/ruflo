@@ -26,6 +26,7 @@ async function run(argv: string[]): Promise<CommandResult> {
   parser.registerCommand(embeddingsCommand);
   const { flags } = parser.parse(['embeddings', ...argv]);
   const sub = embeddingsCommand.subcommands!.find((c) => c.name === argv[0])!;
+  expect(parser.validateFlags(flags, sub)).toEqual([]);
   return (await sub.action!({ args: [], flags, cwd: process.cwd(), interactive: false } as unknown as CommandContext))!;
 }
 
@@ -54,6 +55,14 @@ describe('embeddings subcommands read the parser\'s camelCase flag keys', () => 
   it('chunk honours the documented -s short form', async () => {
     await run(['chunk', '-t', 'x'.repeat(1000), '-s', '256']);
     expect(written).toContain('Max Size: 256 chars');
+  });
+
+  it('chunk reads the file named by --file', async () => {
+    const file = path.join(dir, 'doc.txt');
+    fs.writeFileSync(file, 'x'.repeat(1000));
+    const result = await run(['chunk', '-f', file]);
+    expect(result).toMatchObject({ success: true });
+    expect(written).toContain('Estimated chunks: 3');
   });
 
   it('chunk keeps the 512 default when --max-size is omitted', async () => {
