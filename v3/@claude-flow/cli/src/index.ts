@@ -48,6 +48,24 @@ export function isObserveOnlyCommand(name: string | undefined): boolean {
   return name !== undefined && OBSERVE_ONLY_COMMANDS.has(name);
 }
 
+/**
+ * `hooks` subcommands that .claude/helpers/hook-handler.cjs spawns detached
+ * from SessionStart and the learning loop, always with `--quiet` and stdio
+ * ignored. Nothing such a run prints reaches anyone, so it must not change
+ * the system on the side either.
+ */
+export const HOOK_BACKGROUND_SUBCOMMANDS: ReadonlySet<string> = new Set(['refresh-funnel', 'refresh-advisor', 'verified-ingest']);
+
+/**
+ * True for a hook's background run: `hooks <one of the above> --quiet`.
+ * `words` is the command path followed by the positionals (a lazily loaded
+ * command can still be in the positionals at this point). The same command
+ * typed without `--quiet` is an ordinary run.
+ */
+export function isHookBackgroundRun(words: readonly string[], flags: Record<string, unknown>): boolean {
+  return words[0] === 'hooks' && HOOK_BACKGROUND_SUBCOMMANDS.has(words[1] ?? '') && flags.quiet === true;
+}
+
 export interface CLIOptions {
   name?: string;
   description?: string;
@@ -145,8 +163,12 @@ export class CLI {
       // Observe-only commands (e.g. `harness`, run from SessionStart hooks)
       // report on the running system, so they must not change it: no update
       // check, no policy migration, no helper refresh, no proven-config
-      // adoption, no daemon autostart.
-      const observeOnly = isObserveOnlyCommand(commandPath[0] ?? positional[0]);
+      // adoption, no daemon autostart. A hook's detached background run gets
+      // the same treatment: its output goes nowhere, so a daemon start or a
+      // tamper warning (#3565) there would be invisible — the next run the
+      // user sees does the refresh and shows the warning instead.
+      const observeOnly = isObserveOnlyCommand(commandPath[0] ?? positional[0])
+        || isHookBackgroundRun([...commandPath, ...positional], flags);
 
       // Run startup update check (non-blocking, silent on skip)
       if (!flags.noUpdate && flags.update !== false && commandPath[0] !== 'update' && !(commandPath[0] === 'doctor' && flags.json) && !observeOnly) {

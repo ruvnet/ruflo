@@ -32,11 +32,28 @@ vi.mock('../src/config/proven-config-refresh.js', () => ({
 vi.mock('../src/services/daemon-autostart.js', () => ({
   ensureDaemonRunning: () => { calls.daemon++; return { started: false }; },
 }));
+// The hook-spawned `hooks` subcommands below run their real actions; keep
+// them offline and free: funnel disabled, no advisor call, no MCP ingest.
+vi.mock('../src/funnel/index.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/funnel/index.js')>(),
+  resolveFunnelEnabled: () => ({ enabled: false, decidedBy: 'test' }),
+}));
+vi.mock('../src/funnel/advisor-tip.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/funnel/advisor-tip.js')>(),
+  refreshAdvisorTipIfStale: async () => ({ refreshed: false, reason: 'test' }),
+}));
+vi.mock('../src/mcp-client.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/mcp-client.js')>(),
+  callMCPTool: async () => ({
+    ingested: { verifiedSuccess: 0, verifiedFailure: 0, unknown: 0, rejected: 0 }, skipped: 'no-file',
+    lessons: 0, cautions: 0, belowGate: 0, sonaAvailable: false, totals: { verifiedSuccess: 0, verifiedFailure: 0, unknown: 0 },
+  }),
+}));
 vi.mock('../src/services/live-harness.js', () => ({
   collectLiveHarness: () => ({ line: 'harness │ idle', mcp: { count: 0, servers: [] }, memory: { openPids: [] }, teams: [], staleTeams: [], session: {} }),
 }));
 
-import { CLI, isObserveOnlyCommand } from '../src/index.js';
+import { CLI, isHookBackgroundRun, isObserveOnlyCommand } from '../src/index.js';
 import { codexHookConfig, runHarnessCli } from '../src/commands/harness.js';
 
 const CLI_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -73,6 +90,32 @@ describe('CLI startup side effects skip observe-only commands', () => {
     expect(isObserveOnlyCommand('harness')).toBe(true);
     expect(isObserveOnlyCommand('status')).toBe(false);
     expect(isObserveOnlyCommand(undefined)).toBe(false);
+  });
+
+  // hook-handler.cjs spawns these detached, with stdio ignored and `--quiet`:
+  // a refresh, migration or daemon start there is invisible, and a tamper
+  // warning (#3565) is lost while the helper is silently restored.
+  it.each(['refresh-funnel', 'refresh-advisor', 'verified-ingest'])(
+    '`hooks %s --quiet` (hook background run) gets none of the startup side effects',
+    async (sub) => {
+      await new CLI({ interactive: false }).run(['hooks', sub, '--quiet']);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(calls).toEqual({ update: 0, policy: 0, helpers: 0, proven: 0, daemon: 0 });
+    },
+  );
+
+  it('control: `hooks verified-ingest` typed without --quiet still gets them', async () => {
+    await new CLI({ interactive: false }).run(['hooks', 'verified-ingest']);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual({ update: 1, policy: 1, helpers: 1, proven: 1, daemon: 1 });
+  });
+
+  it('a hook background run is one of the spawned hooks subcommands with --quiet', () => {
+    expect(isHookBackgroundRun(['hooks', 'refresh-funnel'], { quiet: true })).toBe(true);
+    expect(isHookBackgroundRun(['hooks', 'verified-ingest'], { quiet: true })).toBe(true);
+    expect(isHookBackgroundRun(['hooks', 'verified-ingest'], {})).toBe(false);
+    expect(isHookBackgroundRun(['hooks', 'route'], { quiet: true })).toBe(false);
+    expect(isHookBackgroundRun(['memory', 'refresh-funnel'], { quiet: true })).toBe(false);
   });
 });
 
