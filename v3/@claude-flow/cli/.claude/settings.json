@@ -117,9 +117,7 @@
   },
   "permissions": {
     "allow": [
-      "Bash(npx @claude-flow*)",
-      "Bash(npx @claude-flow/cli@latest*)",
-      "Bash(node .claude/*)",
+      "Bash(npx @claude-flow/*)",
       "mcp__claude-flow__:*"
     ],
     "deny": [
