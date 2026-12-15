@@ -1273,6 +1273,19 @@ export class ReasoningBank {
    * only the SET of pairs considered differs (bounded by each entry's
    * dedupCandidateK nearest HNSW neighbors), never the comparison/action
    * logic applied to a considered pair.
+   *
+   * KNOWN LIMITATIONS (disclosed post-adversarial-critique, 2026-12-15):
+   * - Recall is bounded by more than just dedupCandidateK against a static
+   *   snapshot: `deleteFromAgentDB()` removes entries from the live
+   *   AgentDB index as they're found duplicate, so a later i's candidate
+   *   search is already drawn from a shrinking index, not a fixed one.
+   * - Unlike retrieve() (which falls back to brute force when its own
+   *   AgentDB search yields zero usable candidates), this method has no
+   *   safety-net fallback: if AgentDB is wired but degraded (e.g.
+   *   searchWithAgentDB always returns `[]`), dedup silently no-ops for
+   *   the rest of this pass rather than falling back. Not added here to
+   *   keep this fix to one conceptual change — a candidate for a future
+   *   night if this proves to matter in practice.
    */
   private async deduplicateMemoriesViaHnsw(
     entries: Array<[string, MemoryEntry]>

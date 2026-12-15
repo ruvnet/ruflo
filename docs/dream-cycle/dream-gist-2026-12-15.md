@@ -101,10 +101,20 @@ stash-isolated against the real pre-fix baseline, 3 of 6 fail exactly as
 predicted (searchWithAgentDB never invoked; the disclosed recall-miss
 scenario instead finds the duplicate via exhaustive brute force) → 6/6 pass
 on the candidate. Full `@claude-flow/neural` package suite: 191/191 passed
-(185 pre-existing + 6 new), 0 regressions. `tsc --noEmit`: 116 pre-existing
+(185 pre-existing + 6 new), 0 regressions. `tsc --noEmit`: 114 pre-existing
 errors byte-identical both ways (stash-isolated diff), all environmental
 (missing `@types/node`/`agentdb` type declarations in this standalone
-`tsc` invocation), 0 new errors, 0 in the new method bodies.
+`tsc` invocation), 0 new errors, 0 in the new method bodies. **Correction
+(post-adversarial-critique):** this session's own first count (116) was
+off by 2 — the critic independently re-ran the same stash-isolated
+comparison and got 114 both ways; the substantive "byte-identical"
+conclusion is unaffected, only the cited absolute count. The critic also
+found two real, non-blocking caveats in the HNSW-routed method's recall
+profile (the AgentDB index shrinks mid-pass as duplicates are deleted,
+not just bounded by a static `dedupCandidateK`; no safety-net fallback
+to brute force if AgentDB degrades mid-pass, unlike `retrieve()`'s
+established pattern) — both now disclosed as KNOWN LIMITATION comments
+in-source, fixed forward this session.
 
 ## Darwin Results
 
@@ -139,8 +149,8 @@ checkout — evidence retained via this gist, the issue, and the PR instead
 Darwin lineage: `.harness/bench-reasoningbank-dedup-2026-12-15.json`
 (a parameter sweep, not an evolutionary lineage — see Darwin Results above)
 
-Report SHA256: 386eb7acdf07f19cceb801dc56002ea15dfc44ce8a89dab722bb7e00778367fc
-Witness stamp: 9e71c1d8e5f3d5ffdc34b2a1a6a6aef02980aa203767a5a38a7032e3956544b2
+Report SHA256: 4b14ea278a3f12301282970b40d5051f82f30d9c554547682d647a8145af11f5
+Witness stamp: 2790edd008d8e29e74e4b606050fb1748585cd7f0b6fcbb1702463fb05c01160
 
 Verifier procedure: fetch this gist's raw content, compute SHA256,
 concatenate hash + session commit (no separator), compute SHA256 again;
