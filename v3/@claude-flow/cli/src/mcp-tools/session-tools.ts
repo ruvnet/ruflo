@@ -9,7 +9,15 @@ import { randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { type MCPTool, getProjectCwd } from './types.js';
-import { containedReadPath, containedWritePath, isLocalCliCall } from './path-containment.js';
+import { containedReadPath, containedWritePath, isLocalCliCall, mayReplaceWithExport } from './path-containment.js';
+
+/** A file session_export wrote: a session_save record, or a session hook record. */
+function isSessionExport(parsed: unknown): boolean {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const r = parsed as Record<string, unknown>;
+  return (typeof r.sessionId === 'string' && typeof r.savedAt === 'string' && !!r.stats && typeof r.stats === 'object')
+    || (typeof r.id === 'string' && typeof r.startedAt === 'string');
+}
 import { MAX_IMPORT_BYTES, readImportFile } from './import-limits.js';
 import {
   mkdirRestricted,
@@ -783,8 +791,11 @@ export const sessionTools: MCPTool[] = [
       let path: string | null = null;
       const outputPath = input.outputPath ? String(input.outputPath) : null;
       if (outputPath) {
-        const target = containedWritePath(outputPath);
-        if (!target) return { sessionId, error: 'outputPath must be a file inside the project directory (no symlinks)' };
+        const target = containedWritePath(outputPath, ['.json']);
+        if (!target) return { sessionId, error: 'outputPath must be a .json file inside the project directory (no symlinks, not agent or tool configuration)' };
+        if (!mayReplaceWithExport(target, isSessionExport)) {
+          return { sessionId, error: `${outputPath} exists and is not a session export; refusing to overwrite it` };
+        }
         try { writeFileSync(target, JSON.stringify(session, null, 2), 'utf-8'); path = target; }
         catch (e) { return { sessionId, error: `Could not write ${outputPath}: ${(e as Error).message}` }; }
       }
