@@ -89,17 +89,19 @@ function toolFileArg(
 }
 
 /**
- * A directory from MCP input whose code a plugin script runs (with
- * sandbox=real, metaharness_evolve runs the repo's package.json test script).
- * Over MCP it must be the project or a directory inside it; the local CLI
- * passes its own operator path through unchanged.
+ * A repo directory from MCP input that a plugin script runs code from or
+ * writes into: metaharness_evolve runs its package.json test script,
+ * metaharness_learn runs the learn.mjs of the checkout it names, and
+ * metaharness_bench --op create writes <repo>/.metaharness/bench.json. Over MCP
+ * it must be the project or a directory inside it; the local CLI passes its own
+ * operator path through unchanged. `hint` is appended to the refusal.
  */
-function toolDirArg(value: unknown, context: unknown): { path?: string; error?: string } {
+function toolDirArg(value: unknown, context: unknown, hint = ''): { path?: string; error?: string } {
   if (value === undefined || value === null || value === '') return {};
   const raw = String(value);
   if (isLocalCliCall(context)) return { path: raw };
   const path = containedDirPath(raw);
-  return path ? { path } : { error: 'repo must be an existing directory inside the project directory (not a symlink, not in .git)' };
+  return path ? { path } : { error: `repo must be an existing directory inside the project directory (not a symlink, not in .git)${hint}` };
 }
 
 /**
@@ -527,7 +529,7 @@ export const metaharnessTools: MCPTool[] = [
       type: 'object',
       properties: {
         op: { type: 'string', enum: ['create', 'verify'], description: 'create scaffolds suite.json from a repo; verify validates an existing suite' },
-        repo: { type: 'string', description: 'Repo path (required for --op create)' },
+        repo: { type: 'string', description: 'Repo path (required for --op create). Over MCP it must be the project or a directory inside it' },
         suite: { type: 'string', description: 'Suite JSON path (required for --op verify)' },
         out: { type: 'string', description: 'Override default output path for --op create (default: <repo>/.metaharness/bench/suite.json)' },
       },
@@ -536,7 +538,8 @@ export const metaharnessTools: MCPTool[] = [
     handler: async (input, context) => {
       const suite = toolFileArg(input.suite, 'read', context);
       const out = toolFileArg(input.out, 'write', context, ['.json']);
-      const bad = suite.error ?? out.error;
+      const repo = toolDirArg(input.repo, context);
+      const bad = suite.error ?? out.error ?? repo.error;
       if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
       // ADR-526: verify runs in-process (darwin is a regular dependency);
       // create still goes through the darwin CLI, which owns the scaffold task.
@@ -545,7 +548,7 @@ export const metaharnessTools: MCPTool[] = [
         if (inProc) return { success: inProc.exitCode === 0, data: inProc.json, degraded: false, exitCode: inProc.exitCode };
       }
       const args: string[] = ['--op', String(input.op)];
-      if (input.repo) args.push('--repo', String(input.repo));
+      if (repo.path) args.push('--repo', repo.path);
       if (suite.path) args.push('--suite', suite.path);
       if (out.path) args.push('--out', out.path);
       const r = await runScript('bench.mjs', args);
@@ -636,18 +639,22 @@ export const metaharnessTools: MCPTool[] = [
         host: { type: 'string', description: 'Target host harness (e.g. claude-code, codex, pi-dev, hermes)' },
         model: { type: 'string', description: 'Model to learn against (upstream model id)' },
         slice: { type: 'string', description: 'Path to a slice manifest JSON' },
-        repo: { type: 'string', description: 'Path to a metaharness repo checkout (sets $METAHARNESS_REPO)' },
+        repo: { type: 'string', description: 'Path to a metaharness repo checkout (sets $METAHARNESS_REPO). Over MCP it must be the project or a directory inside it; for a checkout elsewhere, set METAHARNESS_REPO when starting the server' },
         run: { type: 'boolean', description: 'EXPLICIT SPEND OPT-IN — without this the run is a $0 dry-run', default: false },
         alertOnFail: { type: 'boolean', description: 'Exit 1 when the learn run reports failure', default: false },
         timeoutMs: { type: 'number', description: 'Subprocess hard timeout override' },
       },
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      // `metaharness learn` runs the learn.mjs it finds in this checkout, dry-run included.
+      const repo = toolDirArg(input.repo, context,
+        '; for a metaharness checkout elsewhere, set METAHARNESS_REPO when starting the server, or run `ruflo metaharness learn --repo <path>` in a terminal');
+      if (repo.error) return { success: false, data: null, error: repo.error, degraded: false, exitCode: 2 };
       const args: string[] = [];
       if (input.host) args.push('--host', String(input.host));
       if (input.model) args.push('--model', String(input.model));
       if (input.slice) args.push('--slice', String(input.slice));
-      if (input.repo) args.push('--repo', String(input.repo));
+      if (repo.path) args.push('--repo', repo.path);
       if (input.run === true) args.push('--run');
       if (input.alertOnFail === true) args.push('--alert-on-fail');
       if (input.timeoutMs !== undefined) args.push('--timeout-ms', String(input.timeoutMs));

@@ -175,6 +175,46 @@ describe('metaharness_evolve repo and bench arguments', () => {
   });
 });
 
+// bench --op create profiles <repo> and writes <repo>/.metaharness/bench.json by
+// default; learn sets METAHARNESS_REPO, and `metaharness learn` runs the
+// learn.mjs it finds in that checkout, in dry-run too.
+describe('metaharness_bench and metaharness_learn repo arguments', () => {
+  it.each([
+    ['metaharness_bench', () => ({ op: 'create', repo: outside })],
+    ['metaharness_bench', () => ({ op: 'create', repo: '../' + outside.split(/[\\/]/).pop() })],
+    ['metaharness_learn', () => ({ repo: outside })],
+    ['metaharness_learn', () => ({ repo: 'package.json' })],
+  ])('%s refuses a repo outside the project without spawning', async (name, input) => {
+    const r = await call(name, input());
+    expect(r.success).toBe(false);
+    expect(String(r.error)).toMatch(/inside the project/);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it('metaharness_learn points the operator at METAHARNESS_REPO or the CLI', async () => {
+    const r = await call('metaharness_learn', { repo: outside });
+    expect(String(r.error)).toMatch(/METAHARNESS_REPO/);
+  });
+
+  it.each(['metaharness_bench', 'metaharness_learn'])('%s forwards an in-project repo as a resolved path', async (name) => {
+    mkdirSync(join(project, 'checkout'));
+    await call(name, { op: 'create', repo: 'checkout' });
+    const args = spawnedArgs();
+    expect(args[args.indexOf('--repo') + 1]).toBe(join(project, 'checkout'));
+  });
+
+  it.each(['metaharness_bench', 'metaharness_learn'])('%s keeps operator paths for the local CLI', async (name) => {
+    await call(name, { op: 'create', repo: outside }, localCliContext());
+    const args = spawnedArgs();
+    expect(args[args.indexOf('--repo') + 1]).toBe(outside);
+  });
+
+  it('metaharness_learn leaves an omitted repo to METAHARNESS_REPO and the checkout lookup', async () => {
+    await call('metaharness_learn', {});
+    expect(spawnedArgs()).not.toContain('--repo');
+  });
+});
+
 describe('metaharness read-only file arguments', () => {
   const secret = () => join(outside, 'credentials.json');
   it.each([
