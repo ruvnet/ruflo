@@ -2331,6 +2331,12 @@ interface EmbeddingModel {
    */
   degradedReason?: 'permanent' | 'retryable';
   lastAttemptAt?: number;
+  /**
+   * #5412: true when the function model's last output came from a hash
+   * fallback inside the model provider (agentic-flow's ReasoningBank hashes
+   * when its own model fails to load), so it must not be reported as ONNX.
+   */
+  producedHashVector?: () => boolean;
 }
 
 /** ADR-454: minimum interval before a 'retryable' degraded state re-attempts real init. */
@@ -2613,6 +2619,10 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
         tokenizer: null,
         dimensions: 384,
         modelId: 'agentic-flow/all-MiniLM-L6-v2',
+        // #5412: when agentic-flow can't load its model either, computeEmbedding
+        // returns hash vectors (and logs "Falling back to hash-based
+        // embeddings"). getEmbeddingKind() says which space it is in.
+        producedHashVector: () => reasoningBank.getEmbeddingKind?.() === 'hash',
       };
       lastLocalEmbeddingFailure = null;
 
@@ -2812,6 +2822,16 @@ export async function generateLocalEmbedding(
         ? Array.from(output.data as Float32Array)
         : Array.isArray(output) ? output
         : ArrayBuffer.isView(output) && !(output instanceof DataView) ? Array.from(output as Float32Array) : null;
+      if (embedding && state.producedHashVector?.()) {
+        // #5412: a hash vector from the model provider carries no semantics either.
+        (await import('./embedding-policy.js')).enforceNoStub('memory-initializer.generateLocalEmbedding');
+        return {
+          embedding,
+          dimensions: embedding.length,
+          model: 'hash-fallback',
+          backend: 'mock'
+        };
+      }
       if (embedding) {
         return {
           embedding,
