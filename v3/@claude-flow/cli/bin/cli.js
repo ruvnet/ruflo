@@ -13,6 +13,12 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 
+// Before anything spawns: on Windows, never run a program found in the
+// current directory (the opened project) instead of PATH, in this process or
+// its children (see src/runtime/exe-search.ts). Set inline, not imported from
+// dist/, so this bin still starts when dist/ is missing.
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 // #2253 / #2256: Console filter installed BEFORE any other import. Two jobs:
 //
 // 1. Suppress the cosmetic "[AgentDB Patch] Controller index not found"
