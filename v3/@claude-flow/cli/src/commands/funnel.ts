@@ -384,14 +384,22 @@ const unenrollSub: Command = {
   action: async (): Promise<CommandResult> => {
     const hadEnrollment = !!getEnrollment();
     const hadConsent = hasConsent('rev-share-payout');
-    recordConsent('rev-share-payout', false, 'cli-funnel-unenroll');
-    deleteEnrollment();
-    if (hadEnrollment || hadConsent) {
-      output.printSuccess('Unenrolled locally. Funnel messages still render; your install just no longer earns.');
-      output.writeln('Note: server-side revocation happens on next contact with funnel.ruv.io — the backend endpoint is not yet live (ADR-317 Phase 1).');
-    } else {
+    if (!hadEnrollment && !hadConsent) {
       output.writeln('Nothing to unenroll — no local enrollment record and no rev-share consent was set.');
+      return { success: true, data: { previouslyEnrolled: hadEnrollment, previouslyConsented: hadConsent } };
     }
+    const unfinished: string[] = [];
+    const decline = recordConsentPersisted('rev-share-payout', false, 'cli-funnel-unenroll');
+    if (!decline.persisted && hasConsent('rev-share-payout')) {
+      unfinished.push('could not record the rev-share consent decline; consent is still granted');
+    }
+    if (!deleteEnrollment()) unfinished.push('could not delete the local enrollment record');
+    if (unfinished.length > 0) {
+      printOptOutError(unfinished);
+      return { success: false, exitCode: 1, data: { partial: true, unfinished } };
+    }
+    output.printSuccess('Unenrolled locally. Funnel messages still render; your install just no longer earns.');
+    output.writeln('Note: server-side revocation happens on next contact with funnel.ruv.io — the backend endpoint is not yet live (ADR-317 Phase 1).');
     return { success: true, data: { previouslyEnrolled: hadEnrollment, previouslyConsented: hadConsent } };
   },
 };

@@ -15,6 +15,7 @@
  *   ruflo settings notices id          Show the pseudonymous notices id
  */
 
+import * as fs from 'node:fs';
 import type { Command, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import {
@@ -24,11 +25,12 @@ import {
   getFunnelId,
   hasConsent,
   readConsents,
-  recordDisclosureDeclined,
+  recordDisclosureDeclinedPersisted,
   recordDisclosureReenabled,
   resolveFunnelEnabled,
 } from '../funnel/index.js';
-import { readStateJson, writeStateJson } from '../funnel/state.js';
+import { FUNNEL_DATA_FILES } from '../funnel/events.js';
+import { readStateJson, statePath, writeStateJson } from '../funnel/state.js';
 import {
   clearRateLimitStatus,
   markRateLimited,
@@ -42,10 +44,24 @@ import {
   readQuotaLowStatus,
 } from '../funnel/power-saver-notifier.js';
 
-function setUserConfigEnabled(enabled: boolean): void {
+function setUserConfigEnabled(enabled: boolean): boolean {
   const cfg = readStateJson<Record<string, unknown>>('funnel.json') ?? {};
   cfg.enabled = enabled;
-  writeStateJson('funnel.json', cfg);
+  return writeStateJson('funnel.json', cfg);
+}
+
+function remainingFunnelDataFiles(): string[] {
+  return FUNNEL_DATA_FILES.filter((name) => fs.existsSync(statePath(name)));
+}
+
+function addUnique(items: string[], item: string): void {
+  if (!items.includes(item)) items.push(item);
+}
+
+function printOptOutError(unfinished: string[]): void {
+  output.printError(
+    `Notices opt-out incomplete: ${unfinished.join('; ')}. State directory: ${funnelStateDir()}`,
+  );
 }
 
 const noticesStatusSub: Command = {
@@ -65,9 +81,20 @@ const noticesOffSub: Command = {
   name: 'off',
   description: 'Turn off statusline notices (persistent, user-level)',
   action: async (): Promise<CommandResult> => {
-    setUserConfigEnabled(false);
-    recordDisclosureDeclined();
-    deleteFunnelData();
+    const unfinished: string[] = [];
+    if (!setUserConfigEnabled(false)) unfinished.push('could not save the disabled setting');
+    if (!recordDisclosureDeclinedPersisted().persisted) {
+      unfinished.push('could not record the disclosure decline');
+    }
+    const failedDeletes = deleteFunnelData();
+    for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
+    for (const name of remainingFunnelDataFiles()) {
+      addUnique(unfinished, `could not delete ${name}`);
+    }
+    if (unfinished.length > 0) {
+      printOptOutError(unfinished);
+      return { success: false, exitCode: 1, data: { partial: true, unfinished } };
+    }
     output.printSuccess('Notices disabled. Local notice data deleted.');
     return { success: true };
   },
