@@ -764,9 +764,11 @@ class LocalReasoningBank {
    * Optimized cosine similarity
    */
   private cosineSim(a: number[], b: number[]): number {
-    if (!a || !b || a.length === 0 || b.length === 0) return 0;
+    // Different lengths mean different embedding models (e.g. 128-dim hash vs
+    // 384-dim ONNX): a score over the shorter length is meaningless.
+    if (!a || !b || a.length === 0 || a.length !== b.length) return 0;
 
-    const len = Math.min(a.length, b.length);
+    const len = a.length;
     let dot = 0, normA = 0, normB = 0;
 
     for (let i = 0; i < len; i++) {
