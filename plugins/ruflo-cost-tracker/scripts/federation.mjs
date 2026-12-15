@@ -31,7 +31,7 @@ function memoryList() {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'list',
     '--namespace', NS, '--format', 'json',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
   if (r.status !== 0) return [];
   const m = /\[[\s\S]*\]/.exec(r.stdout || '');
   if (!m) return [];
@@ -41,7 +41,7 @@ function memoryRetrieve(key) {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'retrieve',
     '--namespace', NS, '--key', key, '--value-only',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
   if (r.status !== 0) return null;
   try { return JSON.parse((r.stdout || '').trim()); } catch { return null; }
 }

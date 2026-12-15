@@ -30,7 +30,7 @@ export function memoryListAllKeys(namespace) {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'list',
     '--namespace', namespace, '--format', 'json',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
   // A fresh namespace lists [] with exit 0, so a non-zero exit is a real
   // failure (e.g. a broken npx install, #4711). Reporting it as "no data"
   // made a budget check say "no budget set".
@@ -52,7 +52,7 @@ export function memoryRetrieve(namespace, key) {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'retrieve',
     '--namespace', namespace, '--key', key, '--value-only',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
   if (r.status !== 0) return null;
   try { return JSON.parse((r.stdout || '').trim()); } catch { return null; }
 }
