@@ -9,8 +9,9 @@
   },
   "permissions": {
     "allow": [
-      "Bash(npx @claude-flow/*)",
-      "Bash(npx claude-flow@*)",
+      "Bash(npx @claude-flow/cli@latest *)",
+      "Bash(npx @claude-flow/cli *)",
+      "Bash(npx claude-flow@latest *)",
       "Bash(npx claude-flow *)",
       "Bash(npm run build)",
       "Bash(npm run lint)",
