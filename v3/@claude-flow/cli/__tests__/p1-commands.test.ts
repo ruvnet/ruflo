@@ -521,13 +521,16 @@ describe('Start Command', () => {
       expect(result.data).toHaveProperty('topology', 'mesh');
     });
 
-    it('should start in daemon mode', async () => {
+    it('accepts --daemon without claiming to run in the background', async () => {
       ctx.flags = { daemon: true, _: [] };
 
       const result = await startCommand.action!(ctx);
 
+      // start does not stay running, and must not write the worker daemon's PID file.
       expect(result.success).toBe(true);
-      expect(result.data).toHaveProperty('daemon', true);
+      expect(result.data).toHaveProperty('daemon', false);
+      expect(vi.mocked(fs.writeFileSync)).not.toHaveBeenCalledWith(
+        expect.stringContaining('daemon.pid'), expect.anything());
     });
 
     it('should skip MCP server when requested', async () => {

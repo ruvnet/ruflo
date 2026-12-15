@@ -678,7 +678,9 @@ const startCommand: Command = {
     }
 
     // Initialize swarm via MCP and persist state (#1423: was stub-only, no actual execution)
-    const swarmId = `swarm-${Date.now().toString(36)}`;
+    // Record the id swarm_init created, so `swarm stop` and `swarm scale` act
+    // on that swarm; a local-only id is used only when swarm_init failed.
+    let swarmId = `swarm-${Date.now().toString(36)}`;
     const totalAgents = agentPlan.reduce((sum: number, a: { count: number }) => sum + a.count, 0);
 
     output.writeln();
@@ -687,11 +689,13 @@ const startCommand: Command = {
 
     try {
       // Actually call MCP to initialize the swarm
-      const initResult = await callMCPTool('swarm_init', {
+      const initResult = await callMCPTool<{ success?: boolean; swarmId?: string; error?: string }>('swarm_init', {
         topology: 'hierarchical',
         maxAgents: totalAgents,
         strategy: strategy === 'development' ? 'specialized' : strategy,
       });
+      if (initResult?.success === false) throw new Error(initResult.error ?? 'swarm_init failed');
+      if (typeof initResult?.swarmId === 'string' && initResult.swarmId) swarmId = initResult.swarmId;
       spinner.succeed('Swarm initialized via MCP');
     } catch (err) {
       spinner.fail('MCP swarm_init failed — swarm metadata saved locally only');
@@ -880,6 +884,26 @@ const stopCommand: Command = {
 
     output.printInfo(`Stopping swarm ${swarmId}...`);
 
+    // Stop it in the MCP store first. swarm_shutdown reports failure in its
+    // result, not by throwing; a swarm the store does not hold (or holds as
+    // terminated) has nothing left to stop there.
+    try {
+      const res = await callMCPTool<{ success?: boolean; error?: string; agentsTerminated?: number }>(
+        'swarm_shutdown', { swarmId, force });
+      if (res?.success === false) {
+        if (!/not found|already terminated/i.test(res.error ?? '')) {
+          output.printError(`Swarm ${swarmId} was not stopped: ${res.error ?? 'swarm_shutdown failed'}`);
+          return { success: false, exitCode: 1, data: { swarmId, stopped: false, error: res.error } };
+        }
+        output.writeln(output.dim(`  Nothing to stop in the MCP store: ${res.error}`));
+      } else {
+        output.writeln(output.dim(`  MCP swarm stopped${typeof res?.agentsTerminated === 'number' ? ` (${res.agentsTerminated} agents terminated)` : ''}`));
+      }
+    } catch (err) {
+      // MCP may not be available
+      output.writeln(output.dim(`  MCP swarm not stopped: ${err instanceof Error ? err.message : String(err)}`));
+    }
+
     // Update persisted swarm state if it exists (#1423)
     const swarmStateFile = path.join(process.cwd(), '.swarm', 'state.json');
     if (fs.existsSync(swarmStateFile)) {
@@ -892,14 +916,6 @@ const stopCommand: Command = {
       } catch {
         output.writeln(output.dim('  Could not update swarm state file'));
       }
-    }
-
-    // Attempt MCP cleanup
-    try {
-      await callMCPTool('swarm_shutdown', { swarmId, force });
-      output.writeln(output.dim('  MCP swarm stopped'));
-    } catch {
-      // MCP may not be available
     }
 
     output.printSuccess(`Swarm ${swarmId} stopped`);
@@ -923,7 +939,7 @@ const scaleCommand: Command = {
     {
       name: 'type',
       short: 't',
-      description: 'Agent type to scale',
+      description: 'Agent type to scale (count only that type; agents added without it are "worker")',
       type: 'string'
     }
   ],
@@ -945,33 +961,75 @@ const scaleCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    output.printInfo(`Scaling swarm ${swarmId} to ${targetAgents} agents...`);
+    output.printInfo(`Scaling swarm ${swarmId} to ${targetAgents}${agentType ? ` ${agentType}` : ''} agents...`);
 
-    // Calculate scaling delta — fetch actual count instead of hardcoded 8 (#1425)
-    const { callMCPTool } = await import('../mcp-client.js');
-    let currentAgents = 0;
+    // Count this swarm's live members in the MCP store (with --type, only
+    // that type). This used to print "Spawning N new agents... Swarm scaled"
+    // without spawning or stopping anything.
+    let members: string[];
     try {
-      const statusResult = await callMCPTool('swarm_status', {});
-      const statusData = typeof statusResult === 'string' ? JSON.parse(statusResult) : statusResult;
-      currentAgents = statusData?.agentCount ?? statusData?.agents?.length ?? 0;
-    } catch {
-      // If MCP unavailable, fall back to 0 (will spawn all requested agents)
-      currentAgents = 0;
+      const status = await callMCPTool<{ success?: boolean; error?: string; status?: string; agentIds?: string[] }>(
+        'swarm_status', { swarmId });
+      if (status?.success === false) throw new Error(status.error ?? 'swarm_status failed');
+      if (status?.status === 'terminated') throw new Error(`swarm ${swarmId} is terminated`);
+      members = Array.isArray(status?.agentIds) ? status.agentIds : [];
+      if (agentType) {
+        const list = await callMCPTool<{ agents?: Array<{ agentId: string }> }>('agent_list', { agentType });
+        const ofType = new Set((list?.agents ?? []).map(a => a.agentId));
+        members = members.filter(id => ofType.has(id));
+      }
+    } catch (err) {
+      output.printError(`Cannot scale swarm ${swarmId}: ${err instanceof Error ? err.message : String(err)}`);
+      return { success: false, exitCode: 1 };
     }
-    const delta = targetAgents - currentAgents;
 
-    if (delta > 0) {
-      output.writeln(output.dim(`  Spawning ${delta} new agents...`));
-    } else if (delta < 0) {
-      output.writeln(output.dim(`  Gracefully stopping ${-delta} agents...`));
-    } else {
+    const wanted = targetAgents - members.length;
+    if (wanted === 0) {
       output.printInfo('Swarm already at target size');
-      return { success: true };
+      return { success: true, data: { swarmId, agents: members.length, delta: 0 } };
     }
 
-    output.printSuccess(`Swarm scaled to ${targetAgents} agents`);
+    const changed: string[] = [];
+    let failure: string | null = null;
+    const errorOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+    if (wanted > 0) {
+      const spawnType = agentType || 'worker';
+      output.writeln(output.dim(`  Spawning ${wanted} ${spawnType} agent(s)...`));
+      while (changed.length < wanted && !failure) {
+        try {
+          const res = await callMCPTool<{ success?: boolean; agentId?: string; error?: string }>(
+            'agent_spawn', { agentType: spawnType, swarmId });
+          if (res?.success === false) failure = res.error ?? 'agent_spawn failed';
+          else changed.push(res?.agentId ?? '');
+        } catch (err) {
+          failure = errorOf(err);
+        }
+      }
+    } else {
+      // Stop the most recently joined members first.
+      const leaving = members.slice(wanted).reverse();
+      output.writeln(output.dim(`  Stopping ${leaving.length} agent(s)...`));
+      for (const agentId of leaving) {
+        try {
+          const res = await callMCPTool<{ success?: boolean; error?: string }>('agent_terminate', { agentId });
+          if (res?.success === false) failure = res.error ?? 'agent_terminate failed';
+          else changed.push(agentId);
+        } catch (err) {
+          failure = errorOf(err);
+        }
+        if (failure) break;
+      }
+    }
 
-    return { success: true, data: { swarmId, agents: targetAgents, delta } };
+    const agents = members.length + (wanted > 0 ? changed.length : -changed.length);
+    const data = { swarmId, agents, delta: agents - members.length, [wanted > 0 ? 'spawned' : 'terminated']: changed };
+    if (failure) {
+      output.printError(`Swarm ${swarmId} has ${agents} agents, not ${targetAgents}: ${failure}`);
+      return { success: false, exitCode: 1, data };
+    }
+    output.printSuccess(`Swarm ${swarmId} scaled to ${agents} agents`);
+
+    return { success: true, data };
   }
 };
 
