@@ -40,7 +40,7 @@ function memoryStore(key, value) {
     const r = spawnNpxSync([
       CLI_PKG, 'memory', 'store',
       '--namespace', NS, '--key', stamped, '--value', JSON.stringify(value),
-    ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+    ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
     if (r.status !== 0) throw new Error(`memory store failed: ${r.stderr?.slice(0, 200) || r.status}`);
     // The "current pointer" is found at retrieval time by listing all
     // budget-config-* keys and picking the lexicographically-largest
@@ -50,7 +50,7 @@ function memoryStore(key, value) {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'store',
     '--namespace', NS, '--key', key, '--value', JSON.stringify(value),
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
   if (r.status !== 0) throw new Error(`memory store failed: ${r.stderr?.slice(0, 200) || r.status}`);
 }
 
@@ -58,7 +58,7 @@ function memoryRetrieveOne(key) {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'retrieve',
     '--namespace', NS, '--key', key, '--value-only',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
   if (r.status !== 0) return null;
   try { return JSON.parse((r.stdout || '').trim()); } catch { return null; }
 }
@@ -69,7 +69,7 @@ function memoryRetrieve(key) {
     const list = spawnNpxSync([
       CLI_PKG, 'memory', 'list',
       '--namespace', NS, '--format', 'json',
-    ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+    ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' });
     if (list.status !== 0) throw new Error(cliFailure('memory list', list));
     const m = /\[[\s\S]*\]/.exec(list.stdout || '');
     if (!m) return null;

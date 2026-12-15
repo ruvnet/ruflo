@@ -57,7 +57,6 @@ function memStore(cwd, key, valueObj) {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
-    shell: process.platform === 'win32',
   });
   if (r.status !== 0) {
     const detail = r.error?.message || r.stderr?.trim() || `exit status ${r.status}`;
@@ -73,7 +72,6 @@ function memInit(cwd) {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
-    shell: process.platform === 'win32',
   });
   if (r.status !== 0) {
     const detail = r.error?.message || r.stderr?.trim() || `exit status ${r.status}`;
