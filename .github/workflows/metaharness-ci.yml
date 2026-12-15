@@ -53,6 +53,9 @@ jobs:
       - name: Memory calls prefer the installed ruflo CLI over npx @latest (#3558)
         run: node --test plugins/ruflo-metaharness/scripts/test-cli-resolution-3558.mjs
 
+      - name: Cache install keeps a spaced --prefix whole; a repo checkout uses the CLI's installed copies
+        run: node --test plugins/ruflo-metaharness/scripts/test-local-install-resolution.mjs
+
       - name: Plugin structural smoke
         run: bash plugins/ruflo-metaharness/scripts/smoke.sh
 
