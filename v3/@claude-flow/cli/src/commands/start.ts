@@ -22,8 +22,33 @@ export function isInitialized(cwd: string): boolean {
   return fs.existsSync(configPath);
 }
 
+/**
+ * Strip a trailing inline YAML comment from a scalar's raw text.
+ *
+ * A `#` starts a comment only when it is outside a quoted scalar and
+ * preceded by whitespace — `a#b` and `"x # y"` keep their `#`. The caller
+ * passes the capture group right after `key:`, whose own leading run of
+ * whitespace the enclosing regex already consumed, so a `#` at index 0 here
+ * is equivalent to one preceded by (now-stripped) whitespace there.
+ */
+function stripInlineComment(raw: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return raw.slice(0, i);
+    }
+  }
+  return raw;
+}
+
 // Simple YAML parser for config (basic implementation)
-function parseSimpleYaml(content: string): Record<string, unknown> {
+export function parseSimpleYaml(content: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   const lines = content.split(/\r?\n/);
   const stack: Array<{ indent: number; obj: Record<string, unknown>; key?: string }> = [
@@ -39,7 +64,7 @@ function parseSimpleYaml(content: string): Record<string, unknown> {
 
     const indent = match[1].length;
     const key = match[2];
-    let value: unknown = match[3].trim();
+    let value: unknown = stripInlineComment(match[3]).trim();
 
     // Parse value
     if (value === '' || value === undefined) {
