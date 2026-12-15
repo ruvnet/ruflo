@@ -198,6 +198,73 @@ const DEFAULT_MAX_ELEMENTS = 100000;
 const DEFAULT_PERSIST_INTERVAL = 30000;
 
 /**
+ * Decode an `RVF\0` snapshot: magic, u32 header length, JSON header, then
+ * u32-length-prefixed JSON entries. Entries are read up to the end of the
+ * data rather than trusting the header's count, so a damaged header or entry
+ * costs only itself. Anything that is not a clean read is listed in problems.
+ */
+function decodeRvfSnapshot(raw: Buffer): { entries: MemoryEntry[]; problems: string[] } {
+  const entries: MemoryEntry[] = [];
+  const problems: string[] = [];
+  if (raw.length < 8 || raw.subarray(0, 4).toString('latin1') !== MAGIC) {
+    problems.push('the file is not an RVF snapshot');
+    return { entries, problems };
+  }
+  const headerLen = raw.readUInt32LE(4);
+  if (headerLen > 10 * 1024 * 1024 || 8 + headerLen > raw.length) {
+    problems.push('the header length is invalid, so no entry could be located');
+    return { entries, problems };
+  }
+  let header: Partial<RvfHeader> | null = null;
+  try { header = JSON.parse(raw.subarray(8, 8 + headerLen).toString('utf-8')); } catch { /* reported below */ }
+  const count = typeof header?.entryCount === 'number' ? header.entryCount : null;
+  if (count === null) problems.push('the header is damaged');
+
+  let damaged = 0;
+  let offset = 8 + headerLen;
+  while (offset < raw.length) {
+    const entryLen = offset + 4 <= raw.length ? raw.readUInt32LE(offset) : -1;
+    if (entryLen < 0 || offset + 4 + entryLen > raw.length) {
+      problems.push('the file ends inside an entry (truncated)');
+      break;
+    }
+    offset += 4;
+    try {
+      const parsed = JSON.parse(raw.subarray(offset, offset + entryLen).toString('utf-8'));
+      if (!parsed || typeof parsed.id !== 'string' || typeof parsed.key !== 'string') throw new Error('not an entry');
+      if (parsed.embedding) parsed.embedding = new Float32Array(parsed.embedding);
+      entries.push(parsed as MemoryEntry);
+    } catch {
+      damaged++;
+    }
+    offset += entryLen;
+  }
+  if (damaged > 0) problems.push(`${damaged} damaged ${damaged === 1 ? 'entry was' : 'entries were'} skipped`);
+  if (count !== null && count !== entries.length + damaged && !problems.some(p => p.includes('truncated'))) {
+    problems.push(`the header lists ${count} entries but the file holds ${entries.length + damaged}`);
+  }
+  return { entries, problems };
+}
+
+/** Copy a snapshot that did not load cleanly to `<file>.corrupt-<time>[-n]`; never overwrites a copy. */
+async function preserveDamagedFile(file: string, raw: Buffer): Promise<string> {
+  const base = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  for (let n = 0; ; n++) {
+    const target = n === 0 ? base : `${base}-${n}`;
+    try {
+      await writeFile(target, raw, { flag: 'wx' });
+      return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST' && n < 100) continue;
+      throw new Error(
+        `[RvfBackend] ${file} did not load cleanly and could not be copied aside ` +
+        `(${(err as Error).message}); refusing to open it, so the next save does not replace it.`,
+      );
+    }
+  }
+}
+
+/**
  * Pure-TS RVF backend: entries live in memory and persist to a single
  * `RVF\0` snapshot file at `databasePath`, with `RvfVectorIndex` (the canonical HNSWIndex) for search.
  *
@@ -575,53 +642,38 @@ export class RvfBackend implements IMemoryBackend {
     return arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
   }
 
+  /**
+   * Load the snapshot. The next persist replaces the file with what is in
+   * memory, so anything not loaded here would be lost for good: a damaged
+   * entry is skipped (the others are still read), the original bytes are
+   * copied aside before they can be replaced, and a file that cannot be read
+   * or copied makes initialize() fail rather than open as an empty store.
+   */
   private async loadFromDisk(): Promise<void> {
-    if (this.config.databasePath === ':memory:') return;
-    if (!existsSync(this.config.databasePath)) return;
+    const file = this.config.databasePath;
+    if (file === ':memory:' || !existsSync(file)) return;
 
-    try {
-      const raw = await readFile(this.config.databasePath);
-      if (raw.length < 8) return;
+    const raw = await readFile(file);
+    if (raw.length === 0) return;
 
-      const magic = String.fromCharCode(raw[0], raw[1], raw[2], raw[3]);
-      if (magic !== MAGIC) return;
-
-      const headerLen = raw.readUInt32LE(4);
-      const MAX_HEADER_SIZE = 10 * 1024 * 1024; // 10MB max header
-      if (headerLen > MAX_HEADER_SIZE || 8 + headerLen > raw.length) return;
-      const headerJson = raw.subarray(8, 8 + headerLen).toString('utf-8');
-      let header: RvfHeader;
-      try {
-        header = JSON.parse(headerJson);
-      } catch {
-        if (this.config.verbose) console.error('[RvfBackend] Corrupt RVF header');
-        return;
-      }
-      if (!header || typeof header.entryCount !== 'number' || typeof header.version !== 'number') return;
-
-      let offset = 8 + headerLen;
-      for (let i = 0; i < header.entryCount; i++) {
-        if (offset + 4 > raw.length) break;
-        const entryLen = raw.readUInt32LE(offset);
-        offset += 4;
-        if (offset + entryLen > raw.length) break;
-
-        const entryJson = raw.subarray(offset, offset + entryLen).toString('utf-8');
-        offset += entryLen;
-
-        const parsed = JSON.parse(entryJson);
-        if (parsed.embedding) parsed.embedding = new Float32Array(parsed.embedding);
-
-        const entry: MemoryEntry = parsed;
-        this.entries.set(entry.id, entry);
-        this.keyIndex.set(this.compositeKey(entry.namespace, entry.key), entry.id);
-        if (entry.embedding && this.hnswIndex) await this.hnswIndex.add(entry.id, entry.embedding);
-      }
-    } catch (err) {
-      if (this.config.verbose) {
-        console.error('[RvfBackend] Error loading from disk:', err);
-      }
+    const { entries, problems } = decodeRvfSnapshot(raw);
+    if (problems.length > 0) {
+      const copy = await preserveDamagedFile(file, raw);
+      console.warn(
+        `[RvfBackend] ${file}: ${problems.join('; ')}. Loaded ${entries.length} ` +
+        `entr${entries.length === 1 ? 'y' : 'ies'}; the original file was copied to ${copy}.`,
+      );
     }
+
+    for (const entry of entries) {
+      this.entries.set(entry.id, entry);
+      this.keyIndex.set(this.compositeKey(entry.namespace, entry.key), entry.id);
+      if (entry.embedding && this.hnswIndex) await this.hnswIndex.add(entry.id, entry.embedding);
+    }
+    // With the original copied aside, rewrite the live file from what was
+    // recovered so the next open is clean. A file nothing was read from (not
+    // RVF at all) is left as it is until something is stored.
+    if (problems.length > 0 && entries.length > 0) this.dirty = true;
   }
 
   private persistQueue: Promise<void> = Promise.resolve();
