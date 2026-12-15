@@ -51,8 +51,9 @@ describe('daemon stop and a repository-supplied daemon.pid', () => {
     expect(signalled().filter(([pid]) => pid === Number(contents))).toEqual([]);
   });
 
-  it.skipIf(process.platform === 'win32')('does not signal a live process that is not ruflo', async () => {
-    const victim = spawn('sleep', ['30'], { stdio: 'ignore' });
+  // Windows used to skip the command-line check and signal any live PID.
+  it('does not signal a live process that is not ruflo', async () => {
+    const victim = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)'], { stdio: 'ignore' });
     children.push(victim);
     await new Promise((r) => setTimeout(r, 50));
     const signalled = stubKill();
@@ -72,7 +73,7 @@ describe('pidFileSignalTarget', () => {
     expect(pidFileSignalTarget(raw, ruflo)).toBeNull();
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a process whose command line is not ruflo, or is unknown', () => {
+  it('rejects a process whose command line is not ruflo, or is unknown', () => {
     expect(pidFileSignalTarget('4242', () => '/usr/bin/ssh-agent')).toBeNull();
     expect(pidFileSignalTarget('4242', () => null)).toBeNull();
   });
