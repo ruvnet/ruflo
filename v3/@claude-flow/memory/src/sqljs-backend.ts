@@ -8,7 +8,8 @@
  */
 
 import { EventEmitter } from 'node:events';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 import { safeJsonParse } from './json-security.js';
 import {
@@ -89,6 +90,15 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
   /** Whether the FTS5 virtual table is available on this build of sql.js. */
   private ftsAvailable: boolean = false;
 
+  /**
+   * Writes since the last persist, so they can be applied to the file's
+   * current content when another handle or process changed it meanwhile.
+   */
+  private journal: Array<{ sql: string; params: any[] }> = [];
+
+  /** SHA-256 of the file as this handle last read or wrote it. */
+  private syncedHash: string | null = null;
+
   // Performance tracking
   private stats = {
     queryCount: 0,
@@ -119,6 +129,7 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     if (this.config.databasePath !== ':memory:' && existsSync(this.config.databasePath)) {
       const buffer = readFileSync(this.config.databasePath);
       this.db = new this.SQL.Database(new Uint8Array(buffer));
+      this.syncedHash = sha256(buffer);
 
       if (this.config.verbose) {
         console.log(`[SqlJsBackend] Loaded database from ${this.config.databasePath}`);
@@ -174,11 +185,11 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
   /**
    * Create database schema
    */
-  private createSchema(): void {
-    if (!this.db) return;
+  private createSchema(db: SqlJsDatabase | null = this.db): void {
+    if (!db) return;
 
     // Main entries table
-    this.db.run(`
+    db.run(`
       CREATE TABLE IF NOT EXISTS memory_entries (
         id TEXT PRIMARY KEY,
         key TEXT NOT NULL,
@@ -201,18 +212,18 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     `);
 
     // Indexes for performance
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_namespace ON memory_entries(namespace)');
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_key ON memory_entries(key)');
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_type ON memory_entries(type)');
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_created_at ON memory_entries(created_at)');
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_expires_at ON memory_entries(expires_at)');
-    this.db.run(
+    db.run('CREATE INDEX IF NOT EXISTS idx_namespace ON memory_entries(namespace)');
+    db.run('CREATE INDEX IF NOT EXISTS idx_key ON memory_entries(key)');
+    db.run('CREATE INDEX IF NOT EXISTS idx_type ON memory_entries(type)');
+    db.run('CREATE INDEX IF NOT EXISTS idx_created_at ON memory_entries(created_at)');
+    db.run('CREATE INDEX IF NOT EXISTS idx_expires_at ON memory_entries(expires_at)');
+    db.run(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_namespace_key ON memory_entries(namespace, key)'
     );
 
     // ADR-125 Phase 5 — FTS5 keyword index. sql.js ships FTS5 since 1.10.
     try {
-      this.db.run(`
+      db.run(`
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts
           USING fts5(id UNINDEXED, content, tokenize='porter unicode61')
       `);
@@ -245,7 +256,7 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
       ? Buffer.from(entry.embedding.buffer)
       : null;
 
-    this.db!.run(stmt, [
+    this.write(stmt, [
       entry.id,
       entry.key,
       entry.content,
@@ -267,8 +278,8 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
 
     // ADR-125 Phase 5 — mirror into FTS5 for keyword search.
     if (this.ftsAvailable) {
-      this.db!.run('DELETE FROM memory_fts WHERE id = ?', [entry.id]);
-      this.db!.run('INSERT INTO memory_fts(id, content) VALUES (?, ?)', [
+      this.write('DELETE FROM memory_fts WHERE id = ?', [entry.id]);
+      this.write('INSERT INTO memory_fts(id, content) VALUES (?, ?)', [
         entry.id,
         entry.content,
       ]);
@@ -374,9 +385,9 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     this.ensureInitialized();
     const startTime = performance.now();
 
-    this.db!.run('DELETE FROM memory_entries WHERE id = ?', [id]);
+    this.write('DELETE FROM memory_entries WHERE id = ?', [id]);
     if (this.ftsAvailable) {
-      this.db!.run('DELETE FROM memory_fts WHERE id = ?', [id]);
+      this.write('DELETE FROM memory_fts WHERE id = ?', [id]);
     }
 
     const duration = performance.now() - startTime;
@@ -669,7 +680,7 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     this.ensureInitialized();
 
     const countBefore = await this.count(namespace);
-    this.db!.run('DELETE FROM memory_entries WHERE namespace = ?', [namespace]);
+    this.write('DELETE FROM memory_entries WHERE namespace = ?', [namespace]);
 
     this.emit('namespace:cleared', { namespace, count: countBefore });
     return countBefore;
@@ -767,11 +778,50 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     if (!this.db || this.config.databasePath === ':memory:') {
       return;
     }
+    // No await below: handles in this process persist one at a time.
+    const file = this.config.databasePath;
+    // Nothing written since the last sync: rewriting this handle's copy would
+    // only undo what other handles or processes wrote to the file since.
+    if (this.journal.length === 0 && existsSync(file)) return;
 
-    const data = this.db.export();
+    const onDisk = existsSync(file) ? readFileSync(file) : null;
+    let data: Uint8Array;
+    if (!onDisk || sha256(onDisk) === this.syncedHash) {
+      data = this.db.export();
+    } else {
+      // The file changed since this handle read it: apply this handle's
+      // writes to its current content instead of replacing it.
+      const merged: SqlJsDatabase = new this.SQL.Database(new Uint8Array(onDisk));
+      try {
+        this.createSchema(merged);
+        merged.run('BEGIN');
+        for (const { sql, params } of this.journal) merged.run(sql, params);
+        merged.run('COMMIT');
+        data = merged.export();
+      } catch (err) {
+        merged.close();
+        throw new Error(
+          `[SqlJsBackend] ${file} changed on disk and this handle's ${this.journal.length} write(s) ` +
+          `could not be applied to it (${err instanceof Error ? err.message : String(err)}). ` +
+          'The file was left as it is; the writes are kept in memory.'
+        );
+      }
+      this.db.close();
+      this.db = merged;
+    }
+
     const buffer = Buffer.from(data);
-
-    writeFileSync(this.config.databasePath, buffer);
+    // Replace the file in one step, so a crash mid-write cannot truncate it.
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      writeFileSync(tmp, buffer);
+      renameSync(tmp, file);
+    } catch (err) {
+      try { unlinkSync(tmp); } catch { /* not created */ }
+      throw err;
+    }
+    this.syncedHash = sha256(buffer);
+    this.journal = [];
 
     if (this.config.verbose) {
       console.log(`[SqlJsBackend] Persisted ${buffer.length} bytes to ${this.config.databasePath}`);
@@ -781,6 +831,12 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
   }
 
   // ===== Helper Methods =====
+
+  /** Run a data write and record it for persist() (file-backed handles only). */
+  private write(sql: string, params: any[]): void {
+    this.db!.run(sql, params);
+    if (this.config.databasePath !== ':memory:') this.journal.push({ sql, params });
+  }
 
   private ensureInitialized(): void {
     if (!this.initialized || !this.db) {
@@ -815,7 +871,7 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
   private updateAccessTracking(id: string): void {
     if (!this.db) return;
 
-    this.db.run(
+    this.write(
       'UPDATE memory_entries SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?',
       [Date.now(), id]
     );
@@ -844,6 +900,10 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     const data = this.db.export();
     return data.length;
   }
+}
+
+function sha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /**
