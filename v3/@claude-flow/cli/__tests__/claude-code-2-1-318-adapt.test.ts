@@ -64,7 +64,8 @@ describe('credential_expires_at (Claude Code 2.1.318)', () => {
 describe('onFailure: block on the pre-bash gate (Claude Code 2.1.295)', () => {
   it('init writes onFailure: block on the PreToolUse Bash hook only', () => {
     const s = generateSettings(DEFAULT_INIT_OPTIONS) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>> };
-    const bash = s.hooks.PreToolUse.find((m) => m.matcher === 'Bash')!;
+    // The matcher is a pattern (it also names terminal_execute); find the group that gates Bash.
+    const bash = s.hooks.PreToolUse.find((m) => new RegExp(`^(?:${m.matcher})$`).test('Bash'))!;
     expect(bash.hooks[0]!.onFailure).toBe('block');
     for (const [event, groups] of Object.entries(s.hooks)) {
       if (event === 'PreToolUse') continue;
