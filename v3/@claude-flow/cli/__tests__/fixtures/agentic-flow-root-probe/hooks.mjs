@@ -3,6 +3,8 @@
 // the real agentic-flow CLI. The fake root entry only reports that it was evaluated.
 // PROBE_REASONINGBANK=float32|dataview gives reasoningbank a computeEmbedding that
 // resolves to a 384-d Float32Array (what agentic-flow returns) or a DataView over one.
+// PROBE_REASONINGBANK=hash returns the Float32Array too, but getEmbeddingKind()
+// reports 'hash', as agentic-flow does when its own model failed to load.
 const REASONINGBANK_EMBED = `
   export const retrieveMemories = undefined;
   export async function computeEmbedding(text) {
@@ -11,12 +13,18 @@ const REASONINGBANK_EMBED = `
     const v = Float32Array.from({ length: 384 }, (_, i) => Math.sin(h + i * 7) + 1.5);
     process.stderr.write('REASONINGBANK_EMBED ' + text + '\\n');
     return ${process.env.PROBE_REASONINGBANK === 'dataview' ? 'new DataView(v.buffer)' : 'v'};
+  }${
+    process.env.PROBE_REASONINGBANK === 'hash'
+      ? `
+  export function getEmbeddingKind() { return 'hash'; }
+  export function isSemanticEmbedding() { return false; }`
+      : ''
   }`;
 const FAKES = {
   'agentic-flow': "process.stderr.write('AGENTIC_FLOW_ROOT_EVALUATED\\n'); export const embeddings = undefined;",
   'agentic-flow/reasoningbank': process.env.PROBE_REASONINGBANK === 'throw'
     ? "throw new Error('reasoningbank unavailable');"
-    : ['float32', 'dataview'].includes(process.env.PROBE_REASONINGBANK)
+    : ['float32', 'dataview', 'hash'].includes(process.env.PROBE_REASONINGBANK)
       ? REASONINGBANK_EMBED
       : 'export const computeEmbedding = undefined; export const retrieveMemories = undefined;',
   '@huggingface/transformers': 'export const pipeline = undefined;',
