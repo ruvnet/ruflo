@@ -90,6 +90,9 @@ jobs:
         # exit 1 to cost-health's composite gate. Catches cross-script
         # contract violations that per-script smoke can't see.
 
+      - name: cost-health runs its subchecks with its own node, not a PATH lookup
+        run: node plugins/ruflo-cost-tracker/scripts/test-health-node-execpath.mjs
+
       - name: Verify Tier 1 win rate ≥ 0.80 (regression gate)
         run: |
           node -e "

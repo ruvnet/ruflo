@@ -69,7 +69,10 @@ function runScript(name, scriptFile, scriptArgs, jsonViaEnv) {
     ? { ...process.env, [jsonViaEnv]: '1' }
     : process.env;
   return new Promise((resolve) => {
-    const p = spawn('node', args, { stdio: ['ignore', 'pipe', 'pipe'], env });
+    // The node running this script, not a PATH lookup for `node`: that failed
+    // with ENOENT when node was not on PATH, and otherwise could run another
+    // node (or, on POSIX, one in the project via a relative PATH entry).
+    const p = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
     let stdout = '';
     let stderr = '';
     p.stdout.on('data', (d) => { stdout += d.toString(); });
