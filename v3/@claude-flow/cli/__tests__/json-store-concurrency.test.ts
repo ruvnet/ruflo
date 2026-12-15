@@ -197,4 +197,54 @@ describe('MCP JSON stores under concurrent writers', () => {
     const pending = readStore('coordination', 'store.json').consensus.pending.find((p: any) => p.proposalId === proposalId);
     expect(Object.keys(pending.votes).sort()).toEqual(Array.from({ length: 6 }, (_, i) => `voter-${i}`).sort());
   }, 60_000);
+
+  /** Run hive-mind tools in this process against the race's project folder. */
+  async function hiveLocally(calls: Array<[string, Record<string, unknown>]>): Promise<any[]> {
+    const { hiveMindTools } = await import('../src/mcp-tools/hive-mind-tools.js');
+    const previous = process.env.CLAUDE_FLOW_CWD;
+    process.env.CLAUDE_FLOW_CWD = workdir;
+    try {
+      const results = [];
+      for (const [name, input] of calls) results.push(await hiveMindTools.find((t) => t.name === name)!.handler(input));
+      return results;
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_FLOW_CWD; else process.env.CLAUDE_FLOW_CWD = previous;
+    }
+  }
+
+  it('keeps every worker from 5 concurrent hive-mind_spawn calls', async () => {
+    await hiveLocally([['hive-mind_init', { topology: 'mesh' }]]);
+    const results = await race('hive-mind-tools.ts', 'hiveMindTools', Array.from({ length: 5 }, (_, i) => ({
+      tool: 'hive-mind_spawn', input: { count: 1, prefix: `racer${i}` },
+    })));
+    expect(results.every((r) => r.success === true)).toBe(true);
+    const spawned = results.map((r) => r.workers[0].agentId).sort();
+    expect([...readStore('hive-mind', 'state.json').workers].sort()).toEqual(spawned);
+    expect(Object.keys(readStore('agents.json').agents).sort()).toEqual(spawned);
+  }, 60_000);
+
+  it('keeps every key from 6 concurrent hive-mind_memory set calls', async () => {
+    await hiveLocally([['hive-mind_init', { topology: 'mesh' }]]);
+    const results = await race('hive-mind-tools.ts', 'hiveMindTools', Array.from({ length: 6 }, (_, i) => ({
+      tool: 'hive-mind_memory', input: { action: 'set', key: `key-${i}`, value: i },
+    })));
+    expect(results.every((r) => r.success === true)).toBe(true);
+    expect(readStore('hive-mind', 'state.json').sharedMemory)
+      .toEqual(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`key-${i}`, i])));
+  }, 60_000);
+
+  it('counts every vote from 6 concurrent hive-mind_consensus votes', async () => {
+    const [, spawned, proposed] = await hiveLocally([
+      ['hive-mind_init', { topology: 'mesh' }],
+      ['hive-mind_spawn', { count: 10 }],
+      ['hive-mind_consensus', { action: 'propose', strategy: 'quorum', quorumPreset: 'unanimous', type: 'race' }],
+    ]);
+    const voters = (spawned.workers as Array<{ agentId: string }>).slice(0, 6).map((w) => w.agentId);
+    const results = await race('hive-mind-tools.ts', 'hiveMindTools', voters.map((voterId) => ({
+      tool: 'hive-mind_consensus', input: { action: 'vote', proposalId: proposed.proposalId, voterId, vote: true },
+    })));
+    expect(results.every((r) => !r.error)).toBe(true);
+    const pending = readStore('hive-mind', 'state.json').consensus.pending.find((p: any) => p.proposalId === proposed.proposalId);
+    expect(Object.keys(pending.votes).sort()).toEqual([...voters].sort());
+  }, 60_000);
 });
