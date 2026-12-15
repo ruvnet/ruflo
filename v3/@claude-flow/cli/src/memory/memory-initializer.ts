@@ -22,7 +22,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { hostname } from 'node:os';
-import { readFileMaybeEncrypted, writeDbImagePreservingFormat, writeFileAtomic, writeFileRestricted } from '../fs-secure.js';
+import { existingFileIsEncrypted, readFileMaybeEncrypted, writeDbImagePreservingFormat, writeFileRestricted } from '../fs-secure.js';
+import { isEncryptionEnabled } from '../encryption/vault.js';
 import {
   _resetEmbeddingConfigCache,
   DEFAULT_EMBEDDING_DIMENSION,
@@ -709,15 +710,17 @@ export async function getHNSWIndex(options?: {
     // cannot resolve into results.
     const entries = new Map<string, HNSWEntry>();
     if (!options?.forceRebuild && fs.existsSync(metadataPath)) {
+      let stale = false;
       try {
-        const metadataJson = fs.readFileSync(metadataPath, 'utf-8');
-        const metadata = JSON.parse(metadataJson) as Array<[string, HNSWEntry]>;
-        for (const [key, value] of metadata) {
+        const loaded = readHNSWMetadataFile(metadataPath);
+        for (const [key, value] of loaded.entries) {
           entries.set(key, value);
         }
+        stale = loaded.stale;
       } catch {
         // Metadata load failed, will rebuild
       }
+      if (stale) persistHNSWMetadata(metadataPath, entries);
     }
 
     hnswIndex = {
@@ -800,12 +803,20 @@ export async function getHNSWIndex(options?: {
  */
 function saveHNSWMetadata(): void {
   if (!hnswIndex?.entries) return;
+  persistHNSWMetadata(path.join(getMemoryRoot(), 'hnsw.metadata.json'), hnswIndex.entries);
+}
 
+/**
+ * Write hnsw.metadata.json. It keeps only what resolves a hit to its row (id,
+ * key, namespace), never the content: content lives in memory.db, encrypted at
+ * rest when that is on, and search reads it from there. A copy here was always
+ * plaintext and outlived `memory delete`. The file itself goes through the
+ * at-rest encryption gate, like memory.db.
+ */
+function persistHNSWMetadata(metadataPath: string, entries: Map<string, HNSWEntry>): void {
   try {
-    const swarmDir = getMemoryRoot();
-    const metadataPath = path.join(swarmDir, 'hnsw.metadata.json');
-    const metadata = Array.from(hnswIndex.entries.entries());
-    writeFileAtomic(metadataPath, Buffer.from(JSON.stringify(metadata), 'utf-8'));
+    const metadata = Array.from(entries, ([id, entry]) => [id, { id: entry.id, key: entry.key, namespace: entry.namespace }]);
+    writeFileRestricted(metadataPath, JSON.stringify(metadata), { encrypt: true });
   } catch (error) {
     // Metadata is best-effort, but persistence failures must be visible.
     console.warn(
@@ -813,6 +824,51 @@ function saveHNSWMetadata(): void {
       error instanceof Error ? error.message : String(error),
     );
   }
+}
+
+/**
+ * Read hnsw.metadata.json, decrypting it if needed. Loaded entries carry no
+ * content. `stale` means the file must be rewritten: an older version left
+ * content in it, or it is plaintext while encryption at rest is on.
+ */
+function readHNSWMetadataFile(metadataPath: string): { entries: Map<string, HNSWEntry>; stale: boolean } {
+  const metadata = JSON.parse(readFileMaybeEncrypted(metadataPath, 'utf-8')) as Array<[string, Partial<HNSWEntry>]>;
+  let stale = isEncryptionEnabled() && existingFileIsEncrypted(metadataPath) === false;
+  const entries = new Map<string, HNSWEntry>();
+  for (const [id, value] of metadata) {
+    if (value.content !== undefined) stale = true;
+    entries.set(id, { id: value.id ?? id, key: value.key ?? id, namespace: value.namespace ?? 'default', content: '' });
+  }
+  return { entries, stale };
+}
+
+/**
+ * Drop matching entries from hnsw.metadata.json when no index is open in this
+ * process: a CLI `memory delete` runs in its own process, so a deleted row's
+ * key (and, from older versions, its content) stayed in the file.
+ */
+function forgetPersistedHNSWEntries(match: (entry: HNSWEntry) => boolean): void {
+  if (hnswIndex?.entries) return;
+  const metadataPath = path.join(getMemoryRoot(), 'hnsw.metadata.json');
+  if (!fs.existsSync(metadataPath)) return;
+  let loaded: ReturnType<typeof readHNSWMetadataFile>;
+  try {
+    loaded = readHNSWMetadataFile(metadataPath);
+  } catch (error) {
+    console.warn(
+      '[memory] Failed to read hnsw.metadata.json:',
+      error instanceof Error ? error.message : String(error),
+    );
+    return;
+  }
+  let removed = 0;
+  for (const [id, entry] of loaded.entries) {
+    if (match(entry)) {
+      loaded.entries.delete(id);
+      removed++;
+    }
+  }
+  if (removed > 0 || loaded.stale) persistHNSWMetadata(metadataPath, loaded.entries);
 }
 
 export function removeHNSWEntriesByLogicalKey(
@@ -831,7 +887,10 @@ export function removeHNSWEntriesByLogicalKey(
 }
 
 function removeHNSWEntriesByKey(key: string, namespace: string): number {
-  if (!hnswIndex?.entries) return 0;
+  if (!hnswIndex?.entries) {
+    forgetPersistedHNSWEntries((entry) => entry.key === key && (entry.namespace ?? 'default') === namespace);
+    return 0;
+  }
   const removed = removeHNSWEntriesByLogicalKey(hnswIndex.entries, key, namespace);
   if (removed > 0) {
     saveHNSWMetadata();
@@ -3543,18 +3602,27 @@ export async function searchEntries(options: {
           const fileBuffer = readFileMaybeEncrypted(dbPath, null);
           const db = new SQL.Database(fileBuffer);
           const provenanceByKey = new Map<string, string>();
+          // hnsw.metadata.json keeps no content: take it from the row.
+          const contentByKey = new Map<string, string>();
           for (const r of filtered) {
-            const stmt = db.prepare(`SELECT provenance_type FROM memory_entries WHERE namespace = ? AND key = ? AND ${liveMemoryRowSql()} LIMIT 1`);
+            const stmt = db.prepare(`SELECT provenance_type, content FROM memory_entries WHERE namespace = ? AND key = ? AND ${liveMemoryRowSql()} LIMIT 1`);
             stmt.bind([r.namespace, r.key]);
             if (stmt.step()) {
-              provenanceByKey.set(JSON.stringify([r.namespace, r.key]), (stmt.get()[0] as string | null) || 'unknown');
+              const [provenance, content] = stmt.get() as [string | null, string | null];
+              const rowKey = JSON.stringify([r.namespace, r.key]);
+              provenanceByKey.set(rowKey, provenance || 'unknown');
+              contentByKey.set(rowKey, (content || '').substring(0, 60) + ((content || '').length > 60 ? '...' : ''));
             }
             stmt.free();
           }
           db.close();
           filtered = filtered
             .filter(r => provenanceByKey.has(JSON.stringify([r.namespace, r.key])))
-            .map(r => ({ ...r, provenanceType: provenanceByKey.get(JSON.stringify([r.namespace, r.key])) || 'unknown' }));
+            .map(r => ({
+              ...r,
+              content: contentByKey.get(JSON.stringify([r.namespace, r.key])) ?? r.content,
+              provenanceType: provenanceByKey.get(JSON.stringify([r.namespace, r.key])) || 'unknown',
+            }));
           if (provenanceFilter?.length) {
             filtered = filtered.filter(r => provenanceFilter.includes(r.provenanceType!));
           }
@@ -4135,7 +4203,7 @@ export async function deleteEntry(options: {
     if (bridgeResult) {
       // #1122: Bridge path must also invalidate the in-memory HNSW index.
       // Without this, deleted vectors remain as ghost entries in search results.
-      if (bridgeResult.deleted && hnswIndex?.entries) {
+      if (bridgeResult.deleted) {
         removeHNSWEntriesByKey(options.key, options.namespace ?? 'default');
       }
       return bridgeResult;
@@ -4258,7 +4326,7 @@ export async function deleteEntry(options: {
       // Clean up in-memory HNSW index so ghost vectors don't appear in searches.
       // Remove the entry from the HNSW entries map and invalidate the index.
       // The next search will rebuild the HNSW index from the remaining DB rows.
-      if (hnswIndex?.entries) removeHNSWEntriesByKey(key, namespace);
+      removeHNSWEntriesByKey(key, namespace);
 
       return {
         success: true,
@@ -4590,6 +4658,8 @@ export async function purgeNamespace(options: {
           }
           saveHNSWMetadata();
           rebuildSearchIndex();
+        } else if (bridgeResult.deletedCount > 0) {
+          forgetPersistedHNSWEntries((entry) => (entry.namespace ?? 'default') === namespace);
         }
         return bridgeResult;
       }
@@ -4637,6 +4707,8 @@ export async function purgeNamespace(options: {
         }
         saveHNSWMetadata();
         rebuildSearchIndex();
+      } else if (deletedCount > 0) {
+        forgetPersistedHNSWEntries((entry) => (entry.namespace ?? 'default') === namespace);
       }
 
       return { success: true, deletedCount, remainingEntries };
