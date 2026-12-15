@@ -1145,6 +1145,8 @@ export async function bridgeStoreEntry(options: {
   appendConditions?: AppendCondition[];
   /** ADR-323: defaults to 'unknown' when omitted. */
   provenanceType?: string;
+  /** Epoch ms to record as created_at instead of now (memory_import keeps the exported time). */
+  createdAt?: number;
 }): Promise<{
   success: boolean;
   id: string;
@@ -1316,7 +1318,7 @@ export async function bridgeStoreEntry(options: {
       tags.length > 0 ? JSON.stringify(tags) : null,
       JSON.stringify(options.metadata ?? {}),
       provenanceType,
-      now, now,
+      options.createdAt ?? now, now,
       expiresAt
     );
 

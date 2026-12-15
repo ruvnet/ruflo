@@ -1581,6 +1581,8 @@ const cleanupCommand: Command = {
       };
       // Preview before asking: dryRun:false executes deletion inside the tool.
       let result = await callMCPTool<{
+        success?: boolean;
+        error?: string;
         dryRun: boolean;
         candidates: {
           expired: number;
@@ -1592,6 +1594,8 @@ const cleanupCommand: Command = {
           entries: number;
           vectors: number;
           patterns: number;
+          /** Rows the store refused to delete. */
+          failed?: number;
         };
         freed: {
           bytes: number;
@@ -1605,7 +1609,13 @@ const cleanupCommand: Command = {
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
-        return { success: true, data: result };
+        return result.success === false ? { success: false, exitCode: 1, data: result } : { success: true, data: result };
+      }
+      // The tool reports a store it could not read as { success: false, error }
+      // with no analysis; do not render that as a zero-row table.
+      if (!result.candidates) {
+        output.printError(`Cleanup error: ${result.error ?? 'memory_cleanup returned no analysis'}`);
+        return { success: false, exitCode: 1, data: result };
       }
 
       output.writeln();
@@ -1634,6 +1644,10 @@ const cleanupCommand: Command = {
           return { success: true, data: result };
         }
         result = await callMCPTool<typeof result>('memory_cleanup', { ...selectors, dryRun: false });
+        if (!result.candidates) {
+          output.printError(`Cleanup error: ${result.error ?? 'memory_cleanup returned no analysis'}`);
+          return { success: false, exitCode: 1, data: result };
+        }
       }
 
       if (!dryRun) {
@@ -1643,10 +1657,15 @@ const cleanupCommand: Command = {
           `Vectors removed: ${result.deleted.vectors}`,
           `Patterns removed: ${result.deleted.patterns}`,
           `Space freed: ${result.freed.formatted}`,
+          ...(result.deleted.failed ? [`Failed: ${result.deleted.failed}`] : []),
           `Duration: ${result.duration}ms`
         ]);
       }
 
+      if (result.success === false) {
+        output.printError(`Cleanup error: ${result.error ?? 'some entries could not be deleted'}`);
+        return { success: false, exitCode: 1, data: result };
+      }
       return { success: true, data: result };
     } catch (error) {
       if (error instanceof MCPClientError) {

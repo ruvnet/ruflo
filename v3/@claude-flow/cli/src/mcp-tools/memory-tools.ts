@@ -345,7 +345,7 @@ function loadLegacyStore(): LegacyMemoryStore | null {
 /**
  * Mark migration as complete
  */
-function markMigrationComplete(counts?: { migrated: number; total: number }): void {
+function markMigrationComplete(counts?: { migrated: number; kept?: number; total: number }): void {
   const legacyDir = resolve(LEGACY_MEMORY_DIR);
   if (!existsSync(legacyDir)) mkdirSync(legacyDir, { recursive: true });
   writeFileSync(resolve(join(LEGACY_MEMORY_DIR, MIGRATION_MARKER)), JSON.stringify({
@@ -355,19 +355,34 @@ function markMigrationComplete(counts?: { migrated: number; total: number }): vo
   }), 'utf-8');
 }
 
+interface MigrationOutcome {
+  migrated: number;
+  /** Keys already in the store; the existing row is kept, not overwritten. */
+  kept: number;
+  total: number;
+  failures: Array<{ key: string; error: string }>;
+}
+/** What the last migration in this process did, for memory_migrate to report. */
+let lastMigration: MigrationOutcome | null = null;
 /**
- * Counts recorded by the migration that wrote the marker, or null when no
- * marker (or an older marker without counts) is present.
+ * Set when an automatic migration left failures. ensureInitialized runs on
+ * every tool call; without this a store that refuses writes (an open native
+ * WAL connection) would re-embed the whole legacy store each time.
+ * memory_migrate clears it to retry on request.
  */
-function readMigrationCounts(): { migrated: number; total: number } | null {
-  try {
-    const marker = JSON.parse(readFileSync(resolve(join(LEGACY_MEMORY_DIR, MIGRATION_MARKER)), 'utf-8'));
-    return typeof marker?.migrated === 'number' && typeof marker?.total === 'number'
-      ? { migrated: marker.migrated, total: marker.total }
-      : null;
-  } catch {
-    return null;
-  }
+let autoMigrationFailed = false;
+
+/** Epoch ms from an export field: a number, a numeric string or an ISO date; else null. */
+function epochMs(value: unknown): number | null {
+  const n = typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value)
+      : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** storeEntry's strict insert refuses a key that already exists (sql.js and bridge wording). */
+function isExistingKeyError(error: string | undefined): boolean {
+  return !!error && /already exists|UNIQUE constraint/i.test(error);
 }
 
 /**
@@ -538,32 +553,45 @@ async function ensureInitialized(dbPath?: string): Promise<void> {
     // Migrate legacy JSON data if exists (from old .claude-flow/memory/ location)
     // A custom import target must not consume the one-time migration marker
     // for the project's normal memory store.
-    if (hasLegacyStore()) {
+    if (hasLegacyStore() && !autoMigrationFailed) {
       const { resolveDbPath } = await import('../memory/memory-initializer.js');
       if (!dbPath || dbPath === resolveDbPath()) {
         const legacyStore = loadLegacyStore();
         if (legacyStore && Object.keys(legacyStore.entries).length > 0) {
           console.error('[MCP Memory] Migrating legacy JSON store to sql.js...');
+          const total = Object.keys(legacyStore.entries).length;
           let migrated = 0;
+          let kept = 0;
+          const failures: MigrationOutcome['failures'] = [];
 
+          // storeEntry reports a refused write as { success: false } rather than
+          // throwing; counting the call alone recorded a migration that moved
+          // nothing and wrote the marker, so it was never retried.
           for (const [key, entry] of Object.entries(legacyStore.entries)) {
             try {
               const value = typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
-              await storeEntry({
+              const result = await storeEntry({
                 key,
                 value,
                 namespace: 'default',
                 generateEmbeddingFlag: true,
                 dbPath,
               });
-              migrated++;
+              if (result?.success) migrated++;
+              else if (isExistingKeyError(result?.error)) kept++;
+              else failures.push({ key, error: result?.error || 'Memory write was rejected' });
             } catch (e) {
-              console.error(`[MCP Memory] Failed to migrate key "${key}":`, e);
+              failures.push({ key, error: e instanceof Error ? e.message : String(e) });
             }
           }
 
-          console.error(`[MCP Memory] Migrated ${migrated}/${Object.keys(legacyStore.entries).length} entries`);
-          markMigrationComplete({ migrated, total: Object.keys(legacyStore.entries).length });
+          lastMigration = { migrated, kept, total, failures };
+          console.error(`[MCP Memory] Migrated ${migrated}/${total} entries`
+            + (kept ? `, ${kept} already present` : '') + (failures.length ? `, ${failures.length} failed` : ''));
+          // Only a complete migration consumes the one-time marker; the legacy
+          // store stays put either way, so a failed run can be retried.
+          if (failures.length === 0) markMigrationComplete({ migrated, kept, total });
+          else autoMigrationFailed = true;
         }
       }
     }
@@ -765,12 +793,15 @@ export const memoryTools: MCPTool[] = [
           };
         }
 
+        // getEntry reports a refused read (e.g. an open native WAL connection)
+        // as { success: false } — not "the key does not exist".
         return {
           key,
           namespace,
           ...scopeInfo,
           value: null,
           found: false,
+          ...(result.success === false ? { error: result.error || 'Memory read failed' } : {}),
         };
       } catch (error) {
         return {
@@ -1048,6 +1079,7 @@ export const memoryTools: MCPTool[] = [
           key,
           namespace,
           deleted: result.deleted,
+          ...(result.success === false ? { error: result.error || 'Memory delete failed' } : {}),
           hnswIndexInvalidated: result.deleted,
           backend: await describeBackend(),
         };
@@ -1298,12 +1330,15 @@ export const memoryTools: MCPTool[] = [
         };
       }
 
-      // Run migration via ensureInitialized
+      // Run migration via ensureInitialized; an explicit call retries a failed
+      // automatic attempt.
+      autoMigrationFailed = false;
+      lastMigration = null;
       await ensureInitialized();
 
-      // ensureInitialized swallows errors and records what it moved in the marker.
-      const counts = readMigrationCounts();
-      if (!counts) {
+      // ensureInitialized swallows errors; it records what it did in lastMigration.
+      const outcome = lastMigration as MigrationOutcome | null;
+      if (!outcome) {
         return {
           success: false,
           message: 'Migration did not complete; no entries were recorded as migrated. See the MCP server log.',
@@ -1312,13 +1347,19 @@ export const memoryTools: MCPTool[] = [
         };
       }
 
+      const failed = outcome.failures.length;
+      const keptNote = outcome.kept ? `; ${outcome.kept} key(s) already in the store were kept` : '';
       return {
-        success: true,
-        message: counts.migrated === counts.total
-          ? 'Migration completed'
-          : `Migration completed with failures: ${counts.migrated} of ${counts.total} entries migrated`,
-        migrated: counts.migrated,
-        total: counts.total,
+        success: failed === 0,
+        message: failed === 0
+          ? `Migration completed${keptNote}`
+          : `Migration incomplete: ${outcome.migrated} of ${outcome.total} entries migrated, ${failed} failed${keptNote}. `
+            + 'The legacy store was left in place; run memory_migrate again to retry.',
+        migrated: outcome.migrated,
+        kept: outcome.kept,
+        failed,
+        total: outcome.total,
+        ...(failed ? { errors: outcome.failures.slice(0, 10) } : {}),
         backend: await describeBackend(),
       };
     },
@@ -1825,6 +1866,10 @@ export const memoryTools: MCPTool[] = [
       if (namespace) { const v = validateIdentifier(namespace, 'namespace'); if (!v.valid) throw new Error(v.error); }
       // #4056: TTL hides expired rows from normal reads, so the cleanup has to ask for them.
       const all = await listEntries({ limit: 100000, namespace, includeExpired: true });
+      // A refused read is not "nothing to clean".
+      if (all.success === false) {
+        return { success: false, dryRun, error: `Could not list memory entries: ${all.error || 'unknown error'}` };
+      }
       const now = Date.now();
       const expired = all.entries.filter(e => {
         const exp = (e as { expiresAt?: string | number | null }).expiresAt;
@@ -1848,10 +1893,24 @@ export const memoryTools: MCPTool[] = [
       let freedBytes = 0;
       let deleted = 0;
       let vectorsRemoved = 0;
+      let failed = 0;
+      const failures: string[] = [];
       if (!dryRun) {
+        // Count only rows the store reports deleted. A row already gone
+        // ({ success: true, deleted: false }) is neither deleted nor failed.
         for (const e of candidates) {
-          try { await deleteEntry({ key: e.key, namespace: e.namespace }); freedBytes += (e.size as number) || 0; deleted++; }
-          catch { /* ignore individual delete errors */ }
+          let error: string | undefined;
+          try {
+            const r = await deleteEntry({ key: e.key, namespace: e.namespace });
+            if (r?.deleted) { freedBytes += (e.size as number) || 0; deleted++; }
+            else if (r?.success === false) error = r.error || 'Memory delete failed';
+          } catch (err) {
+            error = err instanceof Error ? err.message : String(err);
+          }
+          if (error) {
+            failed++;
+            if (failures.length < 10) failures.push(`${e.namespace}/${e.key}: ${error}`);
+          }
         }
       } else {
         freedBytes = candidates.reduce((s, e) => s + ((e.size as number) || 0), 0);
@@ -1866,9 +1925,11 @@ export const memoryTools: MCPTool[] = [
           ? `${(freedBytes / 1024).toFixed(1)} KiB`
           : `${(freedBytes / (1024 * 1024)).toFixed(1)} MiB`;
       return {
+        success: failed === 0,
+        ...(failed ? { error: `${failed} ${failed === 1 ? 'entry' : 'entries'} could not be deleted: ${failures.join('; ')}` } : {}),
         dryRun,
         candidates: { expired: expired.length, stale: stale.length, lowQuality: 0, total: candidates.length },
-        deleted: { entries: dryRun ? 0 : deleted, vectors: vectorsRemoved, patterns: 0 },
+        deleted: { entries: dryRun ? 0 : deleted, vectors: vectorsRemoved, patterns: 0, failed },
         freed: { bytes: freedBytes, formatted },
         duration: Date.now() - startedAt,
         note: dryRun ? 'dry run — re-run with dryRun:false to delete' : undefined,
@@ -1982,6 +2043,9 @@ export const memoryTools: MCPTool[] = [
       const payload = {
         // ruflo-memory-export/v1.1: tags round-trip with export/import.
         // v1 importers ignore unknown fields; v1.1 importers restore tags.
+        // expiresAt and provenanceType are additive fields (no schema bump, so
+        // readers that match the schema string keep working); import also
+        // keeps createdAt.
         schema: 'ruflo-memory-export/v1.1',
         exportedAt: new Date().toISOString(),
         namespace: namespace ?? null,
@@ -1996,6 +2060,8 @@ export const memoryTools: MCPTool[] = [
           // Preserve tags so memory_import is lossless for tag sets.
           tags: Array.isArray(e.tags) ? e.tags : [],
           createdAt: e.createdAt, updatedAt: e.updatedAt, accessCount: e.accessCount, hasEmbedding: e.hasEmbedding, size: e.size,
+          expiresAt: e.expiresAt ?? null,
+          provenanceType: e.provenanceType ?? 'unknown',
         })),
       };
       try { writeFileSync(outputPath, JSON.stringify(payload, null, 2), 'utf-8'); }
@@ -2045,7 +2111,10 @@ export const memoryTools: MCPTool[] = [
           ? `File not found: ${requestedInput || '(empty)'}`
           : 'inputPath must be an existing regular file inside the project directory (not a symlink)' };
       }
-      let doc: { entries?: Array<{ key: string; namespace?: string; value?: unknown; tags?: string[] | string }> };
+      let doc: { entries?: Array<{
+        key: string; namespace?: string; value?: unknown; tags?: string[] | string;
+        createdAt?: unknown; expiresAt?: unknown; provenanceType?: unknown;
+      }> };
       try { doc = JSON.parse(readImportFile(inputPath).toString('utf-8')); }
       catch (error) { return { error: error instanceof SyntaxError
         ? 'inputPath is not a valid memory export (JSON parse failed)'
@@ -2071,10 +2140,22 @@ export const memoryTools: MCPTool[] = [
           if (keyError) throw new Error(`${keyError}: ${JSON.stringify(e.key)}`);
         }
       }
-      let imported = 0; let skipped = 0; let failed = 0; let withTags = 0;
+      let imported = 0; let skipped = 0; let failed = 0; let withTags = 0; let expired = 0;
       const errors: string[] = [];
+      const importedAt = Date.now();
       for (const e of entries) {
         if (!e || typeof e.key !== 'string') { skipped++; continue; }
+        // Keep the row's TTL (as the time it has left), provenance and creation
+        // time. A row whose TTL has already passed is not brought back.
+        const expiresAt = epochMs(e.expiresAt);
+        if (expiresAt !== null && expiresAt <= importedAt) { expired++; continue; }
+        const ttl = expiresAt !== null ? Math.ceil((expiresAt - importedAt) / 1000) : undefined;
+        const createdAt = epochMs(e.createdAt) ?? undefined;
+        // 'unknown' (or no value) leaves an existing row's provenance as it is;
+        // storeEntry rejects a value outside ADR-323's list, and the row is
+        // reported as failed rather than imported with its provenance dropped.
+        const provenanceType = typeof e.provenanceType === 'string' && e.provenanceType && e.provenanceType !== 'unknown'
+          ? e.provenanceType : undefined;
         const value = typeof e.value === 'string' ? e.value : JSON.stringify(e.value ?? null);
         // Restore tags from export. Accept array or JSON/comma string
         // for robustness with hand-edited fidelity manifests.
@@ -2094,7 +2175,10 @@ export const memoryTools: MCPTool[] = [
           }
         }
         try {
-          const result = await storeEntry({ key: e.key, value, namespace: nsOverride ?? e.namespace ?? 'default', tags, upsert: input.merge !== false, dbPath });
+          const result = await storeEntry({
+            key: e.key, value, namespace: nsOverride ?? e.namespace ?? 'default', tags,
+            upsert: input.merge !== false, dbPath, ttl, createdAt, provenanceType,
+          });
           if (!result.success) throw new Error(result.error || 'Memory write was rejected');
           imported++;
           if (tags.length > 0) withTags++;
@@ -2111,6 +2195,7 @@ export const memoryTools: MCPTool[] = [
         inputPath,
         imported: { entries: imported, vectors, patterns: 0, withTags },
         skipped,
+        expired,
         duration: Date.now() - t0,
       };
     },
