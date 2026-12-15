@@ -9,6 +9,7 @@
 
 import { EventEmitter } from 'node:events';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 import { safeJsonParse } from './json-security.js';
 import {
@@ -53,7 +54,10 @@ export interface SqlJsBackendConfig {
   /** Auto-persist interval in milliseconds (0 = manual only) */
   autoPersistInterval: number;
 
-  /** Path to sql.js WASM file (optional, will use CDN default) */
+  /**
+   * Path to the sql.js WASM file. Optional: Node uses the file installed with
+   * sql.js, a browser the sql.js CDN.
+   */
   wasmPath?: string;
 }
 
@@ -109,11 +113,7 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     if (this.initialized) return;
 
     // Load sql.js WASM
-    this.SQL = await initSqlJs({
-      locateFile: this.config.wasmPath
-        ? () => this.config.wasmPath!
-        : (file) => `https://sql.js.org/dist/${file}`,
-    });
+    this.SQL = await initSqlJs({ locateFile: (file: string) => this.config.wasmPath ?? defaultWasmLocation(file) });
 
     // Load existing database if exists and not in-memory
     if (this.config.databasePath !== ':memory:' && existsSync(this.config.databasePath)) {
@@ -843,6 +843,20 @@ export class SqlJsBackend extends EventEmitter implements IMemoryBackend {
     // Export to get size
     const data = this.db.export();
     return data.length;
+  }
+}
+
+/**
+ * Where sql.js should load its WASM from when no wasmPath is given. Node's
+ * sql.js reads it from disk and cannot load a URL, so use the file installed
+ * with sql.js (next to its own script when the dist path does not resolve).
+ */
+function defaultWasmLocation(file: string): string {
+  if (typeof process === 'undefined' || !process.versions?.node) return `https://sql.js.org/dist/${file}`;
+  try {
+    return createRequire(import.meta.url).resolve(`sql.js/dist/${file}`);
+  } catch {
+    return createRequire(import.meta.url).resolve('sql.js').replace(/[^\\/]+$/, file);
   }
 }
 
