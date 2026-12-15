@@ -345,9 +345,14 @@ export interface InitOptions {
   /** Embeddings configuration */
   embeddings: EmbeddingsConfig;
   /**
-   * Skip the user-global ~/.claude/CLAUDE.md "Ruflo Integration" pointer block.
-   * Defaults to false (current behavior — block is appended once, idempotent).
-   * Set true via --no-global to keep the global Claude rules file pristine (#1744).
+   * Add the "Ruflo Integration" pointer block to the user-global CLAUDE.md
+   * ($CLAUDE_CONFIG_DIR, else ~/.claude). Claude Code reads that file in every
+   * project, so it is opt-in: set via `ruflo init --global` (review I4).
+   */
+  globalClaudeMd?: boolean;
+  /**
+   * Never touch the user-global CLAUDE.md, even with globalClaudeMd. Set via
+   * --no-global (#1744); not writing it is now the default.
    */
   skipGlobalClaudeMd?: boolean;
   /**
@@ -668,6 +673,8 @@ export interface InitResult {
    * not to carry the shared sections (see finalizeDualInstructions).
    */
   dualInstructions?: { importForm: string; fullForm: string };
+  /** Set when this run was asked to write the global CLAUDE.md block (globalClaudeMd). */
+  globalClaudeMd?: { status: 'created' | 'appended' | 'present'; path: string };
   /** #2640 — what init left to the installed ruflo plugins (absent when none are installed). */
   pluginDedup?: {
     plugins: string[];
