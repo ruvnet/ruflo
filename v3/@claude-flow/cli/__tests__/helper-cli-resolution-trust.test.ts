@@ -61,13 +61,14 @@ describe('hook-handler.cjs resolves the CLI from its install root', () => {
       copyFileSync(source, hook);
       const out = nodeEval(
         `const h = require(${JSON.stringify(hook)});` +
-        `console.log(JSON.stringify({ bin: h.resolveCliBinForHook(), posix: h.cliSpawnArgs(null, ['hooks', 'x'], 'linux'), win: h.cliSpawnArgs(null, ['hooks', 'x'], 'win32') }));`,
+        `console.log(JSON.stringify({ bin: h.resolveCliBinForHook(), posix: h.cliSpawnArgs(null, ['hooks', 'x'], 'linux'), win: h.cliSpawnArgs(null, ['hooks', 'x'], 'win32', 'C:/n/npx-cli.js'), node: process.execPath }));`,
         project, { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: project },
       );
       const r = JSON.parse(out.stdout.trim().split('\n').pop() as string);
       expect(r.bin).toBeNull();
       expect(r.posix).toEqual(['npx', ['--prefer-offline', '--prefix', home, '@claude-flow/cli', 'hooks', 'x']]);
-      expect(r.win).toEqual(['npx.cmd', ['--prefer-offline', '--prefix', home, '@claude-flow/cli', 'hooks', 'x']]);
+      // Windows runs npm's npx-cli.js with node: npx.cmd cannot be spawned without a shell (I6).
+      expect(r.win).toEqual([r.node, ['C:/n/npx-cli.js', '--prefer-offline', '--prefix', home, '@claude-flow/cli', 'hooks', 'x']]);
     });
 
     it(`${name}: a project-local helper still uses the project's CLI`, () => {
