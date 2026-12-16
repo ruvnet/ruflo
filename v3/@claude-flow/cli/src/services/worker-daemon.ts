@@ -43,6 +43,7 @@ import { resolveGitWorkspaceIdentity, type GitWorkspaceIdentity } from './git-wo
 import { getWorkspaceLeaseRegistry } from './workspace-lease.js';
 import { getRepoSupervisorRegistry, type SupervisorRecord } from './repo-supervisor.js';
 import { createAvailableMemoryReader, type AvailableMemoryReader } from './available-memory.js';
+import { isHeadlessWorkerCommandLine, isRufloCommandLine, readCommandLines } from './process-command-line.js';
 
 // Daemon config is read synchronously from the constructor. In an ESM build,
 // bare `require` is undefined, so use a module-relative require for YAML.
@@ -765,9 +766,16 @@ export class WorkerDaemon extends EventEmitter {
   /**
    * #1855: reap orphan headless worker children left behind by a
    * previous crashed lifetime. Reads `.claude-flow/daemon-children.json`,
-   * SIGTERMs any PID still alive that doesn't belong to the current
-   * daemon, then truncates the file. Called at the top of `start()`
-   * so the next lifetime starts with a clean process tree.
+   * SIGTERMs each listed PID that is still a headless `claude --print`
+   * worker, then removes the file. Called at the top of `start()` so the
+   * next lifetime starts with a clean process tree.
+   *
+   * The file sits in the working tree, so a PID in it may have been reused
+   * since the crash, or the file may have come with a cloned repository.
+   * Signalling every live PID killed unrelated processes; now a PID is
+   * signalled only when its command line is a headless worker's, and
+   * nothing is reaped while the daemon that wrote the file is still a live
+   * ruflo process (its children are not orphans).
    */
   private reapOrphanedChildren(): void {
     const file = this.childrenFile;
@@ -779,18 +787,29 @@ export class WorkerDaemon extends EventEmitter {
       try { unlinkSync(file); } catch { /* ignore */ }
       return;
     }
-    const pids = Array.isArray(snapshot.pids) ? snapshot.pids : [];
+    const pids = (Array.isArray(snapshot.pids) ? snapshot.pids : [])
+      .filter((pid): pid is number => typeof pid === 'number' && Number.isInteger(pid) && pid > 1 && pid !== process.pid);
+    const daemonPid = typeof snapshot.daemonPid === 'number' && snapshot.daemonPid !== process.pid ? snapshot.daemonPid : null;
+    const commandLines = pids.length > 0 ? readCommandLines(daemonPid === null ? pids : [...pids, daemonPid]) : new Map<number, string>();
+    if (daemonPid !== null && isRufloCommandLine(commandLines.get(daemonPid) ?? '')) {
+      this.log('info', `Not reaping headless worker children: the daemon that recorded them (PID ${daemonPid}) is still running`);
+      return;
+    }
     let reaped = 0;
+    let skipped = 0;
     for (const pid of pids) {
-      if (typeof pid !== 'number' || pid <= 0) continue;
-      if (pid === process.pid) continue; // never our own PID
+      const commandLine = commandLines.get(pid);
+      if (commandLine === undefined) continue; // not running, or not readable
+      if (!isHeadlessWorkerCommandLine(commandLine)) { skipped++; continue; }
       try {
-        process.kill(pid, 0); // is alive?
         process.kill(pid, 'SIGTERM');
         reaped++;
       } catch {
         // already dead — fine
       }
+    }
+    if (skipped > 0) {
+      this.log('warn', `Left ${skipped} PID(s) from daemon-children.json alone: they no longer name a headless worker`);
     }
     if (reaped > 0) {
       this.log('info', `Reaped ${reaped} orphan headless worker child(ren) from previous lifetime`);
