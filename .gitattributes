@@ -1,1 +1,8 @@
 *.sh text eol=lf
+
+# The signed helpers manifest pins the sha256 of each helper's committed
+# bytes. Check these out byte-for-byte: with core.autocrlf=true (the Git for
+# Windows default) a CRLF checkout fails every integrity check and the CLI
+# reports the helpers as tampered on each run.
+.claude/helpers/** -text
+v3/@claude-flow/cli/.claude/helpers/** -text
