@@ -3,12 +3,18 @@
  *
  * Fetches the verification.md.json witness manifest from the live repo,
  * recomputes SHA-256 of every cited file in the user's installed
- * artifact, re-derives the Ed25519 public key from the manifest's git
- * commit, and verifies the signature.
+ * artifact, and verifies the manifest's Ed25519 signature.
  *
- * Run via: ruflo verify [--branch <branch>] [--manifest <local-path>]
+ * Run via: ruflo verify [--branch <branch>] [--manifest <local-path>] [--public-key <hex>]
  *
- * If everything checks, the user has byte-for-byte the same fix
+ * A legacy "self-attested" manifest is signed with a key derived from its
+ * own public gitCommit, so anyone who can change the manifest can re-sign it:
+ * the signature shows the manifest is intact, not who made it. A manifest
+ * signed with a release key ("external-key") verifies only against a public
+ * key the user pins with --public-key or RUFLO_WITNESS_PUBLIC_KEY, as
+ * plugins/ruflo-core/scripts/witness/verify.mjs does (#4326).
+ *
+ * If every fix passes, the user has byte-for-byte the same fix
  * footprint as the manifest claims. If anything mismatches, the
  * command exits non-zero and prints which fix regressed or which file
  * drifted.
@@ -49,10 +55,23 @@ interface Witness {
     publicKey: string;
     signature: string;
     seedDerivation: string;
+    /** 'self-attested' (key derived from gitCommit; the default) or 'external-key'. */
+    authenticity?: string;
   };
 }
 
+interface SignatureCheck {
+  manifestHashOk: boolean;
+  /** The declared key is the pinned key, or with no pin the one a self-attested manifest's gitCommit derives. */
+  publicKeyReproducible: boolean;
+  signatureValid: boolean;
+  authenticity: string;
+  pinnedKeyConfigured: boolean;
+  pinnedKeyMatches?: boolean;
+}
+
 const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/ruvnet/ruflo/{branch}/verification.md.json';
+const DEFAULT_BRANCH = 'main';
 
 async function fetchWitness(branch: string): Promise<Witness> {
   const url = DEFAULT_MANIFEST_URL.replace('{branch}', branch);
@@ -60,7 +79,10 @@ async function fetchWitness(branch: string): Promise<Witness> {
   // pin the verify command indefinitely. 30s is generous for a sub-MB JSON.
   const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
   if (!res.ok) {
-    throw new Error(`Failed to fetch manifest from ${url}: ${res.status} ${res.statusText}`);
+    const hint = res.status === 404
+      ? ` (no manifest is published on '${branch}'; pass --branch <branch> or --manifest <file>)`
+      : '';
+    throw new Error(`Failed to fetch manifest from ${url}: ${res.status} ${res.statusText}${hint}`);
   }
   return await res.json() as Witness;
 }
@@ -136,17 +158,29 @@ function fileContains(path: string, marker: string): boolean {
   return readFileSync(path, 'utf-8').includes(marker);
 }
 
-async function verifySignature(witness: Witness): Promise<{
-  manifestHashOk: boolean;
-  publicKeyReproducible: boolean;
-  signatureValid: boolean;
-}> {
+/**
+ * The public key to pin, lowercased. The --public-key flag takes precedence
+ * over the RUFLO_WITNESS_PUBLIC_KEY env var (CLI flag > env).
+ */
+export function resolvePinnedKey(flag: unknown, env: NodeJS.ProcessEnv = process.env): string {
+  const fromFlag = typeof flag === 'string' ? flag.trim() : '';
+  return (fromFlag || String(env.RUFLO_WITNESS_PUBLIC_KEY ?? '').trim()).toLowerCase();
+}
+
+async function verifySignature(witness: Witness, pinnedKey: string): Promise<SignatureCheck> {
+  const authenticity = witness.integrity?.authenticity ?? 'self-attested';
+  const declaredKey = String(witness.integrity?.publicKey ?? '').toLowerCase();
+  const pinnedKeyConfigured = pinnedKey.length > 0;
+  const result: SignatureCheck = {
+    manifestHashOk: false, publicKeyReproducible: false, signatureValid: false, authenticity,
+    pinnedKeyConfigured, pinnedKeyMatches: pinnedKeyConfigured ? declaredKey === pinnedKey : undefined,
+  };
   // Lazy-load @noble/ed25519 — keep verify command snappy when no signature check needed
   let ed: typeof import('@noble/ed25519') | null = null;
   try {
     ed = await import('@noble/ed25519');
   } catch {
-    return { manifestHashOk: false, publicKeyReproducible: false, signatureValid: false };
+    return result;
   }
   // Configure sync sha512 for the v2 API
   const sha512Sync = (...m: Uint8Array[]): Uint8Array => {
@@ -156,39 +190,52 @@ async function verifySignature(witness: Witness): Promise<{
   };
   (ed as { etc: { sha512Sync: typeof sha512Sync } }).etc.sha512Sync = sha512Sync;
 
-  const manifestCanonical = JSON.stringify(witness.manifest);
-  const recomputedHash = createHash('sha256').update(manifestCanonical).digest('hex');
-  const manifestHashOk = recomputedHash === witness.integrity.manifestHash;
+  try {
+    const manifestCanonical = JSON.stringify(witness.manifest);
+    const recomputedHash = createHash('sha256').update(manifestCanonical).digest('hex');
+    result.manifestHashOk = recomputedHash === witness.integrity.manifestHash;
 
-  const seed = createHash('sha256').update(witness.manifest.gitCommit + ':ruflo-witness/v1').digest();
-  const reKey = ed.getPublicKey(seed);
-  const publicKeyReproducible = Buffer.from(reKey).toString('hex') === witness.integrity.publicKey;
+    if (pinnedKeyConfigured) {
+      result.publicKeyReproducible = result.pinnedKeyMatches === true;
+    } else if (authenticity === 'self-attested') {
+      // Anyone can run this derivation, which is why such a signature proves
+      // integrity only. An external-key manifest with no pin stays false.
+      const seed = createHash('sha256').update(witness.manifest.gitCommit + ':ruflo-witness/v1').digest();
+      result.publicKeyReproducible = Buffer.from(ed.getPublicKey(seed)).toString('hex') === declaredKey;
+    }
 
-  const signatureValid = ed.verify(
-    Buffer.from(witness.integrity.signature, 'hex'),
-    Buffer.from(witness.integrity.manifestHash, 'hex'),
-    Buffer.from(witness.integrity.publicKey, 'hex'),
-  );
-
-  return { manifestHashOk, publicKeyReproducible, signatureValid };
+    result.signatureValid = ed.verify(
+      Buffer.from(witness.integrity.signature, 'hex'),
+      Buffer.from(witness.integrity.manifestHash, 'hex'),
+      Buffer.from(witness.integrity.publicKey, 'hex'),
+    );
+  } catch {
+    // A malformed manifest leaves the remaining checks false.
+  }
+  return result;
 }
 
 export const verifyCommand: Command = {
   name: 'verify',
-  description: 'Verify installed artifact against the signed witness manifest',
+  description: 'Verify installed files against the witness manifest (verification.md.json)',
   options: [
     {
       name: 'branch',
       short: 'b',
       type: 'string',
-      description: 'Git branch to fetch verification.md.json from (defaults to fix/issues-may-1-3)',
-      default: 'fix/issues-may-1-3',
+      description: 'Git branch to fetch verification.md.json from',
+      default: DEFAULT_BRANCH,
     },
     {
       name: 'manifest',
       short: 'm',
       type: 'string',
       description: 'Local path to a verification.md.json file (overrides --branch)',
+    },
+    {
+      name: 'public-key',
+      type: 'string',
+      description: 'Hex Ed25519 public key of the release signer; the manifest must be signed with it (takes precedence over RUFLO_WITNESS_PUBLIC_KEY)',
     },
     {
       name: 'json',
@@ -201,10 +248,12 @@ export const verifyCommand: Command = {
     { command: 'ruflo verify', description: 'Fetch latest manifest from main branch + verify' },
     { command: 'ruflo verify --branch main', description: 'Verify against a specific branch' },
     { command: 'ruflo verify --manifest ./verification.md.json', description: 'Use a local manifest copy' },
+    { command: 'ruflo verify --public-key <hex>', description: 'Require the manifest to be signed with this release key' },
     { command: 'ruflo verify --json', description: 'Machine-readable output for CI' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const branch = (ctx.flags.branch as string) || 'fix/issues-may-1-3';
+    const branch = (ctx.flags.branch as string) || DEFAULT_BRANCH;
+    const pinnedKey = resolvePinnedKey(ctx.flags['public-key'] ?? ctx.flags.publicKey);
     const localPath = ctx.flags.manifest as string | undefined;
     const asJson = ctx.flags.json === true;
 
@@ -225,7 +274,7 @@ export const verifyCommand: Command = {
     }
 
     // Signature verification
-    const sig = await verifySignature(witness);
+    const sig = await verifySignature(witness, pinnedKey);
 
     // File verification
     const fileResults = witness.manifest.fixes.map((fix) => {
@@ -263,8 +312,19 @@ export const verifyCommand: Command = {
     output.writeln();
     output.writeln(output.bold('Manifest signature'));
     output.writeln(`  manifest hash matches: ${sig.manifestHashOk ? output.success('yes') : output.error('no')}`);
-    output.writeln(`  public key reproducible from gitCommit: ${sig.publicKeyReproducible ? output.success('yes') : output.error('no')}`);
+    output.writeln(sig.pinnedKeyConfigured
+      ? `  public key is the pinned key: ${sig.publicKeyReproducible ? output.success('yes') : output.error('no')}`
+      : `  public key reproducible from gitCommit: ${sig.publicKeyReproducible ? output.success('yes') : output.error('no')}`);
     output.writeln(`  Ed25519 signature valid: ${sig.signatureValid ? output.success('yes') : output.error('no')}`);
+    output.writeln(`  authenticity: ${sig.authenticity}${sig.pinnedKeyConfigured ? ' (pinned key)' : ''}`);
+    if (!sig.pinnedKeyConfigured && sig.authenticity === 'self-attested') {
+      output.writeln(output.warning('  The signing key is derived from the public gitCommit, so anyone who can'));
+      output.writeln(output.warning('  change the manifest can re-sign it: this shows integrity, not who made it.'));
+      output.writeln(output.warning('  Pin a release key with --public-key or RUFLO_WITNESS_PUBLIC_KEY.'));
+    } else if (!sig.pinnedKeyConfigured) {
+      output.writeln(output.warning('  This manifest is signed with a release key. It fails until you pin that'));
+      output.writeln(output.warning('  key with --public-key or RUFLO_WITNESS_PUBLIC_KEY.'));
+    }
     output.writeln();
 
     output.writeln(output.bold('Fix verification'));
@@ -294,7 +354,13 @@ export const verifyCommand: Command = {
     output.writeln();
 
     if (allOk) {
-      output.printSuccess('All fixes verified. Installed artifact matches the signed witness manifest.');
+      const files = passCount === fileResults.length
+        ? 'All fixes verified: the installed files match the witness manifest'
+        : `No fix regressed (${passCount} pass, ${driftCount} drifted, ${missingCount} missing)`;
+      const trust = sig.pinnedKeyConfigured
+        ? 'it is signed with the pinned key'
+        : 'its signature is self-attested (integrity, not authorship)';
+      output.printSuccess(`${files}; ${trust}.`);
       return { success: true };
     }
     if (regressedCount > 0) {
@@ -305,6 +371,12 @@ export const verifyCommand: Command = {
     }
     if (!sig.signatureValid || !sig.manifestHashOk) {
       output.printError('Manifest signature failed verification. The witness file may have been tampered with or corrupted.');
+    } else if (!sig.publicKeyReproducible) {
+      output.printError(sig.pinnedKeyConfigured
+        ? 'The manifest is not signed with the pinned key.'
+        : sig.authenticity === 'self-attested'
+          ? "The manifest's public key is not the one its gitCommit derives."
+          : 'No release key is pinned: pass --public-key or set RUFLO_WITNESS_PUBLIC_KEY.');
     }
     return { success: false, exitCode: 1 };
   },
