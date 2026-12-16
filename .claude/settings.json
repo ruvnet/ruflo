@@ -50,7 +50,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" pre-bash",
-            "timeout": 5000,
+            "timeout": 5,
             "onFailure": "block"
           }
         ]
@@ -63,7 +63,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" post-edit",
-            "timeout": 10000
+            "timeout": 10
           }
         ]
       }
@@ -74,7 +74,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" route",
-            "timeout": 10000
+            "timeout": 10
           }
         ]
       }
@@ -85,12 +85,12 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" session-restore",
-            "timeout": 15000
+            "timeout": 15
           },
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/auto-memory-hook.mjs\" import",
-            "timeout": 8000
+            "timeout": 8
           }
         ]
       }
@@ -101,7 +101,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" session-end",
-            "timeout": 10000
+            "timeout": 10
           }
         ]
       }
@@ -112,7 +112,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" subagent-start",
-            "timeout": 5000
+            "timeout": 5
           }
         ]
       }
@@ -123,7 +123,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/auto-memory-hook.mjs\" sync",
-            "timeout": 10000
+            "timeout": 10
           }
         ]
       }
@@ -139,7 +139,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" session-end",
-            "timeout": 5000
+            "timeout": 5
           }
         ]
       },
@@ -153,7 +153,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" session-end",
-            "timeout": 6000
+            "timeout": 6
           }
         ]
       }
@@ -164,7 +164,7 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/helpers/hook-handler.cjs\" subagent-stop",
-            "timeout": 5000
+            "timeout": 5
           }
         ]
       }

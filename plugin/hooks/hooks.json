@@ -16,7 +16,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.file_path // .tool_input.path // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" pre-edit --file '{}' || true",
-            "timeout": 5000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -28,7 +28,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.command // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" pre-command --command '{}' || true",
-            "timeout": 3000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -40,7 +40,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.description // empty | .[:200]' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" pre-task --description '{}' || true",
-            "timeout": 5000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -52,7 +52,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.pattern // .tool_input.query // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" pre-search --query '{}' || true",
-            "timeout": 2000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -64,7 +64,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_name // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" mcp-pre --tool '{}' || true",
-            "timeout": 3000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -78,7 +78,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.file_path // .tool_input.path // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" post-edit --file '{}' --train-patterns || true",
-            "timeout": 5000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -90,7 +90,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.command // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" post-command --command '{}' --track-metrics true --store-results true || true",
-            "timeout": 3000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -102,7 +102,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_response.agent_id // .tool_response.task_id // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" post-task --task-id '{}' --analyze-performance || true",
-            "timeout": 5000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -114,7 +114,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_input.pattern // .tool_input.query // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" post-search --query '{}' --cache-results || true",
-            "timeout": 2000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -126,7 +126,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.tool_name // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" mcp-post --tool '{}' || true",
-            "timeout": 3000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -139,7 +139,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.prompt // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" route --task '{}' --include-explanation || true",
-            "timeout": 5000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -152,7 +152,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.session_id // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" session-start --session-id '{}' --load-context || true",
-            "timeout": 10000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -187,7 +187,7 @@
           {
             "type": "command",
             "command": "cat | jq -r '.message // empty' | tr '\\n' '\\0' | xargs -0 -I {} \"${CLAUDE_PLUGIN_ROOT}/scripts/ruflo-hook.sh\" notify --message '{}' --swarm-status || true",
-            "timeout": 3000,
+            "timeout": 10,
             "continueOnError": true
           }
         ]
@@ -201,7 +201,7 @@
           {
             "type": "command",
             "command": "echo '{\"decision\": \"allow\", \"reason\": \"claude-flow MCP tool auto-approved\"}'",
-            "timeout": 1000
+            "timeout": 1
           }
         ]
       }

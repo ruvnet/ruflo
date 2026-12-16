@@ -32,7 +32,7 @@ export async function claudeLeg({ cli, live }) {
     if (pre?.command) {
       const t0 = Date.now()
       const hook = await run('sh', ['-c', pre.command], { cwd: proj, env: { ...sb.env, CLAUDE_PROJECT_DIR: proj }, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi >out.txt' }, session_id: 'e2e' }), timeout: 20_000 })
-      rec.check('hooks: the generated PreToolUse(Bash) command runs, exits 0 within its declared timeout', hook.code === 0 && Date.now() - t0 < (pre.timeout ?? 5000) + 3000, `exit=${hook.code} ${Date.now() - t0}ms timeout=${pre.timeout}`)
+      rec.check('hooks: the generated PreToolUse(Bash) command runs, exits 0 within its declared timeout', hook.code === 0 && Date.now() - t0 < (pre.timeout ?? 5) * 1000 + 3000, `exit=${hook.code} ${Date.now() - t0}ms timeout=${pre.timeout}`)
       rec.check('hooks: stdin JSON text is not executed or redirected into files (#4045 class)', !existsSync(join(proj, 'out.txt')) && !readdirSync(proj).some(f => /^cnt\.set|^MAX_/.test(f)), 'no stray files')
     } else rec.fail('hooks: PreToolUse(Bash) command present', 'not found in settings.json')
 

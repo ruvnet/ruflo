@@ -20,6 +20,17 @@ export type HelperScope = 'project' | 'user';
 /** Claude Code reads a hook's `timeout` in SECONDS; the auto-memory hooks wrote 6000-10000, i.e. up to 100 minutes (#4058). */
 export const AUTO_MEMORY_HOOK_TIMEOUT_S = 30;
 
+/**
+ * A hook `timeout` in seconds, the unit Claude Code reads. Ruflo wrote its hook
+ * timeouts in milliseconds (5000-15000, i.e. 83 minutes to 4 hours), so 1000 or
+ * more is taken as milliseconds and rounded up to whole seconds. Anything that
+ * is not a positive number gives `fallback`.
+ */
+export function hookTimeoutSeconds(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallback;
+  return value >= 1000 ? Math.ceil(value / 1000) : value;
+}
+
 const IS_WINDOWS = process.platform === 'win32';
 const STATUSLINE_SCRIPT = '.claude/helpers/statusline.cjs';
 
