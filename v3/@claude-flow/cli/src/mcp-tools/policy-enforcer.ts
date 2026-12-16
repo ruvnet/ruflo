@@ -49,6 +49,15 @@
  *     `MCP_TOOL_CAPABILITY` is unaffected by these three flags, same as
  *     before.
  *
+ * `defaultDeny` (2026-12-16, review finding S2): the policy declared it and
+ * nothing read it, so with enforcement on every tool outside the table above
+ * ran — made-up names included. `defaultDeny: true` now refuses a tool that
+ * `allowTools` does not name, and treats a capability flag that is not
+ * explicitly `true` as withheld. Without `defaultDeny` nothing changes.
+ * `requireApprovalForDangerous`, `toolTimeoutMs`, `dangerousPatterns` and
+ * `approvedServers` are still not enforced; a policy that sets them gets a
+ * one-time stderr warning instead of silent acceptance.
+ *
  * Fully opt-in via `RUFLO_MCP_ENFORCE_POLICY=1` (or `true`). Unset/false
  * means every function below is a no-op on the hot path — the pre-existing
  * `tools/call` behavior is unchanged.
@@ -111,7 +120,14 @@ export interface McpPolicy {
   schema?: number;
   policyVersion?: number;
   harnessId?: string;
+  /**
+   * ADR-022 default-deny: when `true`, a tool runs only if `allowTools` names
+   * it, and a capability (`allowShell`/`allowNetwork`/`allowFileWrite`) counts
+   * as granted only when its flag is explicitly `true`.
+   */
   defaultDeny?: boolean;
+  /** Tools `defaultDeny: true` lets run: exact names, or a prefix ending in `*`. */
+  allowTools?: string[];
   auditLog?: boolean;
   /** Explicit destination; takes precedence over the environment and project default. */
   auditLogPath?: string;
@@ -182,6 +198,7 @@ const sessionState = new Map<string, SessionState>();
 /** Test-only: clear per-session call state between test cases. */
 export function resetPolicyEnforcerState(): void {
   sessionState.clear();
+  warnedUnenforced.clear();
 }
 
 export interface PolicyCheckResult {
@@ -271,6 +288,50 @@ export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = 
   browser_session_replay: 'shell',
   browser_template_apply: 'shell',
   browser_cookie_use: 'shell',
+  // Traced 2026-12-16 (review finding S2: these ran under allowFileWrite/
+  // allowShell/allowNetwork false). session_export, memory_export and
+  // hooks_build-agents writeFileSync a caller-chosen path; every
+  // metaharness_* tool below spawns `node <script>` (runScript in
+  // metaharness-tools.ts); federation_bbs_serve listens on a port and
+  // federation_bbs_sync fetches peers (agentbbs-federation.ts);
+  // transfer_store-download fetches from IPFS and writes the result
+  // (see MCP_TOOL_EXTRA_CAPABILITIES); the managed_agent_* tools below call
+  // the provider API through maRequest (fetch). managed_agent_capabilities
+  // returns a static object and is left out; managed_agent_learning is untraced.
+  session_export: 'fileWrite',
+  memory_export: 'fileWrite',
+  'hooks_build-agents': 'fileWrite',
+  metaharness_score: 'shell',
+  metaharness_genome: 'shell',
+  metaharness_mcp_scan: 'shell',
+  metaharness_threat_model: 'shell',
+  metaharness_oia_audit: 'shell',
+  metaharness_audit_list: 'shell',
+  metaharness_similarity: 'shell',
+  metaharness_drift_from_history: 'shell',
+  metaharness_audit_trend: 'shell',
+  metaharness_evolve: 'shell',
+  metaharness_security_bench: 'shell',
+  metaharness_bench: 'shell',
+  metaharness_redblue: 'shell',
+  metaharness_learn: 'shell',
+  metaharness_gepa: 'shell',
+  federation_bbs_serve: 'network',
+  federation_bbs_sync: 'network',
+  'transfer_store-download': 'network',
+  managed_agent_create: 'network',
+  managed_agent_prompt: 'network',
+  managed_agent_status: 'network',
+  managed_agent_events: 'network',
+  managed_agent_list: 'network',
+  managed_agent_control: 'network',
+  managed_agent_interrupt: 'network',
+  managed_agent_terminate: 'network',
+});
+
+/** Capabilities a tool exercises in addition to its `MCP_TOOL_CAPABILITY` entry. */
+export const MCP_TOOL_EXTRA_CAPABILITIES: Readonly<Record<string, readonly McpToolCapability[]>> = Object.freeze({
+  'transfer_store-download': Object.freeze(['fileWrite'] as const),
 });
 
 const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' | 'allowNetwork' | 'allowFileWrite'>> =
@@ -281,21 +342,59 @@ const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' |
   });
 
 /**
- * Denies a call only when `toolName` is in `MCP_TOOL_CAPABILITY` AND the
- * matching `allow*` flag is explicitly `false`. A tool outside the table,
- * or a flag left `undefined`, is unaffected — this closes the gap for the
- * specific tools proven to need it; it does not invent a new default-deny
- * posture for the rest of the ~300-tool surface.
+ * Denies a call when `toolName` exercises a capability (`MCP_TOOL_CAPABILITY`,
+ * `MCP_TOOL_EXTRA_CAPABILITIES`) the policy does not grant. Without
+ * `defaultDeny`, only an explicit `false` withholds a capability; with
+ * `defaultDeny: true`, only an explicit `true` grants one. A tool outside the
+ * tables is not judged here: `checkToolListed` governs it under defaultDeny.
  */
 export function checkCapabilityAllowed(policy: McpPolicy, toolName: string): PolicyCheckResult {
-  const capability = MCP_TOOL_CAPABILITY[toolName];
-  if (!capability) return { allowed: true };
-  const field = CAPABILITY_POLICY_FIELD[capability];
-  if (policy[field] !== false) return { allowed: true };
-  return {
+  const primary = MCP_TOOL_CAPABILITY[toolName];
+  const capabilities = primary ? [primary, ...(MCP_TOOL_EXTRA_CAPABILITIES[toolName] ?? [])] : [];
+  for (const capability of capabilities) {
+    const field = CAPABILITY_POLICY_FIELD[capability];
+    if (policy.defaultDeny === true ? policy[field] === true : policy[field] !== false) continue;
+    return {
+      allowed: false,
+      reason: policy[field] === false
+        ? `policy.${field} is false and '${toolName}' performs direct ${capability} access`
+        : `policy.defaultDeny is true, policy.${field} is not true, and '${toolName}' performs direct ${capability} access`,
+    };
+  }
+  return { allowed: true };
+}
+
+/** Under `defaultDeny: true`, denies a tool that `policy.allowTools` does not name. */
+export function checkToolListed(policy: McpPolicy, toolName: string): PolicyCheckResult {
+  if (policy.defaultDeny !== true) return { allowed: true };
+  const entries = Array.isArray(policy.allowTools) ? policy.allowTools : [];
+  const listed = entries.some((entry) => typeof entry === 'string' &&
+    (entry === toolName || (entry.endsWith('*') && toolName.startsWith(entry.slice(0, -1)))));
+  return listed ? { allowed: true } : {
     allowed: false,
-    reason: `policy.${field} is false and '${toolName}' performs direct ${capability} access`,
+    reason: `policy.defaultDeny is true and '${toolName}' is not in policy.allowTools`,
   };
+}
+
+/** Policy fields this server declares in `McpPolicy` but does not enforce. */
+const UNENFORCED_POLICY_FIELDS = ['requireApprovalForDangerous', 'toolTimeoutMs', 'dangerousPatterns', 'approvedServers'] as const;
+const warnedUnenforced = new Set<string>();
+
+/** Names the fields a policy sets that have no effect here, so a warning can say so. */
+export function unenforcedPolicyFields(policy: McpPolicy): string[] {
+  const fields: string[] = UNENFORCED_POLICY_FIELDS.filter((field) => policy[field] !== undefined);
+  if (policy.allowTools !== undefined && policy.defaultDeny !== true) fields.push('allowTools');
+  return fields;
+}
+
+function warnUnenforcedOnce(policy: McpPolicy): void {
+  const fields = unenforcedPolicyFields(policy);
+  const key = fields.join(',');
+  if (!key || warnedUnenforced.has(key)) return;
+  warnedUnenforced.add(key);
+  // stderr: stdout carries the MCP protocol on the stdio launchers.
+  process.stderr.write(`[ruflo] MCP policy sets fields this server does not enforce: ${fields.join(', ')}` +
+    `${fields.includes('allowTools') ? ' (allowTools applies only with defaultDeny: true)' : ''}\n`);
 }
 
 export interface OutputScanResult {
@@ -470,7 +569,9 @@ export function appendAuditLog(policy: McpPolicy, entry: AuditLogEntry): boolean
 
 /**
  * Single enforcement entry point for a `tools/call` dispatch. Combines, in
- * order: fail-closed on a missing/malformed policy, the `allowShell`/
+ * order: fail-closed on a missing/malformed policy, a one-time stderr
+ * warning for fields this server does not enforce, the `defaultDeny`/
+ * `allowTools` check (`checkToolListed`), the `allowShell`/
  * `allowNetwork`/`allowFileWrite` capability check (`checkCapabilityAllowed`),
  * the per-session call budget, and fail-closed on a failed mandatory
  * audit-log write. A capability denial skips the budget check entirely —
@@ -491,7 +592,9 @@ export function evaluateToolCall(
     };
   }
 
-  const capability = checkCapabilityAllowed(policy, toolName);
+  warnUnenforcedOnce(policy);
+  const listed = checkToolListed(policy, toolName);
+  const capability = listed.allowed ? checkCapabilityAllowed(policy, toolName) : listed;
   const budget = capability.allowed ? checkAndRecordCall(policy, sessionId, now) : capability;
   const auditOk = appendAuditLog(policy, {
     timestamp: new Date(now).toISOString(),

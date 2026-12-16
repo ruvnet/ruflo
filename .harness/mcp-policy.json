@@ -7,6 +7,8 @@
   "rationale": "ADR-022 default-deny posture. Most of the claude-flow MCP server's tools are pure-data operations (read/write via AgentDB, route via embeddings, dispatch via hooks); a small, named, independently-traced subset (terminal_execute, http_fetch, hooks_fast-apply, hooks_codemod, the 5 github_* tools since 2026-12-01, and 28 browser_* tools since 2026-12-02) performs shell/network/file-write directly inside this server's own tool surface and is exactly what allowShell/allowNetwork/allowFileWrite below govern — not the native-Claude-Code Bash/Write/Edit/WebFetch layer, which remains a separate, independently configured permission system.",
 
   "defaultDeny": true,
+  "allowTools": [],
+  "$comment_allowTools": "With RUFLO_MCP_ENFORCE_POLICY=1, defaultDeny refuses every tool not named here (exact name, or a prefix ending in *), and a capability whose allow* flag is not true. This list is empty, so enforcing this policy refuses every tool until it names the ones this project uses.",
 
   "allowShell": false,
   "allowNetwork": false,
