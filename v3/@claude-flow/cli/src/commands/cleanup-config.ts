@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { isRufloHelperCommand } from '../init/helper-commands.js';
+import { TERMINAL_EXECUTE_TOOL } from '../init/settings-generator.js';
 import type { InstallManifest } from '../init/install-manifest.js';
 import { output } from '../output.js';
 
@@ -85,6 +86,7 @@ export function applyMcpCleanup(plan: McpPlan): void {
 }
 
 const RUFLO_ALLOW_RULES = ['Bash(npx @claude-flow*)', 'Bash(npx claude-flow*)', 'mcp__claude-flow__*'];
+const RUFLO_ASK_RULES = [TERMINAL_EXECUTE_TOOL];
 const RUFLO_DENY_RULES = ['Read(./.env)', 'Read(./.env.*)'];
 const RUFLO_ENV = { CLAUDE_FLOW_V3_ENABLED: 'true', CLAUDE_FLOW_HOOKS_ENABLED: 'true' } as Record<string, string>;
 const RUFLO_ATTRIBUTION = {
@@ -119,6 +121,12 @@ export function pruneSettingsExtras(settings: Record<string, any>, createdByInit
       const rest = perms.allow.filter((r: unknown) => !(typeof r === 'string' && RUFLO_ALLOW_RULES.includes(r)));
       for (const r of perms.allow) if (typeof r === 'string' && RUFLO_ALLOW_RULES.includes(r)) removed.push(`permissions.allow ${r}`);
       if (rest.length > 0) perms.allow = rest; else delete perms.allow;
+    }
+    if (Array.isArray(perms.ask)) {
+      // Without ruflo's allow rule, the terminal_execute ask rule guards nothing of the user's.
+      const rest = perms.ask.filter((r: unknown) => !(typeof r === 'string' && RUFLO_ASK_RULES.includes(r)));
+      for (const r of perms.ask) if (typeof r === 'string' && RUFLO_ASK_RULES.includes(r)) removed.push(`permissions.ask ${r}`);
+      if (rest.length > 0) perms.ask = rest; else delete perms.ask;
     }
     if (Array.isArray(perms.deny)) {
       const ours = (r: unknown) => typeof r === 'string' && RUFLO_DENY_RULES.includes(r);

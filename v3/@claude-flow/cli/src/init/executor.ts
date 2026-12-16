@@ -14,7 +14,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import type { InitOptions, InitResult, PlatformInfo } from './types.js';
 import { detectPlatform, DEFAULT_INIT_OPTIONS } from './types.js';
-import { generateSettingsJson, generateSettings } from './settings-generator.js';
+import { generateSettingsJson, generateSettings, ensureTerminalExecuteAsk } from './settings-generator.js';
 import { generateMCPJson } from './mcp-generator.js';
 import { generateStatuslineScript, generateStatuslineHook } from './statusline-generator.js';
 import {
@@ -448,6 +448,17 @@ export function mergeSettingsForUpgrade(
     CLAUDE_FLOW_HOOKS_ENABLED: existingEnv.CLAUDE_FLOW_HOOKS_ENABLED || 'true',
   };
 
+  // 1b. Settings that allow every claude-flow tool also let terminal_execute
+  // run any shell command unprompted: ask first, unless a rule names it.
+  const existingPerms = existing.permissions;
+  if (existingPerms && typeof existingPerms === 'object' && !Array.isArray(existingPerms)) {
+    const allow = (existingPerms as Record<string, unknown>).allow;
+    if (Array.isArray(allow) && allow.some((r) => r === 'mcp__claude-flow__*' || r === 'mcp__claude-flow')) {
+      const perms = { ...(existingPerms as Record<string, unknown>) };
+      if (ensureTerminalExecuteAsk(perms)) merged.permissions = perms;
+    }
+  }
+
   // 2. Merge hooks (preserve existing, add new Agent Teams + auto-memory hooks)
   const existingHooks = (existing.hooks as Record<string, unknown[]>) || {};
   merged.hooks = { ...existingHooks };
@@ -877,6 +888,9 @@ async function runUpgrade(targetDir: string, upgradeSettings: boolean, riskySett
             'claudeFlow.agentTeams',
             'claudeFlow.memory (learningBridge, memoryGraph, agentScopes)',
           ];
+          if (mergedSettings.permissions !== existingSettings.permissions) {
+            result.settingsUpdated.push('permissions.ask (mcp__claude-flow__terminal_execute)');
+          }
           if (settingsRiskWarnings.length > 0) {
             result.warnings = [...(result.warnings ?? []), ...settingsRiskWarnings];
           }
@@ -1092,6 +1106,13 @@ async function writeSettings(
           existing.permissions.allow = [...existingAllow, ...newRules];
           merged = true;
         }
+      }
+
+      // `mcp__claude-flow__*` lets terminal_execute run any shell command
+      // unprompted: ask first, unless the user already named it in a rule.
+      if (generated.permissions?.ask) {
+        existing.permissions = existing.permissions || {};
+        if (ensureTerminalExecuteAsk(existing.permissions)) merged = true;
       }
 
       if (merged) {

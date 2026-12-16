@@ -35,6 +35,9 @@
       "mcp__ruv-swarm__*",
       "mcp__flow-nexus__*"
     ],
+    "ask": [
+      "mcp__claude-flow__terminal_execute"
+    ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",

@@ -8,6 +8,28 @@ import { detectPlatform } from './types.js';
 import { AUTO_MEMORY_HOOK_TIMEOUT_S, helperHookCommand, helperScopeFor, helperStatusLineCommand, type HelperScope } from './helper-commands.js';
 
 /**
+ * terminal_execute runs any shell command it is given. The `mcp__claude-flow__*`
+ * allow rule below would let it run with no prompt, outside the Bash-only
+ * pre-bash hook and the `.env` read deny, so settings ask before it runs.
+ */
+export const TERMINAL_EXECUTE_TOOL = 'mcp__claude-flow__terminal_execute';
+
+/**
+ * Add the terminal_execute ask rule to `permissions` unless one of its
+ * allow/ask/deny lists already names the tool (a choice the user made).
+ * Mutates `permissions`; returns whether it changed.
+ */
+export function ensureTerminalExecuteAsk(permissions: Record<string, unknown>): boolean {
+  const named = ['allow', 'ask', 'deny'].some((key) => {
+    const rules = permissions[key];
+    return Array.isArray(rules) && rules.includes(TERMINAL_EXECUTE_TOOL);
+  });
+  if (named) return false;
+  permissions.ask = [...(Array.isArray(permissions.ask) ? permissions.ask : []), TERMINAL_EXECUTE_TOOL];
+  return true;
+}
+
+/**
  * Generate the complete settings.json content
  */
 export function generateSettings(options: InitOptions): object {
@@ -35,6 +57,7 @@ export function generateSettings(options: InitOptions): object {
       'Bash(npx claude-flow*)',
       'mcp__claude-flow__*',
     ],
+    ask: [TERMINAL_EXECUTE_TOOL],
     deny: [
       'Read(./.env)',
       'Read(./.env.*)',
@@ -219,11 +242,12 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
   // Node.js scripts handle errors internally via try/catch.
   // No shell-level error suppression needed (2>/dev/null || true breaks Windows).
 
-  // PreToolUse — validate shell commands before execution
+  // PreToolUse — validate shell commands before execution. terminal_execute
+  // takes a `command` too, so the same gate checks it.
   if (config.preToolUse) {
     hooks.PreToolUse = [
       {
-        matcher: 'Bash',
+        matcher: `Bash|${TERMINAL_EXECUTE_TOOL}`,
         hooks: [
           {
             type: 'command',
