@@ -3733,9 +3733,13 @@ export async function searchEntries(options: {
  * ~0.5μs per 384-dim vector comparison
  */
 function cosineSim(a: number[], b: number[]): number {
-  if (!a || !b || a.length === 0 || b.length === 0) return 0;
+  // Vectors of different lengths come from different embedding models (e.g.
+  // 128-dim hash vs 384-dim ONNX) and are not comparable: a score over the
+  // shorter length is meaningless and could rank an unrelated row first.
+  // 0 leaves such a row to the keyword match.
+  if (!a || !b || a.length === 0 || a.length !== b.length) return 0;
 
-  const len = Math.min(a.length, b.length);
+  const len = a.length;
   let dot = 0, normA = 0, normB = 0;
 
   // Simple loop - V8 optimizes this well

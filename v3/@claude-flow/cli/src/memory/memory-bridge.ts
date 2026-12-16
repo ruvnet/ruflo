@@ -4371,8 +4371,10 @@ export async function bridgeCountEmbeddings(options?: {
 // ===== Utility =====
 
 function cosineSim(a: number[], b: number[]): number {
-  if (!a || !b || a.length === 0 || b.length === 0) return 0;
-  const len = Math.min(a.length, b.length);
+  // Different lengths mean different embedding models: not comparable (see
+  // memory-initializer's cosineSim). 0 leaves the row to the keyword score.
+  if (!a || !b || a.length === 0 || a.length !== b.length) return 0;
+  const len = a.length;
   let dot = 0, normA = 0, normB = 0;
   for (let i = 0; i < len; i++) {
     const ai = a[i], bi = b[i];
