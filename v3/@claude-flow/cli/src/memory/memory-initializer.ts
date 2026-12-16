@@ -1361,6 +1361,8 @@ export interface MemoryInitResult {
     hnswIndexing: boolean;
     migrationTracking: boolean;
   };
+  /** Where `force` moved the store it replaced (with its -wal/-shm), if any. */
+  replacedBackup?: string;
   /** ADR-053: Controllers activated via ControllerRegistry */
   controllers?: {
     activated: string[];
@@ -1952,6 +1954,36 @@ export async function repairVectorIndexes(
 }
 
 /**
+ * Move a store and its -wal/-shm sidecars to `<dbPath>.bak-<time>`. Sidecars
+ * keep their suffix, so SQLite opens the backup with its WAL as one store.
+ * Returns the backup path, or null when none of the files exist. On a failed
+ * rename the files already moved are put back, so a store is never split from
+ * its WAL (a WAL left beside a new image is replayed into it).
+ */
+export function setAsideDatabaseFiles(dbPath: string): string | null {
+  const suffixes = ['', '-wal', '-shm'].filter(suffix => fs.existsSync(dbPath + suffix));
+  if (suffixes.length === 0) return null;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  let backup = `${dbPath}.bak-${stamp}`;
+  for (let n = 1; ['', '-wal', '-shm'].some(suffix => fs.existsSync(backup + suffix)); n++) {
+    backup = `${dbPath}.bak-${stamp}-${n}`;
+  }
+  const moved: string[] = [];
+  try {
+    for (const suffix of suffixes) {
+      fs.renameSync(dbPath + suffix, backup + suffix);
+      moved.push(suffix);
+    }
+  } catch (error) {
+    for (const suffix of moved) {
+      try { fs.renameSync(backup + suffix, dbPath + suffix); } catch { /* left under the backup name */ }
+    }
+    throw error;
+  }
+  return backup;
+}
+
+/**
  * Initialize the memory database properly using sql.js
  */
 export async function initializeMemoryDatabase(options: {
@@ -2017,6 +2049,24 @@ export async function initializeMemoryDatabase(options: {
       };
     }
 
+    // Past this point a fresh image is written to dbPath (the existing-store
+    // case without `force` returned above). Deleting only memory.db used to
+    // leave its -wal behind, and the next native open replayed it into the new
+    // image ("database disk image is malformed"). The replaced store is now set
+    // aside with its sidecars instead of deleted, so `--force` can be undone,
+    // and a store another process still holds natively is refused.
+    await releaseOwnNativeHandle(dbPath);
+    if (fs.existsSync(dbPath) && await hasNativeWalSidecars(dbPath)) {
+      throw new Error(
+        `${dbPath} is open in another process (found -wal/-shm files); resetting it now would corrupt it. `
+        + 'Stop that process (for example a running MCP server) and run init again. If nothing has it open, '
+        + `move ${path.basename(dbPath)}-wal and ${path.basename(dbPath)}-shm out of ${dbDir} first.`,
+      );
+    }
+    const replacedBackup = setAsideDatabaseFiles(dbPath) ?? undefined;
+    // #2305: the recorded dimension of the replaced store no longer binds.
+    if (replacedBackup) _resetEmbeddingConfigCache();
+
     // Try to use sql.js (WASM SQLite)
     let db: any;
     let usedSqlJs = false;
@@ -2025,13 +2075,6 @@ export async function initializeMemoryDatabase(options: {
       // Dynamic import of sql.js
       const initSqlJs = (await import('sql.js')).default;
       const SQL = await initSqlJs();
-
-      // Load existing database or create new
-      if (fs.existsSync(dbPath) && force) {
-        fs.unlinkSync(dbPath);
-        // #2305: the recorded dimension of the deleted store no longer binds.
-        _resetEmbeddingConfigCache();
-      }
 
       db = new SQL.Database();
       usedSqlJs = true;
@@ -2069,6 +2112,7 @@ export async function initializeMemoryDatabase(options: {
         success: true,
         backend,
         dbPath,
+        replacedBackup,
         schemaVersion: '3.0.0',
         tablesCreated: [
           'memory_entries',
@@ -2132,6 +2176,7 @@ export async function initializeMemoryDatabase(options: {
         success: true,
         backend,
         dbPath,
+        replacedBackup,
         schemaVersion: '3.0.0',
         tablesCreated: [
           'memory_entries (pending)',
@@ -3512,8 +3557,11 @@ export async function searchEntries(options: {
 
         // A filtered ANN candidate window can underfill even when qualifying
         // rows exist outside that window. Fall through to the authoritative
-        // filtered SQL scan unless ANN filled the requested page.
-        if (reranked.length > 0 && (!provenanceFilter?.length || reranked.length >= limit)) {
+        // filtered SQL scan unless ANN filled the requested page. The window
+        // is drawn from the whole store, so a namespace filter is one too: a
+        // small namespace can land only partly in it.
+        const filtered = effectiveNamespace !== 'all' || !!provenanceFilter?.length;
+        if (reranked.length > 0 && (!filtered || reranked.length >= limit)) {
           reranked.sort((a, b) => b.score - a.score);
           return { success: true, results: reranked.slice(0, limit), searchTime: Date.now() - startTime };
         }

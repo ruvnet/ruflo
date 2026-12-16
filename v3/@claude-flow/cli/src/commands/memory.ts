@@ -2104,6 +2104,9 @@ const initMemoryCommand: Command = {
       }
 
       spinner.succeed('Schema initialized');
+      if (result.replacedBackup) {
+        output.printInfo(`Previous database kept at: ${result.replacedBackup}`);
+      }
 
       // Lazy load or pre-load embedding model
       if (loadEmbeddings) {
@@ -2264,10 +2267,21 @@ const initMemoryCommand: Command = {
         fs.mkdirSync(claudeDir, { recursive: true });
       }
 
-      if (fs.existsSync(result.dbPath) && (!fs.existsSync(claudeDbPath) || force)) {
-        fs.copyFileSync(result.dbPath, claudeDbPath);
-        output.writeln();
-        output.writeln(output.dim(`Synced to: ${claudeDbPath}`));
+      // Not when the store just created IS this file (`-p .claude/memory.db`).
+      // An existing copy may be the only copy of a legacy store, and a WAL left
+      // beside it would be replayed into the new one: set both aside first.
+      const sameFile = path.resolve(result.dbPath) === path.resolve(claudeDbPath);
+      if (!sameFile && fs.existsSync(result.dbPath) && (!fs.existsSync(claudeDbPath) || force)) {
+        try {
+          const { setAsideDatabaseFiles } = await import('../memory/memory-initializer.js');
+          const kept = setAsideDatabaseFiles(claudeDbPath);
+          fs.copyFileSync(result.dbPath, claudeDbPath);
+          output.writeln();
+          output.writeln(output.dim(`Synced to: ${claudeDbPath}`));
+          if (kept) output.writeln(output.dim(`Previous copy kept at: ${kept}`));
+        } catch (error) {
+          output.printWarning(`Could not sync to ${claudeDbPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
 
       // Fix #1428: ONNX worker threads keep the event loop alive after init.
