@@ -48,7 +48,9 @@ import * as memory from '../src/memory/memory-initializer.js';
 describe('HNSW metadata persistence (#4739)', () => {
   let root: string;
   let metadataPath: string;
-  const entry = { id: 'vector-1', key: 'policy', namespace: 'patterns', content: 'memory 世界 🌱' };
+  // The file keeps no content (hnsw-metadata-no-plaintext.test.ts), so the
+  // non-ASCII round trip is carried by the key.
+  const entry = { id: 'vector-1', key: 'policy 世界 🌱', namespace: 'patterns', content: 'memory' };
   const previous = '[]\n' + ' '.repeat(64);
 
   beforeEach(() => {
@@ -75,7 +77,7 @@ describe('HNSW metadata persistence (#4739)', () => {
   it('atomically replaces the old image with complete UTF-8 metadata that reloads', async () => {
     expect(await memory.addToHNSWIndex(entry.id, [1, 0, 0], entry)).toBe(true);
 
-    const serialized = JSON.stringify([[entry.id, entry]]);
+    const serialized = JSON.stringify([[entry.id, { id: entry.id, key: entry.key, namespace: entry.namespace }]]);
     expect(fs.readFileSync(metadataPath, 'utf8')).toBe(serialized);
     // Before rename, readers still see the old complete image while the new
     // complete image is in a separate sibling file.
@@ -88,7 +90,7 @@ describe('HNSW metadata persistence (#4739)', () => {
 
     memory.clearHNSWIndex();
     const reloaded = await memory.getHNSWIndex({ dimensions: 3 });
-    expect(reloaded?.entries.get(entry.id)).toEqual(entry);
+    expect(reloaded?.entries.get(entry.id)).toEqual({ ...entry, content: '' });
   });
 
   it.each([
