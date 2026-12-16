@@ -156,4 +156,95 @@ describe('MCP JSON stores under concurrent writers', () => {
     const saved = readStore('agents', 'store.json').agents;
     expect(ids.map((id) => saved[id].taskCount)).toEqual(ids.map((_, i) => i + 1));
   }, 60_000);
+
+  it('keeps every node from 12 concurrent coordination_node add calls, and the ones already there', async () => {
+    const existing = Array.from({ length: 20 }, (_, i) => `seed-${i}`);
+    const nodes = Object.fromEntries(existing.map((id) => [id, { id, status: 'active', load: 0, lastHeartbeat: new Date().toISOString() }]));
+    mkdirSync(join(workdir, '.claude-flow', 'coordination'), { recursive: true });
+    writeFileSync(join(workdir, '.claude-flow', 'coordination', 'store.json'), JSON.stringify({
+      topology: { type: 'hierarchical', maxNodes: 15, redundancy: 2, consensusAlgorithm: 'raft' },
+      loadBalance: { algorithm: 'adaptive', weights: {}, healthCheck: true },
+      sync: { lastSync: new Date().toISOString(), syncCount: 0, conflicts: 0, pendingChanges: 0 },
+      nodes, version: '3.0.0',
+    }));
+    const added = Array.from({ length: 12 }, (_, i) => `racer-${i}`);
+
+    const results = await race('coordination-tools.ts', 'coordinationTools', added.map((nodeId) => ({
+      tool: 'coordination_node', input: { action: 'add', nodeId },
+    })));
+    expect(results.every((r) => r.success === true)).toBe(true);
+    expect(Object.keys(readStore('coordination', 'store.json').nodes).sort()).toEqual([...existing, ...added].sort());
+  }, 60_000);
+
+  it('counts every vote from 6 concurrent coordination_consensus votes', async () => {
+    const { coordinationTools } = await import('../src/mcp-tools/coordination-tools.js');
+    const consensus = coordinationTools.find((t) => t.name === 'coordination_consensus')!;
+    const node = coordinationTools.find((t) => t.name === 'coordination_node')!;
+    const previous = process.env.CLAUDE_FLOW_CWD;
+    process.env.CLAUDE_FLOW_CWD = workdir;
+    let proposalId: string;
+    try {
+      for (let i = 0; i < 20; i++) await node.handler({ action: 'add', nodeId: `voter-${i}` });
+      proposalId = ((await consensus.handler({ action: 'propose', strategy: 'quorum', quorumPreset: 'unanimous', proposal: { x: 1 } })) as any).proposalId;
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_FLOW_CWD; else process.env.CLAUDE_FLOW_CWD = previous;
+    }
+
+    const results = await race('coordination-tools.ts', 'coordinationTools', Array.from({ length: 6 }, (_, i) => ({
+      tool: 'coordination_consensus', input: { action: 'vote', proposalId, voterId: `voter-${i}`, vote: 'accept' },
+    })));
+    expect(results.every((r) => r.success === true)).toBe(true);
+    const pending = readStore('coordination', 'store.json').consensus.pending.find((p: any) => p.proposalId === proposalId);
+    expect(Object.keys(pending.votes).sort()).toEqual(Array.from({ length: 6 }, (_, i) => `voter-${i}`).sort());
+  }, 60_000);
+
+  /** Run hive-mind tools in this process against the race's project folder. */
+  async function hiveLocally(calls: Array<[string, Record<string, unknown>]>): Promise<any[]> {
+    const { hiveMindTools } = await import('../src/mcp-tools/hive-mind-tools.js');
+    const previous = process.env.CLAUDE_FLOW_CWD;
+    process.env.CLAUDE_FLOW_CWD = workdir;
+    try {
+      const results = [];
+      for (const [name, input] of calls) results.push(await hiveMindTools.find((t) => t.name === name)!.handler(input));
+      return results;
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_FLOW_CWD; else process.env.CLAUDE_FLOW_CWD = previous;
+    }
+  }
+
+  it('keeps every worker from 5 concurrent hive-mind_spawn calls', async () => {
+    await hiveLocally([['hive-mind_init', { topology: 'mesh' }]]);
+    const results = await race('hive-mind-tools.ts', 'hiveMindTools', Array.from({ length: 5 }, (_, i) => ({
+      tool: 'hive-mind_spawn', input: { count: 1, prefix: `racer${i}` },
+    })));
+    expect(results.every((r) => r.success === true)).toBe(true);
+    const spawned = results.map((r) => r.workers[0].agentId).sort();
+    expect([...readStore('hive-mind', 'state.json').workers].sort()).toEqual(spawned);
+    expect(Object.keys(readStore('agents.json').agents).sort()).toEqual(spawned);
+  }, 60_000);
+
+  it('keeps every key from 6 concurrent hive-mind_memory set calls', async () => {
+    await hiveLocally([['hive-mind_init', { topology: 'mesh' }]]);
+    const results = await race('hive-mind-tools.ts', 'hiveMindTools', Array.from({ length: 6 }, (_, i) => ({
+      tool: 'hive-mind_memory', input: { action: 'set', key: `key-${i}`, value: i },
+    })));
+    expect(results.every((r) => r.success === true)).toBe(true);
+    expect(readStore('hive-mind', 'state.json').sharedMemory)
+      .toEqual(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`key-${i}`, i])));
+  }, 60_000);
+
+  it('counts every vote from 6 concurrent hive-mind_consensus votes', async () => {
+    const [, spawned, proposed] = await hiveLocally([
+      ['hive-mind_init', { topology: 'mesh' }],
+      ['hive-mind_spawn', { count: 10 }],
+      ['hive-mind_consensus', { action: 'propose', strategy: 'quorum', quorumPreset: 'unanimous', type: 'race' }],
+    ]);
+    const voters = (spawned.workers as Array<{ agentId: string }>).slice(0, 6).map((w) => w.agentId);
+    const results = await race('hive-mind-tools.ts', 'hiveMindTools', voters.map((voterId) => ({
+      tool: 'hive-mind_consensus', input: { action: 'vote', proposalId: proposed.proposalId, voterId, vote: true },
+    })));
+    expect(results.every((r) => !r.error)).toBe(true);
+    const pending = readStore('hive-mind', 'state.json').consensus.pending.find((p: any) => p.proposalId === proposed.proposalId);
+    expect(Object.keys(pending.votes).sort()).toEqual([...voters].sort());
+  }, 60_000);
 });

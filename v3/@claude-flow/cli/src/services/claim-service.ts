@@ -18,6 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { readClaimsStore } from './claims-store.js';
+import { type StoreUpdate, saved, unchanged, updateJsonStore } from '../mcp-tools/locked-json-store.js';
 
 // ============================================================================
 // Types
@@ -233,8 +234,15 @@ export class ClaimService extends EventEmitter {
     await this.loadClaims();
   }
 
+  private claimsFile(): string {
+    return path.join(this.storagePath, 'claims.json');
+  }
+
   private loadClaims(): void {
-    const data = readClaimsStore(path.join(this.storagePath, 'claims.json'));
+    this.useClaims(readClaimsStore(this.claimsFile()));
+  }
+
+  private useClaims(data: Record<string, unknown>): void {
     const claims = new Map<string, IssueClaim>();
     const stealable = new Map<string, StealableInfo>();
     for (const claim of Object.values(data.claims as Record<string, IssueClaim>)) {
@@ -250,15 +258,31 @@ export class ClaimService extends EventEmitter {
     this.stealableInfo = stealable;
   }
 
-  private async saveClaims(): Promise<void> {
-    const claimsFile = path.join(this.storagePath, 'claims.json');
-    const data = {
-      ...readClaimsStore(claimsFile),
-      claims: Object.fromEntries(this.claims),
-      stealable: Object.fromEntries(this.stealableInfo),
-      savedAt: new Date().toISOString(),
-    };
-    fs.writeFileSync(claimsFile, JSON.stringify(data, null, 2));
+  /**
+   * Run one change against the latest claims.json under claims.json.lock, the
+   * lock the claims_* MCP tools take, and save it atomically if `change` asks
+   * to. This service used to load, change and writeFileSync the file with no
+   * lock: eight `issues claim` processes for eight issues all reported success
+   * and left six claims, and two claims of one issue could both win.
+   * `change` must be synchronous; emit events after this returns.
+   */
+  private withClaims<R>(change: () => StoreUpdate<R>): Promise<R> {
+    return updateJsonStore(this.claimsFile(), () => readClaimsStore(this.claimsFile()), (data) => {
+      this.useClaims(data);
+      const update = change();
+      if (update.save) {
+        // A stealable entry belongs only to a claim that is still stealable.
+        // claims_steal trusts the entry, so one left behind after a claim,
+        // status change, handoff or review let another agent take the issue.
+        for (const issueId of this.stealableInfo.keys()) {
+          if (this.claims.get(issueId)?.status !== 'stealable') this.stealableInfo.delete(issueId);
+        }
+        data.claims = Object.fromEntries(this.claims);
+        data.stealable = Object.fromEntries(this.stealableInfo);
+        data.savedAt = new Date().toISOString();
+      }
+      return update;
+    }, 'claims');
   }
 
   // ==========================================================================
@@ -266,28 +290,29 @@ export class ClaimService extends EventEmitter {
   // ==========================================================================
 
   async claim(issueId: string, claimant: Claimant): Promise<ClaimResult> {
-    this.loadClaims();
-    // Check if already claimed
-    const existing = this.claims.get(issueId);
-    if (existing && existing.status !== 'stealable') {
-      return {
-        success: false,
-        error: `Issue ${issueId} is already claimed by ${this.formatClaimant(existing.claimant)}`,
-      };
-    }
-
     const now = new Date();
-    const claim: IssueClaim = {
-      issueId,
-      claimant,
-      claimedAt: now,
-      status: 'active',
-      statusChangedAt: now,
-      progress: 0,
-    };
-
-    this.claims.set(issueId, claim);
-    await this.saveClaims();
+    type Outcome = { error?: string; claim?: IssueClaim; existing?: IssueClaim };
+    const outcome = await this.withClaims((): StoreUpdate<Outcome> => {
+      // Check if already claimed
+      const existing = this.claims.get(issueId);
+      if (existing && existing.status !== 'stealable') {
+        return unchanged({
+          error: `Issue ${issueId} is already claimed by ${this.formatClaimant(existing.claimant)}`,
+        });
+      }
+      const claim: IssueClaim = {
+        issueId,
+        claimant,
+        claimedAt: now,
+        status: 'active',
+        statusChangedAt: now,
+        progress: 0,
+      };
+      this.claims.set(issueId, claim);
+      return saved({ claim, existing });
+    });
+    if (!outcome.claim) return { success: false, error: outcome.error };
+    const { claim, existing } = outcome;
 
     this.emitEvent({
       type: 'issue:claimed',
@@ -301,19 +326,20 @@ export class ClaimService extends EventEmitter {
   }
 
   async release(issueId: string, claimant: Claimant): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      throw new Error(`Issue ${issueId} is not claimed`);
-    }
+    await this.withClaims(() => {
+      const claim = this.claims.get(issueId);
+      if (!claim) {
+        throw new Error(`Issue ${issueId} is not claimed`);
+      }
 
-    if (!this.isSameClaimant(claim.claimant, claimant)) {
-      throw new Error(`Issue ${issueId} is not claimed by ${this.formatClaimant(claimant)}`);
-    }
+      if (!this.isSameClaimant(claim.claimant, claimant)) {
+        throw new Error(`Issue ${issueId} is not claimed by ${this.formatClaimant(claimant)}`);
+      }
 
-    this.claims.delete(issueId);
-    this.stealableInfo.delete(issueId);
-    await this.saveClaims();
+      this.claims.delete(issueId);
+      this.stealableInfo.delete(issueId);
+      return saved(undefined);
+    });
 
     this.emitEvent({
       type: 'issue:released',
@@ -333,21 +359,22 @@ export class ClaimService extends EventEmitter {
     to: Claimant,
     reason: string
   ): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      throw new Error(`Issue ${issueId} is not claimed`);
-    }
+    await this.withClaims(() => {
+      const claim = this.claims.get(issueId);
+      if (!claim) {
+        throw new Error(`Issue ${issueId} is not claimed`);
+      }
 
-    if (!this.isSameClaimant(claim.claimant, from)) {
-      throw new Error(`Issue ${issueId} is not claimed by ${this.formatClaimant(from)}`);
-    }
+      if (!this.isSameClaimant(claim.claimant, from)) {
+        throw new Error(`Issue ${issueId} is not claimed by ${this.formatClaimant(from)}`);
+      }
 
-    claim.status = 'handoff-pending';
-    claim.statusChangedAt = new Date();
-    claim.handoffTo = to;
-    claim.handoffReason = reason;
-    await this.saveClaims();
+      claim.status = 'handoff-pending';
+      claim.statusChangedAt = new Date();
+      claim.handoffTo = to;
+      claim.handoffReason = reason;
+      return saved(undefined);
+    });
 
     this.emitEvent({
       type: 'issue:handoff:requested',
@@ -359,23 +386,24 @@ export class ClaimService extends EventEmitter {
   }
 
   async acceptHandoff(issueId: string, claimant: Claimant): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim || claim.status !== 'handoff-pending') {
-      throw new Error(`No pending handoff for issue ${issueId}`);
-    }
+    const previousClaimant = await this.withClaims(() => {
+      const claim = this.claims.get(issueId);
+      if (!claim || claim.status !== 'handoff-pending') {
+        throw new Error(`No pending handoff for issue ${issueId}`);
+      }
 
-    if (!claim.handoffTo || !this.isSameClaimant(claim.handoffTo, claimant)) {
-      throw new Error(`Handoff not addressed to ${this.formatClaimant(claimant)}`);
-    }
+      if (!claim.handoffTo || !this.isSameClaimant(claim.handoffTo, claimant)) {
+        throw new Error(`Handoff not addressed to ${this.formatClaimant(claimant)}`);
+      }
 
-    const previousClaimant = claim.claimant;
-    claim.claimant = claimant;
-    claim.status = 'active';
-    claim.statusChangedAt = new Date();
-    delete claim.handoffTo;
-    delete claim.handoffReason;
-    await this.saveClaims();
+      const previous = claim.claimant;
+      claim.claimant = claimant;
+      claim.status = 'active';
+      claim.statusChangedAt = new Date();
+      delete claim.handoffTo;
+      delete claim.handoffReason;
+      return saved(previous);
+    });
 
     this.emitEvent({
       type: 'issue:handoff:accepted',
@@ -387,21 +415,22 @@ export class ClaimService extends EventEmitter {
   }
 
   async rejectHandoff(issueId: string, claimant: Claimant, reason: string): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim || claim.status !== 'handoff-pending') {
-      throw new Error(`No pending handoff for issue ${issueId}`);
-    }
+    await this.withClaims(() => {
+      const claim = this.claims.get(issueId);
+      if (!claim || claim.status !== 'handoff-pending') {
+        throw new Error(`No pending handoff for issue ${issueId}`);
+      }
 
-    if (!claim.handoffTo || !this.isSameClaimant(claim.handoffTo, claimant)) {
-      throw new Error(`Handoff not addressed to ${this.formatClaimant(claimant)}`);
-    }
+      if (!claim.handoffTo || !this.isSameClaimant(claim.handoffTo, claimant)) {
+        throw new Error(`Handoff not addressed to ${this.formatClaimant(claimant)}`);
+      }
 
-    claim.status = 'active';
-    claim.statusChangedAt = new Date();
-    delete claim.handoffTo;
-    delete claim.handoffReason;
-    await this.saveClaims();
+      claim.status = 'active';
+      claim.statusChangedAt = new Date();
+      delete claim.handoffTo;
+      delete claim.handoffReason;
+      return saved(undefined);
+    });
 
     this.emitEvent({
       type: 'issue:handoff:rejected',
@@ -417,24 +446,24 @@ export class ClaimService extends EventEmitter {
   // ==========================================================================
 
   async updateStatus(issueId: string, status: ClaimStatus, note?: string): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      throw new Error(`Issue ${issueId} is not claimed`);
-    }
+    const previousStatus = await this.withClaims(() => {
+      const claim = this.claims.get(issueId);
+      if (!claim) {
+        throw new Error(`Issue ${issueId} is not claimed`);
+      }
 
-    const previousStatus = claim.status;
-    claim.status = status;
-    claim.statusChangedAt = new Date();
+      const previous = claim.status;
+      claim.status = status;
+      claim.statusChangedAt = new Date();
 
-    if (status === 'blocked' && note) {
-      claim.blockReason = note;
-    }
-    if (status === 'completed') {
-      claim.progress = 100;
-    }
-
-    await this.saveClaims();
+      if (status === 'blocked' && note) {
+        claim.blockReason = note;
+      }
+      if (status === 'completed') {
+        claim.progress = 100;
+      }
+      return saved(previous);
+    });
 
     this.emitEvent({
       type: 'issue:status:changed',
@@ -445,26 +474,28 @@ export class ClaimService extends EventEmitter {
   }
 
   async updateProgress(issueId: string, progress: number): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      throw new Error(`Issue ${issueId} is not claimed`);
-    }
+    await this.withClaims(() => {
+      const claim = this.claims.get(issueId);
+      if (!claim) {
+        throw new Error(`Issue ${issueId} is not claimed`);
+      }
 
-    claim.progress = Math.min(100, Math.max(0, progress));
-    await this.saveClaims();
+      claim.progress = Math.min(100, Math.max(0, progress));
+      return saved(undefined);
+    });
   }
 
   async requestReview(issueId: string, reviewers: Claimant[]): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      throw new Error(`Issue ${issueId} is not claimed`);
-    }
+    const claim = await this.withClaims(() => {
+      const current = this.claims.get(issueId);
+      if (!current) {
+        throw new Error(`Issue ${issueId} is not claimed`);
+      }
 
-    claim.status = 'review-requested';
-    claim.statusChangedAt = new Date();
-    await this.saveClaims();
+      current.status = 'review-requested';
+      current.statusChangedAt = new Date();
+      return saved(current);
+    });
 
     this.emitEvent({
       type: 'issue:review:requested',
@@ -480,61 +511,71 @@ export class ClaimService extends EventEmitter {
   // ==========================================================================
 
   async markStealable(issueId: string, info: StealableInfo): Promise<void> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      throw new Error(`Issue ${issueId} is not claimed`);
-    }
+    const claim = await this.withClaims(() => {
+      const current = this.claims.get(issueId);
+      if (!current) {
+        throw new Error(`Issue ${issueId} is not claimed`);
+      }
+      this.setStealable(current, info);
+      return saved(current);
+    });
+    this.emitStealable(claim, info);
+  }
 
+  private setStealable(claim: IssueClaim, info: StealableInfo): void {
     claim.status = 'stealable';
     claim.statusChangedAt = new Date();
     claim.context = info.context;
     claim.progress = info.progress;
-    this.stealableInfo.set(issueId, info);
-    await this.saveClaims();
+    this.stealableInfo.set(claim.issueId, info);
+  }
 
+  private emitStealable(claim: IssueClaim, info: StealableInfo): void {
     this.emitEvent({
       type: 'issue:stealable',
       timestamp: new Date(),
-      issueId,
+      issueId: claim.issueId,
       claimant: claim.claimant,
       data: { info },
     });
   }
 
   async steal(issueId: string, stealer: Claimant): Promise<StealResult> {
-    this.loadClaims();
-    const claim = this.claims.get(issueId);
-    if (!claim) {
-      return { success: false, error: `Issue ${issueId} is not claimed` };
-    }
+    const outcome = await this.withClaims((): StoreUpdate<StealResult> => {
+      const claim = this.claims.get(issueId);
+      if (!claim) {
+        return unchanged({ success: false, error: `Issue ${issueId} is not claimed` });
+      }
 
-    if (claim.status !== 'stealable') {
-      return { success: false, error: `Issue ${issueId} is not stealable` };
-    }
+      if (claim.status !== 'stealable') {
+        return unchanged({ success: false, error: `Issue ${issueId} is not stealable` });
+      }
 
-    const info = this.stealableInfo.get(issueId);
-    const previousOwner = claim.claimant;
+      const info = this.stealableInfo.get(issueId);
+      const previousOwner = claim.claimant;
 
-    // Check if steal is allowed
-    if (this.config.requireSameType && stealer.type === 'agent' && previousOwner.type === 'agent') {
-      if (stealer.agentType !== previousOwner.agentType) {
-        const allowed = this.config.allowCrossTypeSteal.some(
-          pair => pair.includes(stealer.agentType) && pair.includes(previousOwner.agentType)
-        );
-        if (!allowed) {
-          return { success: false, error: `Cross-type steal not allowed` };
+      // Check if steal is allowed
+      if (this.config.requireSameType && stealer.type === 'agent' && previousOwner.type === 'agent') {
+        if (stealer.agentType !== previousOwner.agentType) {
+          const allowed = this.config.allowCrossTypeSteal.some(
+            pair => pair.includes(stealer.agentType) && pair.includes(previousOwner.agentType)
+          );
+          if (!allowed) {
+            return unchanged({ success: false, error: `Cross-type steal not allowed` });
+          }
         }
       }
-    }
 
-    // Execute steal
-    claim.claimant = stealer;
-    claim.status = 'active';
-    claim.statusChangedAt = new Date();
-    claim.claimedAt = new Date();
-    this.stealableInfo.delete(issueId);
-    await this.saveClaims();
+      // Execute steal
+      claim.claimant = stealer;
+      claim.status = 'active';
+      claim.statusChangedAt = new Date();
+      claim.claimedAt = new Date();
+      this.stealableInfo.delete(issueId);
+      return saved({ success: true, claim, previousOwner, context: info });
+    });
+    if (!outcome.success) return outcome;
+    const { claim, previousOwner, context: info } = outcome;
 
     this.emitEvent({
       type: 'issue:stolen',
@@ -590,6 +631,11 @@ export class ClaimService extends EventEmitter {
 
   async getAgentLoad(agentId: string): Promise<AgentLoadInfo> {
     this.loadClaims();
+    return this.agentLoad(agentId);
+  }
+
+  /** Load of `agentId` from the claims already in memory. */
+  private agentLoad(agentId: string): AgentLoadInfo {
     const claims: IssueClaim[] = [];
     let blockedCount = 0;
 
@@ -615,7 +661,35 @@ export class ClaimService extends EventEmitter {
   }
 
   async rebalance(swarmId: string, options: { apply?: boolean } = {}): Promise<RebalanceResult> {
-    this.loadClaims();
+    // Suggest and apply against one locked read, so --apply moves the claims
+    // as they are now, not as another process left them before its write.
+    const result = await this.withClaims(() => {
+      const planned = this.planRebalance();
+      if (!options.apply || planned.suggested.length === 0) return unchanged(planned);
+      for (const s of planned.suggested) {
+        const claim = this.claims.get(s.issueId);
+        if (!claim) continue;
+        claim.claimant = s.suggestedOwner;
+        claim.statusChangedAt = new Date();
+        planned.moved.push({ issueId: s.issueId, from: s.currentOwner, to: s.suggestedOwner });
+      }
+      return planned.moved.length > 0 ? saved(planned) : unchanged(planned);
+    });
+    for (const m of result.moved) {
+      this.emitEvent({
+        type: 'swarm:rebalanced',
+        timestamp: new Date(),
+        issueId: m.issueId,
+        claimant: m.to,
+        previousClaimant: m.from,
+        data: { swarmId },
+      });
+    }
+    return result;
+  }
+
+  /** Suggested moves for the claims in memory; changes nothing. */
+  private planRebalance(): RebalanceResult {
     const result: RebalanceResult = { moved: [], suggested: [] };
 
     // Get all agent loads
@@ -627,7 +701,7 @@ export class ClaimService extends EventEmitter {
       const agentId = claim.claimant.agentId;
 
       if (!agentLoads.has(agentId)) {
-        const load = await this.getAgentLoad(agentId);
+        const load = this.agentLoad(agentId);
         agentLoads.set(agentId, load);
         agentTypes.add(load.agentType);
       }
@@ -664,27 +738,6 @@ export class ClaimService extends EventEmitter {
             });
           }
         }
-      }
-    }
-
-    if (options.apply && result.suggested.length > 0) {
-      for (const s of result.suggested) {
-        const claim = this.claims.get(s.issueId);
-        if (!claim) continue;
-        claim.claimant = s.suggestedOwner;
-        claim.statusChangedAt = new Date();
-        result.moved.push({ issueId: s.issueId, from: s.currentOwner, to: s.suggestedOwner });
-      }
-      await this.saveClaims();
-      for (const m of result.moved) {
-        this.emitEvent({
-          type: 'swarm:rebalanced',
-          timestamp: new Date(),
-          issueId: m.issueId,
-          claimant: m.to,
-          previousClaimant: m.from,
-          data: { swarmId },
-        });
       }
     }
 
@@ -728,28 +781,31 @@ export class ClaimService extends EventEmitter {
   // ==========================================================================
 
   async expireStale(maxAgeMinutes?: number): Promise<IssueClaim[]> {
-    this.loadClaims();
     const threshold = maxAgeMinutes ?? this.config.staleThresholdMinutes;
-    const now = Date.now();
-    const expired: IssueClaim[] = [];
+    // One locked pass: a claim completed by another process after a separate
+    // read must not be marked stealable from that stale copy.
+    const expired = await this.withClaims(() => {
+      const now = Date.now();
+      const marked: Array<{ claim: IssueClaim; info: StealableInfo }> = [];
+      for (const claim of this.claims.values()) {
+        if (claim.status === 'stealable' || claim.status === 'completed') continue;
 
-    for (const claim of this.claims.values()) {
-      if (claim.status === 'stealable' || claim.status === 'completed') continue;
-
-      const age = (now - claim.statusChangedAt.getTime()) / 60000;
-      if (age > threshold) {
-        // Mark as stealable
-        await this.markStealable(claim.issueId, {
-          reason: 'stale',
-          stealableAt: new Date(),
-          progress: claim.progress,
-          context: `Stale: No activity for ${Math.round(age)} minutes`,
-        });
-        expired.push(this.claims.get(claim.issueId)!);
+        const age = (now - claim.statusChangedAt.getTime()) / 60000;
+        if (age > threshold) {
+          const info: StealableInfo = {
+            reason: 'stale',
+            stealableAt: new Date(),
+            progress: claim.progress,
+            context: `Stale: No activity for ${Math.round(age)} minutes`,
+          };
+          this.setStealable(claim, info);
+          marked.push({ claim, info });
+        }
       }
-    }
-
-    return expired;
+      return marked.length > 0 ? saved(marked) : unchanged(marked);
+    });
+    for (const { claim, info } of expired) this.emitStealable(claim, info);
+    return expired.map(({ claim }) => claim);
   }
 
   // ==========================================================================

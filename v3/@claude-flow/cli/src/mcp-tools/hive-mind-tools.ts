@@ -4,7 +4,7 @@
  * Tool definitions for collective intelligence and swarm coordination.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, chmodSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { type MCPTool, getProjectCwd } from './types.js';
@@ -332,22 +332,34 @@ function loadHiveState(): HiveState {
   }));
 }
 
-function saveHiveState(state: HiveState): void {
+/**
+ * Locked read-modify-write of state.json. Every hive-mind tool used to load
+ * the file, change it and write it back with no lock, so concurrent calls
+ * each wrote their own stale copy: 5 parallel hive-mind_spawn calls left 1
+ * worker, and votes and shared-memory keys were lost the same way. The plain
+ * rename also failed with EPERM on Windows while another process was writing
+ * the file, and nothing retried.
+ *
+ * `run` gets a copy read under state.json.lock and calls `save` to have it
+ * written back atomically before the lock is released: owner-only (0600,
+ * state.json embeds hiveToken), through a temp file in the same directory,
+ * with the rename retried on Windows. `run` must be synchronous; do slow work
+ * (the agent store, the AgentDB bridge) before or after it. A corrupt
+ * state.json still throws and is never overwritten (#4737).
+ */
+function withHiveState<R>(run: (state: HiveState, save: (state: HiveState) => void) => R): Promise<R> {
   ensureHiveDir();
-  state.updatedAt = new Date().toISOString();
-  // state.json embeds hiveToken: write it owner-only (0600) and atomically
-  // (temp file in the same directory, then rename) so a reader never sees a
-  // half-written file and the token is never briefly world-readable.
-  const path = getHivePath();
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-    try { chmodSync(tmp, 0o600); } catch { /* unsupported */ }
-    renameSync(tmp, path);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch { /* already gone */ }
-    throw err;
-  }
+  return updateJsonStore(getHivePath(), loadHiveState, (state) => {
+    let changed = false;
+    const result = run(state, () => { changed = true; });
+    if (changed) state.updatedAt = new Date().toISOString();
+    return changed ? saved(result) : unchanged(result);
+  }, 'hive-mind');
+}
+
+/** Run `run` on a copy of state.json without locking or saving it (init with persist:false). */
+async function withHiveStateCopy<R>(run: (state: HiveState, save: (state: HiveState) => void) => R): Promise<R> {
+  return run(loadHiveState(), () => { /* not persisted */ });
 }
 
 type HiveAgentRecord = Record<string, unknown>;
@@ -426,90 +438,107 @@ export const hiveMindTools: MCPTool[] = [
       },
     },
     handler: async (input, context) => {
-      const state = loadHiveState();
-
-      if (!state.initialized) {
-        return { success: false, error: 'Hive-mind not initialized. Run hive-mind/init first.' };
-      }
-
-      // Fail-closed: spawned agents are pushed straight into state.workers,
-      // which hive-mind_consensus's vote tally treats as legitimate voting
-      // roster members (`state.workers.includes(voterId)`). Without this
-      // gate, an unauthenticated caller could mint arbitrary "workers" here
-      // and then vote as them -- bypassing #3291's join/leave/vote Sybil
-      // fix entirely via this sibling tool. No token, no spawn.
-      const tokenError = authorizeHive(state, input, context);
-      if (tokenError) {
-        return { success: false, error: tokenError };
-      }
-
-      if (input.agentType) { const v = validateIdentifier(input.agentType as string, 'agentType'); if (!v.valid) return { success: false, error: v.error }; }
-      if (input.prefix) { const v = validateIdentifier(input.prefix as string, 'prefix'); if (!v.valid) return { success: false, error: v.error }; }
-
-      const requestedCount = input.count === undefined ? 1 : input.count;
-      if (typeof requestedCount !== 'number' || !Number.isInteger(requestedCount) || requestedCount < 1) {
-        return { success: false, error: 'count must be a positive integer' };
-      }
-      const count = Math.min(requestedCount, 20); // Preserve the per-call cap.
-      // Reject the entire batch before creating agents or mutating the roster.
-      const full = capacityError(state, count);
-      if (full) return full;
-      const role = (input.role as string) || 'worker';
-      if (!HIVE_ROLES.has(role)) {
-        return { success: false, error: `role must be one of: ${[...HIVE_ROLES].join(', ')}` };
-      }
-      const agentType = (input.agentType as string) || 'worker';
-      const prefix = (input.prefix as string) || 'hive-worker';
       const newAgents: HiveAgentRecord[] = [];
+      const result = await withHiveState((state, saveHiveState) => {
+        if (!state.initialized) {
+          return { success: false, error: 'Hive-mind not initialized. Run hive-mind/init first.' };
+        }
 
-      const spawnedWorkers: Array<{ agentId: string; role: string; joinedAt: string }> = [];
+        // Fail-closed: spawned agents are pushed straight into state.workers,
+        // which hive-mind_consensus's vote tally treats as legitimate voting
+        // roster members (`state.workers.includes(voterId)`). Without this
+        // gate, an unauthenticated caller could mint arbitrary "workers" here
+        // and then vote as them -- bypassing #3291's join/leave/vote Sybil
+        // fix entirely via this sibling tool. No token, no spawn.
+        const tokenError = authorizeHive(state, input, context);
+        if (tokenError) {
+          return { success: false, error: tokenError };
+        }
 
-      for (let i = 0; i < count; i++) {
-        const agentId = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        if (input.agentType) { const v = validateIdentifier(input.agentType as string, 'agentType'); if (!v.valid) return { success: false, error: v.error }; }
+        if (input.prefix) { const v = validateIdentifier(input.prefix as string, 'prefix'); if (!v.valid) return { success: false, error: v.error }; }
 
-        // Create agent record (like agent/spawn)
-        const agent: HiveAgentRecord = {
-          agentId,
-          agentType,
-          status: 'idle',
-          health: 1.0,
-          taskCount: 0,
-          config: { role, hiveRole: role },
-          createdAt: new Date().toISOString(),
-          domain: 'hive-mind',
+        const requestedCount = input.count === undefined ? 1 : input.count;
+        if (typeof requestedCount !== 'number' || !Number.isInteger(requestedCount) || requestedCount < 1) {
+          return { success: false, error: 'count must be a positive integer' };
+        }
+        const count = Math.min(requestedCount, 20); // Preserve the per-call cap.
+        // Reject the entire batch before creating agents or mutating the roster.
+        const full = capacityError(state, count);
+        if (full) return full;
+        const role = (input.role as string) || 'worker';
+        if (!HIVE_ROLES.has(role)) {
+          return { success: false, error: `role must be one of: ${[...HIVE_ROLES].join(', ')}` };
+        }
+        const agentType = (input.agentType as string) || 'worker';
+        const prefix = (input.prefix as string) || 'hive-worker';
+        // An unreadable agent store throws here, before any slot is reserved
+        // or anything is written (#4736); the write below re-reads it locked.
+        loadAgentStore(getHiveAgentPath());
+
+        const spawnedWorkers: Array<{ agentId: string; role: string; joinedAt: string }> = [];
+
+        for (let i = 0; i < count; i++) {
+          const agentId = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+          // Create agent record (like agent/spawn)
+          const agent: HiveAgentRecord = {
+            agentId,
+            agentType,
+            status: 'idle',
+            health: 1.0,
+            taskCount: 0,
+            config: { role, hiveRole: role },
+            createdAt: new Date().toISOString(),
+            domain: 'hive-mind',
+          };
+          newAgents.push(agent);
+
+          // Join to hive-mind (like hive-mind/join)
+          if (!state.workers.includes(agentId)) {
+            state.workers.push(agentId);
+          }
+
+          spawnedWorkers.push({
+            agentId,
+            role,
+            joinedAt: new Date().toISOString(),
+          });
+        }
+
+        saveHiveState(state);
+
+        return {
+          success: true,
+          spawned: count,
+          workers: spawnedWorkers,
+          totalWorkers: state.workers.length,
+          hiveStatus: 'active',
+          message: `Spawned ${count} worker(s) and joined them to the hive-mind`,
         };
-        newAgents.push(agent);
-
-        // Join to hive-mind (like hive-mind/join)
-        if (!state.workers.includes(agentId)) {
-          state.workers.push(agentId);
-        }
-
-        spawnedWorkers.push({
-          agentId,
-          role,
-          joinedAt: new Date().toISOString(),
-        });
-      }
-
-      // Add the new records to a fresh read under the store lock.
-      await updateAgentStore(getHiveAgentPath(), (agentStore) => {
-        for (const agent of newAgents) {
-          if (Array.isArray(agentStore.agents)) agentStore.agents.push(agent);
-          else agentStore.agents[agent.agentId as string] = agent;
-        }
-        return saved(undefined);
       });
-      saveHiveState(state);
+      if (newAgents.length === 0) return result;
 
-      return {
-        success: true,
-        spawned: count,
-        workers: spawnedWorkers,
-        totalWorkers: state.workers.length,
-        hiveStatus: 'active',
-        message: `Spawned ${count} worker(s) and joined them to the hive-mind`,
-      };
+      // The roster slots are reserved; now add the agent records under the
+      // agent store's own lock. If that fails, give the slots back so the
+      // roster never lists workers that have no agent record, and report it.
+      try {
+        await updateAgentStore(getHiveAgentPath(), (agentStore) => {
+          for (const agent of newAgents) {
+            if (Array.isArray(agentStore.agents)) agentStore.agents.push(agent);
+            else agentStore.agents[agent.agentId as string] = agent;
+          }
+          return saved(undefined);
+        });
+      } catch (error) {
+        const ids = new Set(newAgents.map(agent => agent.agentId));
+        await withHiveState((state, saveHiveState) => {
+          state.workers = state.workers.filter(id => !ids.has(id));
+          saveHiveState(state);
+        });
+        throw error;
+      }
+      return result;
     },
   },
   {
@@ -582,56 +611,58 @@ export const hiveMindTools: MCPTool[] = [
       // write it either.
       if (persist && classifyCaller(context) === 'local') ensureBootstrapSecret();
 
-      const state = loadHiveState();
-      const hiveId = `hive-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const queenId = (input.queenId as string) || `queen-${Date.now()}`;
+      // persist:false must not create the hive folder, its lock or state.json.
+      return (persist ? withHiveState : withHiveStateCopy)((state, saveHiveState) => {
+        const hiveId = `hive-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const queenId = (input.queenId as string) || `queen-${Date.now()}`;
 
-      const requestedConsensus = (input.consensus as ConsensusStrategyName) || 'raft';
-      state.initialized = true;
-      state.topology = (input.topology as HiveState['topology']) || 'mesh';
-      state.consensusStrategy = requestedConsensus;
-      state.maxAgents = maxAgents;
-      state.memoryBackend = memoryBackend as HiveState['memoryBackend'];
-      state.persist = persist;
-      state.createdAt = new Date().toISOString();
-      state.queen = {
-        agentId: queenId,
-        electedAt: new Date().toISOString(),
-        term: 1,
-      };
-      // Mint a capability token on first init; a re-init (topology/consensus
-      // change on an already-initialized hive) keeps the existing token and
-      // roster rather than silently invalidating workers who already hold
-      // it -- only re-generated if somehow absent (e.g. state predates this
-      // field).
-      if (!state.hiveToken) {
-        state.hiveToken = randomBytes(32).toString('hex');
-      }
+        const requestedConsensus = (input.consensus as ConsensusStrategyName) || 'raft';
+        state.initialized = true;
+        state.topology = (input.topology as HiveState['topology']) || 'mesh';
+        state.consensusStrategy = requestedConsensus;
+        state.maxAgents = maxAgents;
+        state.memoryBackend = memoryBackend as HiveState['memoryBackend'];
+        state.persist = persist;
+        state.createdAt = new Date().toISOString();
+        state.queen = {
+          agentId: queenId,
+          electedAt: new Date().toISOString(),
+          term: 1,
+        };
+        // Mint a capability token on first init; a re-init (topology/consensus
+        // change on an already-initialized hive) keeps the existing token and
+        // roster rather than silently invalidating workers who already hold
+        // it -- only re-generated if somehow absent (e.g. state predates this
+        // field).
+        if (!state.hiveToken) {
+          state.hiveToken = randomBytes(32).toString('hex');
+        }
 
-      if (persist) saveHiveState(state);
+        if (persist) saveHiveState(state);
 
-      return {
-        success: true,
-        hiveId,
-        topology: state.topology,
-        consensus: state.consensusStrategy,
-        queenId,
-        status: 'initialized',
-        persisted: persist,
-        // Deliberately NOT echoing state.hiveToken here (even though this
-        // call is itself now bootstrap-secret-gated): the CLI never reads
-        // it off this response (it uses getHiveTokenForCli()'s direct
-        // same-machine state.json read instead), so there's no reason to
-        // widen the token's exposure onto an MCP tool response at all.
-        config: {
+        return {
+          success: true,
+          hiveId,
           topology: state.topology,
           consensus: state.consensusStrategy,
-          maxAgents,
-          persist,
-          memoryBackend,
-        },
-        createdAt: state.createdAt,
-      };
+          queenId,
+          status: 'initialized',
+          persisted: persist,
+          // Deliberately NOT echoing state.hiveToken here (even though this
+          // call is itself now bootstrap-secret-gated): the CLI never reads
+          // it off this response (it uses getHiveTokenForCli()'s direct
+          // same-machine state.json read instead), so there's no reason to
+          // widen the token's exposure onto an MCP tool response at all.
+          config: {
+            topology: state.topology,
+            consensus: state.consensusStrategy,
+            maxAgents,
+            persist,
+            memoryBackend,
+          },
+          createdAt: state.createdAt,
+        };
+      });
     },
   },
   {
@@ -808,18 +839,30 @@ export const hiveMindTools: MCPTool[] = [
         return { success: false, agentId, error: 'Agent not found. Register it with agent_spawn or hive-mind_spawn first.' };
       }
 
-      if (!alreadyJoined) {
-        state.workers.push(agentId);
-        saveHiveState(state);
-      }
-
-      return {
-        success: true,
-        agentId,
-        role,
-        totalWorkers: state.workers.length,
-        joinedAt: new Date().toISOString(),
-      };
+      // Add to the roster from a fresh locked read: the copy read above may
+      // be stale, and saving it would drop a worker another call just added.
+      return withHiveState((latest, saveHiveState) => {
+        if (!latest.initialized) {
+          return { success: false, agentId, error: 'Hive-mind not initialized' };
+        }
+        const latestTokenError = authorizeHive(latest, input, context);
+        if (latestTokenError) {
+          return { success: false, agentId, error: latestTokenError };
+        }
+        if (!latest.workers.includes(agentId)) {
+          const latestFull = capacityError(latest, 1);
+          if (latestFull) return { ...latestFull, agentId };
+          latest.workers.push(agentId);
+          saveHiveState(latest);
+        }
+        return {
+          success: true,
+          agentId,
+          role,
+          totalWorkers: latest.workers.length,
+          joinedAt: new Date().toISOString(),
+        };
+      });
     },
   },
   {
@@ -836,31 +879,32 @@ export const hiveMindTools: MCPTool[] = [
       required: ['agentId'],
     },
     handler: async (input, context) => {
-      const state = loadHiveState();
-      const agentId = input.agentId as string;
+      return withHiveState((state, saveHiveState) => {
+        const agentId = input.agentId as string;
 
-      { const v = validateIdentifier(agentId, 'agentId'); if (!v.valid) return { success: false, agentId, error: v.error }; }
+        { const v = validateIdentifier(agentId, 'agentId'); if (!v.valid) return { success: false, agentId, error: v.error }; }
 
-      // Fail-closed: a denied caller makes no membership change -- the
-      // splice/save below is unreachable on this path.
-      const tokenError = authorizeHive(state, input, context);
-      if (tokenError) {
-        return { success: false, agentId, error: tokenError };
-      }
+        // Fail-closed: a denied caller makes no membership change -- the
+        // splice/save below is unreachable on this path.
+        const tokenError = authorizeHive(state, input, context);
+        if (tokenError) {
+          return { success: false, agentId, error: tokenError };
+        }
 
-      const index = state.workers.indexOf(agentId);
-      if (index > -1) {
-        state.workers.splice(index, 1);
-        saveHiveState(state);
-        return {
-          success: true,
-          agentId,
-          leftAt: new Date().toISOString(),
-          remainingWorkers: state.workers.length,
-        };
-      }
+        const index = state.workers.indexOf(agentId);
+        if (index > -1) {
+          state.workers.splice(index, 1);
+          saveHiveState(state);
+          return {
+            success: true,
+            agentId,
+            leftAt: new Date().toISOString(),
+            remainingWorkers: state.workers.length,
+          };
+        }
 
-      return { success: false, agentId, error: 'Agent not in hive' };
+        return { success: false, agentId, error: 'Agent not in hive' };
+      });
     },
   },
   {
@@ -890,331 +934,339 @@ export const hiveMindTools: MCPTool[] = [
       if (input.voterId) { const v = validateIdentifier(input.voterId as string, 'voterId'); if (!v.valid) return { action: input.action, error: v.error }; }
       if (input.type) { const v = validateText(input.type as string, 'type'); if (!v.valid) return { action: input.action, error: v.error }; }
 
-      const state = loadHiveState();
-      const action = input.action as string;
-      const strategy = (input.strategy as ConsensusStrategy) || 'raft';
-      const totalNodes = state.workers.length || 1;
+      let afterSave: (() => Promise<void>) | undefined;
+      const result = await withHiveState((state, saveHiveState) => {
+        const action = input.action as string;
+        const strategy = (input.strategy as ConsensusStrategy) || 'raft';
+        const totalNodes = state.workers.length || 1;
 
-      if (action === 'propose') {
-        // Fail-closed: an unauthenticated caller could otherwise inject
-        // arbitrary consensus proposals (type/value of their choosing) for
-        // legitimate workers to vote on, or exhaust raft's one-pending-
-        // proposal-per-term slot as a denial-of-service. No token, no
-        // proposal recorded.
-        const proposeTokenError = authorizeHive(state, input, context);
-        if (proposeTokenError) {
-          return { action, error: proposeTokenError };
-        }
-
-        const proposalId = `proposal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const quorumPreset = (input.quorumPreset as QuorumPreset) || 'majority';
-        const term = (input.term as number) || (state.queen?.term ?? 1);
-        const timeoutMs = (input.timeoutMs as number) || 30000;
-
-        // Raft: check if there's already a pending proposal for this term
-        if (strategy === 'raft') {
-          const existingTermProposal = state.consensus.pending.find(
-            p => p.strategy === 'raft' && p.term === term && p.status === 'pending',
-          );
-          if (existingTermProposal) {
-            return {
-              action,
-              error: `Raft term ${term} already has a pending proposal: ${existingTermProposal.proposalId}. Wait for resolution or use a higher term.`,
-              existingProposalId: existingTermProposal.proposalId,
-              term,
-            };
+        if (action === 'propose') {
+          // Fail-closed: an unauthenticated caller could otherwise inject
+          // arbitrary consensus proposals (type/value of their choosing) for
+          // legitimate workers to vote on, or exhaust raft's one-pending-
+          // proposal-per-term slot as a denial-of-service. No token, no
+          // proposal recorded.
+          const proposeTokenError = authorizeHive(state, input, context);
+          if (proposeTokenError) {
+            return { action, error: proposeTokenError };
           }
-        }
 
-        const required = calculateRequiredVotes(strategy, totalNodes, quorumPreset);
+          const proposalId = `proposal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const quorumPreset = (input.quorumPreset as QuorumPreset) || 'majority';
+          const term = (input.term as number) || (state.queen?.term ?? 1);
+          const timeoutMs = (input.timeoutMs as number) || 30000;
 
-        const proposal: ConsensusProposal = {
-          proposalId,
-          type: (input.type as string) || 'general',
-          value: input.value,
-          proposedBy: (input.voterId as string) || 'system',
-          proposedAt: new Date().toISOString(),
-          votes: {},
-          status: 'pending',
-          strategy,
-          term: strategy === 'raft' ? term : undefined,
-          quorumPreset: strategy === 'quorum' ? quorumPreset : undefined,
-          byzantineVoters: strategy === 'bft' ? [] : undefined,
-          timeoutAt: strategy === 'raft' ? new Date(Date.now() + timeoutMs).toISOString() : undefined,
-        };
+          // Raft: check if there's already a pending proposal for this term
+          if (strategy === 'raft') {
+            const existingTermProposal = state.consensus.pending.find(
+              p => p.strategy === 'raft' && p.term === term && p.status === 'pending',
+            );
+            if (existingTermProposal) {
+              return {
+                action,
+                error: `Raft term ${term} already has a pending proposal: ${existingTermProposal.proposalId}. Wait for resolution or use a higher term.`,
+                existingProposalId: existingTermProposal.proposalId,
+                term,
+              };
+            }
+          }
 
-        state.consensus.pending.push(proposal);
-        saveHiveState(state);
+          const required = calculateRequiredVotes(strategy, totalNodes, quorumPreset);
 
-        return {
-          action,
-          proposalId,
-          type: proposal.type,
-          strategy,
-          status: 'pending',
-          required,
-          totalNodes,
-          term: proposal.term,
-          quorumPreset: proposal.quorumPreset,
-          timeoutAt: proposal.timeoutAt,
-        };
-      }
+          const proposal: ConsensusProposal = {
+            proposalId,
+            type: (input.type as string) || 'general',
+            value: input.value,
+            proposedBy: (input.voterId as string) || 'system',
+            proposedAt: new Date().toISOString(),
+            votes: {},
+            status: 'pending',
+            strategy,
+            term: strategy === 'raft' ? term : undefined,
+            quorumPreset: strategy === 'quorum' ? quorumPreset : undefined,
+            byzantineVoters: strategy === 'bft' ? [] : undefined,
+            timeoutAt: strategy === 'raft' ? new Date(Date.now() + timeoutMs).toISOString() : undefined,
+          };
 
-      if (action === 'vote') {
-        const proposal = state.consensus.pending.find(p => p.proposalId === input.proposalId);
-        if (!proposal) {
-          return { action, error: 'Proposal not found or already resolved' };
-        }
+          state.consensus.pending.push(proposal);
+          saveHiveState(state);
 
-        const voterId = input.voterId as string;
-        if (!voterId) {
-          return { action, error: 'voterId is required for voting' };
-        }
-
-        // Fail-closed: a denied caller records no vote at all -- the
-        // votes[voterId] write below is unreachable on this path, and
-        // nothing about the proposal (vote tallies, status) changes.
-        const tokenError = authorizeHive(state, input, context);
-        if (tokenError) {
-          return { action, error: tokenError, proposalId: proposal.proposalId };
-        }
-
-        // voterId was previously trusted as-is: any caller-supplied string
-        // was recorded into proposal.votes and counted toward
-        // calculateRequiredVotes()'s threshold (derived from
-        // state.workers.length), with no check that it named a worker who
-        // actually joined this hive-mind. That let a single caller cross
-        // any strategy's quorum (raft/bft/quorum alike) by voting under
-        // fabricated ids — a Sybil attack on consensus, not merely a
-        // double-vote. Require the voter to be a registered worker.
-        if (!state.workers.includes(voterId)) {
           return {
             action,
-            error: `Voter ${voterId} is not a registered hive-mind worker`,
-            proposalId: proposal.proposalId,
-          };
-        }
-
-        const voteValue = input.vote as boolean;
-        const proposalStrategy = proposal.strategy || 'raft';
-        const required = calculateRequiredVotes(
-          proposalStrategy,
-          totalNodes,
-          proposal.quorumPreset,
-        );
-
-        // Prevent double-voting
-        if (voterId in proposal.votes) {
-          const previousVote = proposal.votes[voterId];
-          if (previousVote === voteValue) {
-            return {
-              action,
-              error: `Voter ${voterId} has already cast the same vote on this proposal`,
-              proposalId: proposal.proposalId,
-              existingVote: previousVote,
-            };
-          }
-          // Conflicting vote from same voter
-          if (proposalStrategy === 'bft') {
-            // BFT: detect as Byzantine behavior
-            if (!proposal.byzantineVoters) proposal.byzantineVoters = [];
-            if (!proposal.byzantineVoters.includes(voterId)) {
-              proposal.byzantineVoters.push(voterId);
-            }
-            // Remove their vote entirely -- Byzantine voter is excluded
-            delete proposal.votes[voterId];
-            saveHiveState(state);
-
-            return {
-              action,
-              proposalId: proposal.proposalId,
-              voterId,
-              byzantineDetected: true,
-              message: `Byzantine behavior detected: voter ${voterId} attempted conflicting vote. Vote invalidated.`,
-              byzantineVoters: proposal.byzantineVoters,
-              status: proposal.status,
-            };
-          }
-          if (proposalStrategy === 'raft') {
-            // Raft: only one vote per node per term, reject the change
-            return {
-              action,
-              error: `Raft: voter ${voterId} already voted in term ${proposal.term}. Cannot change vote.`,
-              proposalId: proposal.proposalId,
-              term: proposal.term,
-            };
-          }
-          // Quorum: reject double-vote
-          return {
-            action,
-            error: `Voter ${voterId} has already voted on this proposal`,
-            proposalId: proposal.proposalId,
-          };
-        }
-
-        // BFT: check for cross-proposal Byzantine behavior
-        if (proposalStrategy === 'bft') {
-          const isByzantine = detectByzantineVoters(
-            state.consensus.pending,
-            proposal,
-            voterId,
-            voteValue,
-          );
-          if (isByzantine) {
-            if (!proposal.byzantineVoters) proposal.byzantineVoters = [];
-            if (!proposal.byzantineVoters.includes(voterId)) {
-              proposal.byzantineVoters.push(voterId);
-            }
-            saveHiveState(state);
-            return {
-              action,
-              proposalId: proposal.proposalId,
-              voterId,
-              byzantineDetected: true,
-              message: `Byzantine behavior detected: voter ${voterId} cast conflicting votes across proposals of same type. Vote rejected.`,
-              byzantineVoters: proposal.byzantineVoters,
-              status: proposal.status,
-            };
-          }
-        }
-
-        // Record the vote
-        proposal.votes[voterId] = voteValue;
-
-        const votesFor = Object.values(proposal.votes).filter(v => v).length;
-        const votesAgainst = Object.values(proposal.votes).filter(v => !v).length;
-
-        // Try to resolve
-        const resolution = tryResolveProposal(proposal, totalNodes);
-        let resolved = false;
-
-        if (resolution !== null) {
-          resolved = true;
-          proposal.status = resolution;
-          state.consensus.history.push({
-            proposalId: proposal.proposalId,
+            proposalId,
             type: proposal.type,
-            result: resolution,
-            votes: { for: votesFor, against: votesAgainst },
-            decidedAt: new Date().toISOString(),
-            strategy: proposalStrategy,
+            strategy,
+            status: 'pending',
+            required,
+            totalNodes,
             term: proposal.term,
-            byzantineDetected: proposal.byzantineVoters?.length ? proposal.byzantineVoters : undefined,
-          });
-          state.consensus.pending = state.consensus.pending.filter(
-            p => p.proposalId !== proposal.proposalId,
-          );
+            quorumPreset: proposal.quorumPreset,
+            timeoutAt: proposal.timeoutAt,
+          };
         }
 
-        saveHiveState(state);
+        if (action === 'vote') {
+          const proposal = state.consensus.pending.find(p => p.proposalId === input.proposalId);
+          if (!proposal) {
+            return { action, error: 'Proposal not found or already resolved' };
+          }
 
-        // Persist consensus result in AgentDB for searchable history
-        if (resolved) {
-          try {
-            const bridge = await import('../memory/memory-bridge.js');
-            await bridge.bridgeStoreEntry({
+          const voterId = input.voterId as string;
+          if (!voterId) {
+            return { action, error: 'voterId is required for voting' };
+          }
+
+          // Fail-closed: a denied caller records no vote at all -- the
+          // votes[voterId] write below is unreachable on this path, and
+          // nothing about the proposal (vote tallies, status) changes.
+          const tokenError = authorizeHive(state, input, context);
+          if (tokenError) {
+            return { action, error: tokenError, proposalId: proposal.proposalId };
+          }
+
+          // voterId was previously trusted as-is: any caller-supplied string
+          // was recorded into proposal.votes and counted toward
+          // calculateRequiredVotes()'s threshold (derived from
+          // state.workers.length), with no check that it named a worker who
+          // actually joined this hive-mind. That let a single caller cross
+          // any strategy's quorum (raft/bft/quorum alike) by voting under
+          // fabricated ids — a Sybil attack on consensus, not merely a
+          // double-vote. Require the voter to be a registered worker.
+          if (!state.workers.includes(voterId)) {
+            return {
+              action,
+              error: `Voter ${voterId} is not a registered hive-mind worker`,
+              proposalId: proposal.proposalId,
+            };
+          }
+
+          const voteValue = input.vote as boolean;
+          const proposalStrategy = proposal.strategy || 'raft';
+          const required = calculateRequiredVotes(
+            proposalStrategy,
+            totalNodes,
+            proposal.quorumPreset,
+          );
+
+          // Prevent double-voting
+          if (voterId in proposal.votes) {
+            const previousVote = proposal.votes[voterId];
+            if (previousVote === voteValue) {
+              return {
+                action,
+                error: `Voter ${voterId} has already cast the same vote on this proposal`,
+                proposalId: proposal.proposalId,
+                existingVote: previousVote,
+              };
+            }
+            // Conflicting vote from same voter
+            if (proposalStrategy === 'bft') {
+              // BFT: detect as Byzantine behavior
+              if (!proposal.byzantineVoters) proposal.byzantineVoters = [];
+              if (!proposal.byzantineVoters.includes(voterId)) {
+                proposal.byzantineVoters.push(voterId);
+              }
+              // Remove their vote entirely -- Byzantine voter is excluded
+              delete proposal.votes[voterId];
+              saveHiveState(state);
+
+              return {
+                action,
+                proposalId: proposal.proposalId,
+                voterId,
+                byzantineDetected: true,
+                message: `Byzantine behavior detected: voter ${voterId} attempted conflicting vote. Vote invalidated.`,
+                byzantineVoters: proposal.byzantineVoters,
+                status: proposal.status,
+              };
+            }
+            if (proposalStrategy === 'raft') {
+              // Raft: only one vote per node per term, reject the change
+              return {
+                action,
+                error: `Raft: voter ${voterId} already voted in term ${proposal.term}. Cannot change vote.`,
+                proposalId: proposal.proposalId,
+                term: proposal.term,
+              };
+            }
+            // Quorum: reject double-vote
+            return {
+              action,
+              error: `Voter ${voterId} has already voted on this proposal`,
+              proposalId: proposal.proposalId,
+            };
+          }
+
+          // BFT: check for cross-proposal Byzantine behavior
+          if (proposalStrategy === 'bft') {
+            const isByzantine = detectByzantineVoters(
+              state.consensus.pending,
+              proposal,
+              voterId,
+              voteValue,
+            );
+            if (isByzantine) {
+              if (!proposal.byzantineVoters) proposal.byzantineVoters = [];
+              if (!proposal.byzantineVoters.includes(voterId)) {
+                proposal.byzantineVoters.push(voterId);
+              }
+              saveHiveState(state);
+              return {
+                action,
+                proposalId: proposal.proposalId,
+                voterId,
+                byzantineDetected: true,
+                message: `Byzantine behavior detected: voter ${voterId} cast conflicting votes across proposals of same type. Vote rejected.`,
+                byzantineVoters: proposal.byzantineVoters,
+                status: proposal.status,
+              };
+            }
+          }
+
+          // Record the vote
+          proposal.votes[voterId] = voteValue;
+
+          const votesFor = Object.values(proposal.votes).filter(v => v).length;
+          const votesAgainst = Object.values(proposal.votes).filter(v => !v).length;
+
+          // Try to resolve
+          const resolution = tryResolveProposal(proposal, totalNodes);
+          let resolved = false;
+
+          if (resolution !== null) {
+            resolved = true;
+            proposal.status = resolution;
+            state.consensus.history.push({
+              proposalId: proposal.proposalId,
+              type: proposal.type,
+              result: resolution,
+              votes: { for: votesFor, against: votesAgainst },
+              decidedAt: new Date().toISOString(),
+              strategy: proposalStrategy,
+              term: proposal.term,
+              byzantineDetected: proposal.byzantineVoters?.length ? proposal.byzantineVoters : undefined,
+            });
+            state.consensus.pending = state.consensus.pending.filter(
+              p => p.proposalId !== proposal.proposalId,
+            );
+          }
+
+          saveHiveState(state);
+
+          // Persist consensus result in AgentDB for searchable history, once
+          // state.json is saved and its lock released (the bridge may load a model).
+          if (resolved) {
+            const entry = {
               key: `consensus-${proposal.proposalId}`,
               value: JSON.stringify({
                 proposalId: proposal.proposalId,
                 type: proposal.type,
                 strategy: proposalStrategy,
                 status: proposal.status,
-                votes: proposal.votes,
+                votes: { ...proposal.votes },
                 resolvedAt: new Date().toISOString(),
               }),
               namespace: 'hive-consensus',
               tags: [proposal.type, proposalStrategy || 'raft', proposal.status],
-            });
-          } catch { /* AgentDB not available — JSON store is primary */ }
-        }
-
-        return {
-          action,
-          proposalId: proposal.proposalId,
-          voterId,
-          vote: voteValue,
-          strategy: proposalStrategy,
-          votesFor,
-          votesAgainst,
-          required,
-          totalNodes,
-          resolved,
-          result: resolved ? resolution : undefined,
-          status: proposal.status,
-          term: proposal.term,
-          byzantineVoters: proposal.byzantineVoters?.length ? proposal.byzantineVoters : undefined,
-        };
-      }
-
-      if (action === 'status') {
-        const proposal = state.consensus.pending.find(p => p.proposalId === input.proposalId);
-        if (!proposal) {
-          // Check history
-          const historical = state.consensus.history.find(h => h.proposalId === input.proposalId);
-          if (historical) {
-            return { action, ...historical, historical: true, resolved: true };
+            };
+            afterSave = async () => {
+              try {
+                const bridge = await import('../memory/memory-bridge.js');
+                await bridge.bridgeStoreEntry(entry);
+              } catch { /* AgentDB not available — JSON store is primary */ }
+            };
           }
-          return { action, error: 'Proposal not found' };
+
+          return {
+            action,
+            proposalId: proposal.proposalId,
+            voterId,
+            vote: voteValue,
+            strategy: proposalStrategy,
+            votesFor,
+            votesAgainst,
+            required,
+            totalNodes,
+            resolved,
+            result: resolved ? resolution : undefined,
+            status: proposal.status,
+            term: proposal.term,
+            byzantineVoters: proposal.byzantineVoters?.length ? proposal.byzantineVoters : undefined,
+          };
         }
 
-        const votesFor = Object.values(proposal.votes).filter(v => v).length;
-        const votesAgainst = Object.values(proposal.votes).filter(v => !v).length;
-        const proposalStrategy = proposal.strategy || 'raft';
-        const required = calculateRequiredVotes(
-          proposalStrategy,
-          totalNodes,
-          proposal.quorumPreset,
-        );
+        if (action === 'status') {
+          const proposal = state.consensus.pending.find(p => p.proposalId === input.proposalId);
+          if (!proposal) {
+            // Check history
+            const historical = state.consensus.history.find(h => h.proposalId === input.proposalId);
+            if (historical) {
+              return { action, ...historical, historical: true, resolved: true };
+            }
+            return { action, error: 'Proposal not found' };
+          }
 
-        // Raft: check timeout
-        let timedOut = false;
-        if (proposalStrategy === 'raft' && proposal.timeoutAt) {
-          timedOut = new Date().getTime() > new Date(proposal.timeoutAt).getTime();
+          const votesFor = Object.values(proposal.votes).filter(v => v).length;
+          const votesAgainst = Object.values(proposal.votes).filter(v => !v).length;
+          const proposalStrategy = proposal.strategy || 'raft';
+          const required = calculateRequiredVotes(
+            proposalStrategy,
+            totalNodes,
+            proposal.quorumPreset,
+          );
+
+          // Raft: check timeout
+          let timedOut = false;
+          if (proposalStrategy === 'raft' && proposal.timeoutAt) {
+            timedOut = new Date().getTime() > new Date(proposal.timeoutAt).getTime();
+          }
+
+          return {
+            action,
+            proposalId: proposal.proposalId,
+            type: proposal.type,
+            strategy: proposalStrategy,
+            status: proposal.status,
+            votesFor,
+            votesAgainst,
+            totalVotes: Object.keys(proposal.votes).length,
+            required,
+            totalNodes,
+            resolved: false,
+            term: proposal.term,
+            quorumPreset: proposal.quorumPreset,
+            byzantineVoters: proposal.byzantineVoters?.length ? proposal.byzantineVoters : undefined,
+            timedOut,
+            timeoutAt: proposal.timeoutAt,
+            hint: timedOut ? `Raft timeout reached. Re-propose with term ${(proposal.term || 1) + 1}.` : undefined,
+          };
         }
 
-        return {
-          action,
-          proposalId: proposal.proposalId,
-          type: proposal.type,
-          strategy: proposalStrategy,
-          status: proposal.status,
-          votesFor,
-          votesAgainst,
-          totalVotes: Object.keys(proposal.votes).length,
-          required,
-          totalNodes,
-          resolved: false,
-          term: proposal.term,
-          quorumPreset: proposal.quorumPreset,
-          byzantineVoters: proposal.byzantineVoters?.length ? proposal.byzantineVoters : undefined,
-          timedOut,
-          timeoutAt: proposal.timeoutAt,
-          hint: timedOut ? `Raft timeout reached. Re-propose with term ${(proposal.term || 1) + 1}.` : undefined,
-        };
-      }
+        if (action === 'list') {
+          return {
+            action,
+            pending: state.consensus.pending.map(p => ({
+              proposalId: p.proposalId,
+              type: p.type,
+              strategy: p.strategy || 'raft',
+              proposedAt: p.proposedAt,
+              totalVotes: Object.keys(p.votes).length,
+              required: calculateRequiredVotes(
+                p.strategy || 'raft',
+                totalNodes,
+                p.quorumPreset,
+              ),
+              term: p.term,
+              status: p.status,
+            })),
+            recentHistory: state.consensus.history.slice(-5),
+          };
+        }
 
-      if (action === 'list') {
-        return {
-          action,
-          pending: state.consensus.pending.map(p => ({
-            proposalId: p.proposalId,
-            type: p.type,
-            strategy: p.strategy || 'raft',
-            proposedAt: p.proposedAt,
-            totalVotes: Object.keys(p.votes).length,
-            required: calculateRequiredVotes(
-              p.strategy || 'raft',
-              totalNodes,
-              p.quorumPreset,
-            ),
-            term: p.term,
-            status: p.status,
-          })),
-          recentHistory: state.consensus.history.slice(-5),
-        };
-      }
-
-      return { action, error: 'Unknown action' };
+        return { action, error: 'Unknown action' };
+      });
+      if (afterSave) await afterSave();
+      return result;
     },
   },
   {
@@ -1233,46 +1285,47 @@ export const hiveMindTools: MCPTool[] = [
       required: ['message'],
     },
     handler: async (input, context) => {
-      const state = loadHiveState();
+      return withHiveState((state, saveHiveState) => {
 
-      if (!state.initialized) {
-        return { success: false, error: 'Hive-mind not initialized' };
-      }
+        if (!state.initialized) {
+          return { success: false, error: 'Hive-mind not initialized' };
+        }
 
-      // Fail-closed: no token, no message stored -- otherwise any caller
-      // could inject spoofed broadcasts (arbitrary fromId) into shared
-      // memory that every real worker reads.
-      const tokenError = authorizeHive(state, input, context);
-      if (tokenError) {
-        return { success: false, error: tokenError };
-      }
+        // Fail-closed: no token, no message stored -- otherwise any caller
+        // could inject spoofed broadcasts (arbitrary fromId) into shared
+        // memory that every real worker reads.
+        const tokenError = authorizeHive(state, input, context);
+        if (tokenError) {
+          return { success: false, error: tokenError };
+        }
 
-      { const v = validateText(input.message as string, 'message'); if (!v.valid) return { success: false, error: v.error }; }
-      if (input.fromId) { const v = validateIdentifier(input.fromId as string, 'fromId'); if (!v.valid) return { success: false, error: v.error }; }
+        { const v = validateText(input.message as string, 'message'); if (!v.valid) return { success: false, error: v.error }; }
+        if (input.fromId) { const v = validateIdentifier(input.fromId as string, 'fromId'); if (!v.valid) return { success: false, error: v.error }; }
 
-      const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-      // Store in shared memory
-      const messages = (state.sharedMemory.broadcasts as Array<unknown>) || [];
-      messages.push({
-        messageId,
-        message: input.message,
-        priority: input.priority || 'normal',
-        fromId: input.fromId || 'system',
-        timestamp: new Date().toISOString(),
+        // Store in shared memory
+        const messages = (state.sharedMemory.broadcasts as Array<unknown>) || [];
+        messages.push({
+          messageId,
+          message: input.message,
+          priority: input.priority || 'normal',
+          fromId: input.fromId || 'system',
+          timestamp: new Date().toISOString(),
+        });
+
+        // Keep only last 100 broadcasts
+        state.sharedMemory.broadcasts = messages.slice(-100);
+        saveHiveState(state);
+
+        return {
+          success: true,
+          messageId,
+          recipients: state.workers.length,
+          priority: input.priority || 'normal',
+          broadcastAt: new Date().toISOString(),
+        };
       });
-
-      // Keep only last 100 broadcasts
-      state.sharedMemory.broadcasts = messages.slice(-100);
-      saveHiveState(state);
-
-      return {
-        success: true,
-        messageId,
-        recipients: state.workers.length,
-        priority: input.priority || 'normal',
-        broadcastAt: new Date().toISOString(),
-      };
     },
   },
   {
@@ -1289,70 +1342,85 @@ export const hiveMindTools: MCPTool[] = [
       },
     },
     handler: async (input, context) => {
-      const state = loadHiveState();
+      // Reset the hive from one locked read, so a worker another call adds
+      // meanwhile is either shut down with the rest or joins after it.
+      const outcome = await withHiveState((state, saveHiveState) => {
+        if (!state.initialized) {
+          return { result: { success: false, error: 'Hive-mind not initialized or already shut down' } };
+        }
 
-      if (!state.initialized) {
-        return { success: false, error: 'Hive-mind not initialized or already shut down' };
-      }
+        // Fail-closed: no token, no shutdown -- otherwise any caller could
+        // terminate a running hive (wiping workers/pending consensus/shared
+        // memory) as a denial-of-service with zero proof of membership.
+        const tokenError = authorizeHive(state, input, context);
+        if (tokenError) {
+          return { result: { success: false, error: tokenError } };
+        }
 
-      // Fail-closed: no token, no shutdown -- otherwise any caller could
-      // terminate a running hive (wiping workers/pending consensus/shared
-      // memory) as a denial-of-service with zero proof of membership.
-      const tokenError = authorizeHive(state, input, context);
-      if (tokenError) {
-        return { success: false, error: tokenError };
-      }
+        const graceful = input.graceful !== false;
+        const force = input.force === true;
+        const workerCount = state.workers.length;
+        const pendingConsensus = state.consensus.pending.length;
 
-      const graceful = input.graceful !== false;
-      const force = input.force === true;
-      const workerCount = state.workers.length;
-      const pendingConsensus = state.consensus.pending.length;
+        // If graceful and there are pending consensus items, warn (unless forced)
+        if (graceful && pendingConsensus > 0 && !force) {
+          return {
+            result: {
+              success: false,
+              error: `Cannot gracefully shutdown with ${pendingConsensus} pending consensus items. Use force: true to override.`,
+              pendingConsensus,
+              workerCount,
+            },
+          };
+        }
 
-      // If graceful and there are pending consensus items, warn (unless forced)
-      if (graceful && pendingConsensus > 0 && !force) {
+        // Reset hive state
+        const shutdownTime = new Date().toISOString();
+        const previousQueen = state.queen?.agentId;
+        const workers = [...state.workers];
+
+        state.initialized = false;
+        state.queen = undefined;
+        state.workers = [];
+        state.consensus.pending = [];
+        // Keep history for reference
+        state.sharedMemory = {};
+        saveHiveState(state);
+
         return {
-          success: false,
-          error: `Cannot gracefully shutdown with ${pendingConsensus} pending consensus items. Use force: true to override.`,
-          pendingConsensus,
-          workerCount,
+          workers,
+          result: {
+            success: true,
+            shutdownAt: shutdownTime,
+            graceful,
+            workersTerminated: workerCount,
+            previousQueen,
+            consensusCleared: pendingConsensus,
+            message: `Hive-mind shutdown complete. ${workerCount} workers terminated.`,
+          } as Record<string, unknown>,
         };
-      }
+      });
+      if (!outcome.workers) return outcome.result;
 
-      // Clear workers from agent store
-      await updateAgentStore(getHiveAgentPath(), (agentStore) => {
-        if (Array.isArray(agentStore.agents)) {
-          agentStore.agents = agentStore.agents.filter(agent => !state.workers.includes(agent.agentId as string));
-        } else {
-          for (const workerId of state.workers) {
-            if (Object.prototype.hasOwnProperty.call(agentStore.agents, workerId)) {
-              delete agentStore.agents[workerId];
+      // Clear the terminated workers from the agent store
+      try {
+        await updateAgentStore(getHiveAgentPath(), (agentStore) => {
+          if (Array.isArray(agentStore.agents)) {
+            agentStore.agents = agentStore.agents.filter(agent => !outcome.workers.includes(agent.agentId as string));
+          } else {
+            for (const workerId of outcome.workers) {
+              if (Object.prototype.hasOwnProperty.call(agentStore.agents, workerId)) {
+                delete agentStore.agents[workerId];
+              }
             }
           }
-        }
-        return saved(undefined);
-      });
-
-      // Reset hive state
-      const shutdownTime = new Date().toISOString();
-      const previousQueen = state.queen?.agentId;
-
-      state.initialized = false;
-      state.queen = undefined;
-      state.workers = [];
-      state.consensus.pending = [];
-      // Keep history for reference
-      state.sharedMemory = {};
-      saveHiveState(state);
-
-      return {
-        success: true,
-        shutdownAt: shutdownTime,
-        graceful,
-        workersTerminated: workerCount,
-        previousQueen,
-        consensusCleared: pendingConsensus,
-        message: `Hive-mind shutdown complete. ${workerCount} workers terminated.`,
-      };
+          return saved(undefined);
+        });
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        return { ...outcome.result, warning: `The hive is shut down, but its workers' agent records were not removed (${why})` };
+      }
+      return outcome.result;
     },
   },
   {
@@ -1373,77 +1441,84 @@ export const hiveMindTools: MCPTool[] = [
     handler: async (input, context) => {
       if (input.key) { const v = validateIdentifier(input.key as string, 'key'); if (!v.valid) return { action: input.action, error: v.error }; }
 
-      const state = loadHiveState();
-      const action = input.action as string;
-      const key = input.key as string;
+      let afterSave: (() => Promise<void>) | undefined;
+      const result = await withHiveState((state, saveHiveState) => {
+        const action = input.action as string;
+        const key = input.key as string;
 
-      if (action === 'get') {
-        if (!key) return { action, error: 'Key required' };
-        return {
-          action,
-          key,
-          value: state.sharedMemory[key],
-          exists: key in state.sharedMemory,
-        };
-      }
-
-      if (action === 'set') {
-        if (!key) return { action, error: 'Key required' };
-        // Fail-closed: no token, no write -- otherwise any caller could
-        // tamper with or inject entries into shared memory every worker
-        // and the queen read, the same attack class hive-mind_broadcast
-        // was gated for.
-        const tokenError = authorizeHive(state, input, context);
-        if (tokenError) {
-          return { action, key, error: tokenError };
+        if (action === 'get') {
+          if (!key) return { action, error: 'Key required' };
+          return {
+            action,
+            key,
+            value: state.sharedMemory[key],
+            exists: key in state.sharedMemory,
+          };
         }
-        state.sharedMemory[key] = input.value;
-        saveHiveState(state);
 
-        // Also store in AgentDB for searchable hive memory
-        try {
-          const bridge = await import('../memory/memory-bridge.js');
-          await bridge.bridgeStoreEntry({
-            key: `hive-memory-${key}`,
-            value: JSON.stringify(input.value),
-            namespace: 'hive-memory',
-          });
-        } catch { /* AgentDB not available */ }
+        if (action === 'set') {
+          if (!key) return { action, error: 'Key required' };
+          // Fail-closed: no token, no write -- otherwise any caller could
+          // tamper with or inject entries into shared memory every worker
+          // and the queen read, the same attack class hive-mind_broadcast
+          // was gated for.
+          const tokenError = authorizeHive(state, input, context);
+          if (tokenError) {
+            return { action, key, error: tokenError };
+          }
+          state.sharedMemory[key] = input.value;
+          saveHiveState(state);
 
-        return {
-          action,
-          key,
-          success: true,
-          updatedAt: new Date().toISOString(),
-        };
-      }
+          // Also store in AgentDB for searchable hive memory, once state.json
+          // is saved and its lock released.
+          afterSave = async () => {
+            try {
+              const bridge = await import('../memory/memory-bridge.js');
+              await bridge.bridgeStoreEntry({
+                key: `hive-memory-${key}`,
+                value: JSON.stringify(input.value),
+                namespace: 'hive-memory',
+              });
+            } catch { /* AgentDB not available */ }
+          };
 
-      if (action === 'delete') {
-        if (!key) return { action, error: 'Key required' };
-        // Fail-closed, same reasoning as 'set' above.
-        const tokenError = authorizeHive(state, input, context);
-        if (tokenError) {
-          return { action, key, error: tokenError };
+          return {
+            action,
+            key,
+            success: true,
+            updatedAt: new Date().toISOString(),
+          };
         }
-        const existed = key in state.sharedMemory;
-        delete state.sharedMemory[key];
-        saveHiveState(state);
-        return {
-          action,
-          key,
-          deleted: existed,
-        };
-      }
 
-      if (action === 'list') {
-        return {
-          action,
-          keys: Object.keys(state.sharedMemory),
-          count: Object.keys(state.sharedMemory).length,
-        };
-      }
+        if (action === 'delete') {
+          if (!key) return { action, error: 'Key required' };
+          // Fail-closed, same reasoning as 'set' above.
+          const tokenError = authorizeHive(state, input, context);
+          if (tokenError) {
+            return { action, key, error: tokenError };
+          }
+          const existed = key in state.sharedMemory;
+          delete state.sharedMemory[key];
+          saveHiveState(state);
+          return {
+            action,
+            key,
+            deleted: existed,
+          };
+        }
 
-      return { action, error: 'Unknown action' };
+        if (action === 'list') {
+          return {
+            action,
+            keys: Object.keys(state.sharedMemory),
+            count: Object.keys(state.sharedMemory).length,
+          };
+        }
+
+        return { action, error: 'Unknown action' };
+      });
+      if (afterSave) await afterSave();
+      return result;
     },
   },
   {
@@ -1465,36 +1540,37 @@ export const hiveMindTools: MCPTool[] = [
     },
     handler: async (input, context) => {
       const t0 = Date.now();
-      const state = loadHiveState();
-      if (!state.initialized) return { optimized: false, error: 'Hive-mind not initialized', before: { patterns: 0, memory: '0' }, after: { patterns: 0, memory: '0' }, removed: 0, consolidated: 0, timeMs: 0 };
-      // Fail-closed: no token, no prune -- this mutates state.sharedMemory
-      // via the same saveHiveState() path set/delete/broadcast were gated
-      // for (found in round 2 review, #3339).
-      const tokenError = authorizeHive(state, input, context);
-      if (tokenError) {
-        return { optimized: false, error: tokenError, before: { patterns: 0, memory: '0' }, after: { patterns: 0, memory: '0' }, removed: 0, consolidated: 0, timeMs: 0 };
-      }
-      const beforeKeys = Object.keys(state.sharedMemory);
-      const before = beforeKeys.length;
-      for (const k of beforeKeys) {
-        const v = state.sharedMemory[k];
-        if (v === null || v === undefined || (typeof v === 'object' && v !== null && Object.keys(v as object).length === 0)) {
-          delete state.sharedMemory[k];
+      return withHiveState((state, saveHiveState) => {
+        if (!state.initialized) return { optimized: false, error: 'Hive-mind not initialized', before: { patterns: 0, memory: '0' }, after: { patterns: 0, memory: '0' }, removed: 0, consolidated: 0, timeMs: 0 };
+        // Fail-closed: no token, no prune -- this mutates state.sharedMemory
+        // via the same saveHiveState() path set/delete/broadcast were gated
+        // for (found in round 2 review, #3339).
+        const tokenError = authorizeHive(state, input, context);
+        if (tokenError) {
+          return { optimized: false, error: tokenError, before: { patterns: 0, memory: '0' }, after: { patterns: 0, memory: '0' }, removed: 0, consolidated: 0, timeMs: 0 };
         }
-      }
-      const after = Object.keys(state.sharedMemory).length;
-      const removed = before - after;
-      if (removed > 0) saveHiveState(state);
-      const sizeStr = (n: number) => `${Buffer.byteLength(JSON.stringify(state.sharedMemory))}B (~${n} keys)`;
-      return {
-        optimized: removed > 0,
-        before: { patterns: before, memory: `~${before} keys` },
-        after: { patterns: after, memory: sizeStr(after) },
-        removed,
-        consolidated: 0,
-        timeMs: Date.now() - t0,
-        note: 'structural compaction only; pattern-quality consolidation is delegated to the intelligence pipeline (#1916 follow-up)',
-      };
+        const beforeKeys = Object.keys(state.sharedMemory);
+        const before = beforeKeys.length;
+        for (const k of beforeKeys) {
+          const v = state.sharedMemory[k];
+          if (v === null || v === undefined || (typeof v === 'object' && v !== null && Object.keys(v as object).length === 0)) {
+            delete state.sharedMemory[k];
+          }
+        }
+        const after = Object.keys(state.sharedMemory).length;
+        const removed = before - after;
+        if (removed > 0) saveHiveState(state);
+        const sizeStr = (n: number) => `${Buffer.byteLength(JSON.stringify(state.sharedMemory))}B (~${n} keys)`;
+        return {
+          optimized: removed > 0,
+          before: { patterns: before, memory: `~${before} keys` },
+          after: { patterns: after, memory: sizeStr(after) },
+          removed,
+          consolidated: 0,
+          timeMs: Date.now() - t0,
+          note: 'structural compaction only; pattern-quality consolidation is delegated to the intelligence pipeline (#1916 follow-up)',
+        };
+      });
     },
   },
 ];
