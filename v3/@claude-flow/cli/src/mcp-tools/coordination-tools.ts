@@ -132,6 +132,27 @@ function defaultCoordStore(): CoordinationStore {
 }
 
 /**
+ * Why `voterId` may not vote on `proposal`, or null when it may. Vote
+ * thresholds are computed from the registered nodes, so only a registered
+ * node votes; otherwise any caller could reach quorum under made-up ids. A
+ * voter caught casting conflicting votes on this proposal stays barred from
+ * it, rather than voting again once its invalidated vote is removed.
+ */
+function consensusVoteRefusal(
+  store: CoordinationStore,
+  proposal: CoordConsensusProposal,
+  voterId: string,
+): string | null {
+  if (!Object.prototype.hasOwnProperty.call(store.nodes, voterId)) {
+    return `Voter ${voterId} is not a registered coordination node`;
+  }
+  if (proposal.byzantineVoters?.includes(voterId)) {
+    return `Voter ${voterId} cast conflicting votes on this proposal and may not vote on it again`;
+  }
+  return null;
+}
+
+/**
  * Run one tool call against the store under its cross-process lock: load the
  * latest copy, let `run` read or change it, and write it back only if `run`
  * called save. Without the lock, concurrent calls each wrote their own stale
@@ -493,7 +514,7 @@ export const coordinationTools: MCPTool[] = [
         proposal: { type: 'object', description: 'Proposal data (for propose)' },
         proposalId: { type: 'string', description: 'Proposal ID (for vote/commit/status)' },
         vote: { type: 'string', enum: ['accept', 'reject'], description: 'Vote' },
-        voterId: { type: 'string', description: 'Voter node ID' },
+        voterId: { type: 'string', description: 'Voter node ID (a node registered with coordination_node add)' },
         strategy: { type: 'string', enum: ['bft', 'raft', 'quorum'], description: 'Consensus strategy (default: raft)' },
         quorumPreset: { type: 'string', enum: ['unanimous', 'majority', 'supermajority'], description: 'Quorum threshold preset (default: majority)' },
         term: { type: 'number', description: 'Term number (for raft strategy)' },
@@ -613,6 +634,8 @@ export const coordinationTools: MCPTool[] = [
 
           const voterId = input.voterId as string;
           if (!voterId) return { success: false, error: 'voterId is required' };
+          const refusal = consensusVoteRefusal(store, p, voterId);
+          if (refusal) return { success: false, error: refusal };
 
           const voteValue = input.vote === 'accept';
           const pStrategy = p.strategy || 'raft';
@@ -635,24 +658,8 @@ export const coordinationTools: MCPTool[] = [
             return { success: false, error: `Voter ${voterId} has already voted on this proposal` };
           }
 
-          // BFT cross-proposal conflict check
-          if (pStrategy === 'bft') {
-            for (const other of consensus.pending) {
-              if (other.proposalId === p.proposalId) continue;
-              if (voterId in other.votes && other.votes[voterId] !== voteValue) {
-                if (!p.byzantineVoters) p.byzantineVoters = [];
-                if (!p.byzantineVoters.includes(voterId)) p.byzantineVoters.push(voterId);
-                saveCoordStore(store);
-                return {
-                  success: false,
-                  byzantineDetected: true,
-                  message: `Byzantine behavior: voter ${voterId} cast conflicting votes across proposals.`,
-                  byzantineVoters: p.byzantineVoters,
-                };
-              }
-            }
-          }
-
+          // Only a voter that contradicts itself on THIS proposal is Byzantine:
+          // accepting one proposal and rejecting another is an honest vote.
           p.votes[voterId] = voteValue;
 
           const votesFor = Object.values(p.votes).filter(v => v).length;

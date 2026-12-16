@@ -116,30 +116,6 @@ function calculateRequiredVotes(
 }
 
 /**
- * Detect Byzantine behavior: a voter who has cast conflicting votes
- * across proposals in the same round (same type, overlapping time).
- * Here we check if the voter already voted differently on this proposal
- * (which shouldn't happen if we block double-votes, so this checks
- * cross-proposal conflicting votes for same type within the pending set).
- */
-function detectByzantineVoters(
-  pending: ConsensusProposal[],
-  currentProposal: ConsensusProposal,
-  voterId: string,
-  newVote: boolean,
-): boolean {
-  // Check if voter cast opposite votes on proposals of the same type
-  for (const p of pending) {
-    if (p.proposalId === currentProposal.proposalId) continue;
-    if (p.type !== currentProposal.type) continue;
-    if (voterId in p.votes && p.votes[voterId] !== newVote) {
-      return true; // Conflicting vote detected
-    }
-  }
-  return false;
-}
-
-/**
  * Try to resolve a proposal based on its strategy.
  * Returns 'approved', 'rejected', or null if still pending.
  */
@@ -1048,6 +1024,17 @@ export const hiveMindTools: MCPTool[] = [
             proposal.quorumPreset,
           );
 
+          // A voter caught casting conflicting votes on this proposal stays
+          // barred from it; its invalidated vote is gone, so the double-vote
+          // check below would otherwise let it vote again.
+          if (proposal.byzantineVoters?.includes(voterId)) {
+            return {
+              action,
+              error: `Voter ${voterId} cast conflicting votes on this proposal and may not vote on it again`,
+              proposalId: proposal.proposalId,
+            };
+          }
+
           // Prevent double-voting
           if (voterId in proposal.votes) {
             const previousVote = proposal.votes[voterId];
@@ -1097,31 +1084,9 @@ export const hiveMindTools: MCPTool[] = [
             };
           }
 
-          // BFT: check for cross-proposal Byzantine behavior
-          if (proposalStrategy === 'bft') {
-            const isByzantine = detectByzantineVoters(
-              state.consensus.pending,
-              proposal,
-              voterId,
-              voteValue,
-            );
-            if (isByzantine) {
-              if (!proposal.byzantineVoters) proposal.byzantineVoters = [];
-              if (!proposal.byzantineVoters.includes(voterId)) {
-                proposal.byzantineVoters.push(voterId);
-              }
-              saveHiveState(state);
-              return {
-                action,
-                proposalId: proposal.proposalId,
-                voterId,
-                byzantineDetected: true,
-                message: `Byzantine behavior detected: voter ${voterId} cast conflicting votes across proposals of same type. Vote rejected.`,
-                byzantineVoters: proposal.byzantineVoters,
-                status: proposal.status,
-              };
-            }
-          }
+          // Only a voter that contradicts itself on THIS proposal is Byzantine:
+          // accepting one proposal and rejecting another of the same type is
+          // an honest vote.
 
           // Record the vote
           proposal.votes[voterId] = voteValue;
