@@ -63,7 +63,9 @@ describe('memory_migrate reports what it moved (#4194)', () => {
       return { success: true };
     });
     const result = await migrate.handler({}) as any;
-    expect(result).toMatchObject({ success: true, migrated: 1, total: 2 });
+    // A partial migration is a failure: no marker, so the failed key is retried.
+    expect(result).toMatchObject({ success: false, migrated: 1, failed: 1, total: 2 });
     expect(result.message).toContain('1 of 2');
+    expect(existsSync(join(dir, MARKER))).toBe(false);
   });
 });
