@@ -138,27 +138,26 @@ export const startAction = async (ctx: CommandContext): Promise<CommandResult> =
 
     spinner.succeed(`Swarm initialized (${finalTopology})`);
 
-    // Step 2: Start MCP server if configured
+    // Step 2: Check the MCP tools. mcp_start starts no server: the tools run
+    // in this process, and a standalone server is `mcp start` (a process).
     let mcpResult: Record<string, unknown> | null = null;
     if (autoStartMcp) {
-      spinner.setText('Starting MCP server...');
+      spinner.setText('Loading MCP tools...');
       spinner.start();
 
       try {
-        mcpResult = await callMCPTool<{
-          serverId: string;
-          port: number;
-          transport: string;
-          startedAt: string;
-        }>('mcp_start', {
+        mcpResult = await callMCPTool<Record<string, unknown>>('mcp_start', {
           port: mcpPort,
           transport: mcpConfig.transportType || 'stdio',
           tools: mcpConfig.tools || ['agent', 'swarm', 'memory', 'task']
         });
 
-        spinner.succeed(`MCP server started on port ${mcpPort}`);
+        spinner.succeed('MCP tools available in-process (no server was started)');
+        output.writeln(output.dim(`  ${typeof mcpResult?.note === 'string'
+          ? mcpResult.note
+          : 'For a standalone MCP server run: claude-flow mcp start'}`));
       } catch (error) {
-        spinner.fail('MCP server failed to start');
+        spinner.fail('MCP tools unavailable');
         output.printWarning(
           error instanceof MCPClientError
             ? error.message
@@ -196,8 +195,7 @@ export const startAction = async (ctx: CommandContext): Promise<CommandResult> =
         `Swarm ID:  ${swarmResult.swarmId}`,
         `Topology:  ${finalTopology}`,
         `Max Agents: ${maxAgents}`,
-        `MCP Server: ${autoStartMcp ? `localhost:${mcpPort}` : 'disabled'}`,
-        `Mode:      ${daemon ? 'Daemon' : 'Foreground'}`,
+        `MCP Server: ${autoStartMcp ? (mcpResult ? 'none (tools run in-process)' : 'unavailable') : 'disabled'}`,
         `Health:    ${healthResult.status}`
       ].join('\n'),
       'System Status'
@@ -209,39 +207,16 @@ export const startAction = async (ctx: CommandContext): Promise<CommandResult> =
       `${output.highlight('claude-flow status')} - View system status`,
       `${output.highlight('claude-flow agent spawn -t coder')} - Spawn an agent`,
       `${output.highlight('claude-flow swarm status')} - View swarm details`,
-      `${output.highlight('claude-flow stop')} - Stop the system`
+      `${output.highlight('claude-flow start stop')} - Stop the swarm`
     ]);
 
-    // Daemon mode
+    // `start` does not stay running. --daemon used to write this process's
+    // PID over the worker daemon's .claude-flow/daemon.pid and then exit,
+    // hiding a running worker daemon from `daemon status` and `daemon stop`.
     if (daemon) {
       output.writeln();
-      output.printInfo('Running in daemon mode. Use "claude-flow stop" to stop.');
-
-      // Store PID for daemon management
-      const daemonPidPath = path.join(cwd, '.claude-flow', 'daemon.pid');
-      fs.writeFileSync(daemonPidPath, String(process.pid));
-
-      // Detach from parent process for true daemon behavior
-      if (process.platform !== 'win32') {
-        // Unix-like systems: create new session
-        try {
-          process.stdin.unref?.();
-          process.stdout.unref?.();
-          process.stderr.unref?.();
-        } catch {
-          // Ignore errors if streams can't be unref'd
-        }
-      }
-
-      // Keep process alive in daemon mode
-      const keepAlive = setInterval(() => {
-        // Heartbeat - check if we should still be running
-        if (!fs.existsSync(daemonPidPath)) {
-          clearInterval(keepAlive);
-          process.exit(0);
-        }
-      }, 5000);
-      keepAlive.unref(); // Don't prevent process from exiting if no other work
+      output.printWarning('--daemon has no effect: start does not keep running in the background.');
+      output.writeln(output.dim('  Background workers run in the worker daemon: claude-flow daemon start (or claude-flow start all)'));
     }
 
     const result = {
@@ -249,11 +224,12 @@ export const startAction = async (ctx: CommandContext): Promise<CommandResult> =
       topology: finalTopology,
       maxAgents,
       mcp: mcpResult ? {
-        port: mcpPort,
-        transport: mcpConfig.transportType || 'stdio'
+        serverStarted: false,
+        transport: mcpConfig.transportType || 'stdio',
+        ...(typeof mcpResult.note === 'string' ? { note: mcpResult.note } : {}),
       } : null,
       health: healthResult.status,
-      daemon,
+      daemon: false,
       startedAt: new Date().toISOString()
     };
 
@@ -316,37 +292,46 @@ const stopCommand: Command = {
     spinner.start();
 
     try {
-      // Stop MCP server
+      // mcp_stop stops nothing for the in-process tools; say what it reports.
       spinner.setText('Stopping MCP server...');
       try {
-        await callMCPTool('mcp_stop', { graceful: !force, timeout });
-        spinner.succeed('MCP server stopped');
-      } catch {
-        spinner.fail('MCP server was not running');
+        const mcp = await callMCPTool<{ stopped?: boolean }>('mcp_stop', { graceful: !force, timeout });
+        spinner.succeed(mcp?.stopped ? 'MCP server stopped' : 'No MCP server process to stop (tools run in-process)');
+      } catch (error) {
+        spinner.fail(`MCP stop failed: ${error instanceof Error ? error.message : String(error)}`);
       }
 
-      // Stop swarm
+      // Stop swarm. swarm_shutdown reports failure in its result, not by throwing.
+      let swarmError: string | null = null;
       spinner.setText('Stopping swarm...');
       spinner.start();
       try {
-        await callMCPTool('swarm_shutdown', {
+        const res = await callMCPTool<{ success?: boolean; swarmId?: string; error?: string }>('swarm_shutdown', {
           graceful: !force,
           timeout,
           saveState: true
         });
-        spinner.succeed('Swarm stopped');
-      } catch {
-        spinner.fail('Swarm was not running');
+        if (res?.success === false) {
+          if (/no running swarms/i.test(res.error ?? '')) spinner.succeed('No running swarm to stop');
+          else swarmError = res.error ?? 'swarm_shutdown failed';
+        } else {
+          spinner.succeed(res?.swarmId ? `Swarm ${res.swarmId} stopped` : 'Swarm stopped');
+        }
+      } catch (error) {
+        swarmError = error instanceof Error ? error.message : String(error);
       }
+      if (swarmError) spinner.fail(`Swarm not stopped: ${swarmError}`);
 
-      // Clean up daemon PID
-      const daemonPidPath = path.join(ctx.cwd, '.claude-flow', 'daemon.pid');
-      if (fs.existsSync(daemonPidPath)) {
-        fs.unlinkSync(daemonPidPath);
-      }
+      // The worker daemon is not this command's: its .claude-flow/daemon.pid
+      // used to be deleted here while the daemon kept running.
+      output.writeln(output.dim('  The worker daemon, if running, is left running: stop it with claude-flow daemon stop'));
 
       output.writeln();
-      output.printSuccess('RuFlo stopped successfully');
+      if (swarmError) {
+        output.printError('RuFlo did not stop cleanly');
+        return { success: false, exitCode: 1, data: { stopped: false, force, error: swarmError } };
+      }
+      output.printSuccess('RuFlo stopped');
 
       return {
         success: true,
@@ -447,7 +432,7 @@ export const startCommand: Command = {
     {
       name: 'daemon',
       short: 'd',
-      description: 'Run as daemon in background',
+      description: 'No effect: start does not stay running (background workers: daemon start)',
       type: 'boolean',
       default: false
     },
@@ -473,13 +458,12 @@ export const startCommand: Command = {
   ],
   examples: [
     { command: 'claude-flow start', description: 'Start with configuration defaults' },
-    { command: 'claude-flow start --daemon', description: 'Start as background daemon' },
     { command: 'claude-flow start --port 3001', description: 'Start MCP on custom port' },
     { command: 'claude-flow start --topology mesh', description: 'Start with mesh topology' },
     { command: 'claude-flow start --skip-mcp', description: 'Start without MCP server' },
     { command: 'claude-flow start quick', description: 'Quick start with defaults' },
     { command: 'claude-flow start all', description: 'Init project/memory if needed, start the daemon, then start' },
-    { command: 'claude-flow start stop', description: 'Stop the running system' }
+    { command: 'claude-flow start stop', description: 'Stop the swarm' }
   ],
   action: startAction
 };
