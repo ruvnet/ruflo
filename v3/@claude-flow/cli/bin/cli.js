@@ -188,7 +188,7 @@ if (isHarness) {
 } else if (isMCPMode) {
   // Run MCP server mode
   const { listMCPTools, callMCPTool, hasTool } = await import('../dist/src/mcp-client.js');
-  const { isPolicyEnforcementEnabled, loadMcpPolicy, evaluateToolCall } =
+  const { isPolicyEnforcementEnabled, loadMcpPolicy, evaluateToolCall, scanToolOutput } =
     await import('../dist/src/mcp-tools/policy-enforcer.js');
   // ADR-524: shared MCP revision handling (2026-07-28 + legacy initialize).
   const mcpProtocol = await import('../dist/src/mcp-protocol.js');
@@ -308,8 +308,12 @@ if (isHarness) {
           };
         }
 
+        // One policy load per call, for the input check and the output scan
+        // (same steps as MCPServerManager's stdio and HTTP paths).
+        let policy = null;
         if (isPolicyEnforcementEnabled()) {
-          const check = evaluateToolCall(loadMcpPolicy(), sessionId, toolName);
+          policy = loadMcpPolicy();
+          const check = evaluateToolCall(policy, sessionId, toolName);
           if (!check.allowed) {
             return {
               jsonrpc: '2.0',
@@ -324,10 +328,25 @@ if (isHarness) {
           // Failed task outcomes are data; an explicit handler error is a tool failure.
           const isError = result !== null && typeof result === 'object'
             && typeof result.error === 'string' && result.error.trim().length > 0;
+          let text = JSON.stringify(result, null, 2);
+          if (policy) {
+            const scan = await scanToolOutput(policy, text);
+            if (scan?.action === 'reject') {
+              return {
+                jsonrpc: '2.0',
+                id: message.id,
+                error: {
+                  code: -32001,
+                  message: `Policy denied: tool output rejected — ${scan.highest}-severity injection pattern detected (ADR-131 P2)`,
+                },
+              };
+            }
+            if (scan) text = scan.content;
+          }
           return {
             jsonrpc: '2.0',
             id: message.id,
-            result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError },
+            result: { content: [{ type: 'text', text }], isError },
           };
         } catch (error) {
           return {

@@ -32,6 +32,7 @@ import {
   isPolicyEnforcementEnabled,
   loadMcpPolicy,
   evaluateToolCall,
+  scanToolOutput,
 } from '../dist/src/mcp-tools/policy-enforcer.js';
 // ADR-524: shared MCP revision handling (2026-07-28 + legacy initialize).
 import * as mcpProtocol from '../dist/src/mcp-protocol.js';
@@ -173,8 +174,12 @@ async function dispatchMessage(message, protocol) {
           };
         }
 
+        // One policy load per call, for the input check and the output scan
+        // (same steps as MCPServerManager's stdio and HTTP paths).
+        let policy = null;
         if (isPolicyEnforcementEnabled()) {
-          const check = evaluateToolCall(loadMcpPolicy(), sessionId, toolName);
+          policy = loadMcpPolicy();
+          const check = evaluateToolCall(policy, sessionId, toolName);
           if (!check.allowed) {
             return {
               jsonrpc: '2.0',
@@ -186,10 +191,25 @@ async function dispatchMessage(message, protocol) {
 
         try {
           const result = await callMCPTool(toolName, toolParams, { sessionId, transport: 'stdio', ...mcpProtocol.traceContextFields(protocol) });
+          let text = JSON.stringify(result, null, 2);
+          if (policy) {
+            const scan = await scanToolOutput(policy, text);
+            if (scan?.action === 'reject') {
+              return {
+                jsonrpc: '2.0',
+                id: message.id,
+                error: {
+                  code: -32001,
+                  message: `Policy denied: tool output rejected — ${scan.highest}-severity injection pattern detected (ADR-131 P2)`,
+                },
+              };
+            }
+            if (scan) text = scan.content;
+          }
           return {
             jsonrpc: '2.0',
             id: message.id,
-            result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] },
+            result: { content: [{ type: 'text', text }] },
           };
         } catch (error) {
           return {

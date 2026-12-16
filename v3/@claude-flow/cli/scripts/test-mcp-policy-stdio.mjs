@@ -27,11 +27,28 @@ export const hasTool = (name) => name === 'demo_tool';
 export const listMCPTools = () => [{ name: 'demo_tool', description: 'test', inputSchema: {} }];
 export async function callMCPTool(name) {
   appendFileSync('executions.txt', name + '\\n');
-  return { ran: true };
+  return process.env.SMOKE_TOOL_TEXT ? { ran: true, text: process.env.SMOKE_TOOL_TEXT } : { ran: true };
+}
+`;
+// Stand-in for @claude-flow/security's output guardrail (the sandbox has no
+// node_modules, and CI runs this before the build). It only marks what to
+// reject or redact; the real detector is tested in mcp-policy-enforcer.test.ts.
+// These cases check that each launcher runs the scan and honours its action.
+const guardrailStub = `
+export function createToolOutputGuardrail() {
+  return {
+    scanAndEnforce(content) {
+      if (content.includes('CRITICAL-INJECTION')) return { content: '', action: 'reject', result: { highest: 'critical' } };
+      if (content.includes('HIGH-INJECTION')) {
+        return { content: content.split('HIGH-INJECTION').join('[REDACTED:stub]'), action: 'redact', result: { highest: 'high' } };
+      }
+      return { content, action: 'allow', result: { highest: 'none' } };
+    },
+  };
 }
 `;
 
-async function runSession(entry, { policy, enforce = true, calls = 1, badAuditPath = false, customAuditPath = false }) {
+async function runSession(entry, { policy, enforce = true, calls = 1, badAuditPath = false, customAuditPath = false, toolText }) {
   const project = mkdtempSync(join(tmpdir(), 'ruflo-stdio-policy-'));
   let child;
   try {
@@ -44,6 +61,10 @@ async function runSession(entry, { policy, enforce = true, calls = 1, badAuditPa
     writeFileSync(join(dist, 'mcp-client.js'), toolStub);
     writeFileSync(join(dist, 'mcp-tools/policy-enforcer.js'), policyJavaScript);
     writeFileSync(join(dist, 'mcp-protocol.js'), protocolJavaScript);
+    const security = join(project, 'node_modules/@claude-flow/security');
+    mkdirSync(security, { recursive: true });
+    writeFileSync(join(security, 'package.json'), '{"name":"@claude-flow/security","type":"module","exports":"./index.js"}');
+    writeFileSync(join(security, 'index.js'), guardrailStub);
     if (policy !== undefined) {
       mkdirSync(join(project, '.harness'));
       writeFileSync(join(project, '.harness/mcp-policy.json'), policy);
@@ -57,6 +78,7 @@ async function runSession(entry, { policy, enforce = true, calls = 1, badAuditPa
         ...process.env,
         RUFLO_MCP_ENFORCE_POLICY: enforce ? '1' : '0',
         RUFLO_MCP_AUDIT_LOG_PATH: badAuditPath ? join(project, 'audit-parent-file/log.jsonl') : configuredAudit,
+        SMOKE_TOOL_TEXT: toolText ?? '',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -115,6 +137,26 @@ for (const entry of ['cli.js', 'mcp-server.js']) {
       assert.match(result.responses[0].error.message, /missing or invalid.*failing closed/i);
       assert.deepEqual(result.executions, []);
     }
+  });
+
+  test(`${entry}: scanToolOutput withholds a rejected tool output`, async () => {
+    const result = await runSession(entry, { policy: JSON.stringify({ scanToolOutput: true }), toolText: 'CRITICAL-INJECTION' });
+    assert.equal(result.responses[0].error?.code, -32001);
+    assert.match(result.responses[0].error.message, /tool output rejected.*critical/);
+    assert.equal(JSON.stringify(result.responses[0]).includes('CRITICAL-INJECTION'), false);
+    assert.deepEqual(result.executions, ['demo_tool']);
+  });
+
+  test(`${entry}: scanToolOutput redacts a flagged tool output`, async () => {
+    const result = await runSession(entry, { policy: JSON.stringify({ scanToolOutput: true }), toolText: 'see HIGH-INJECTION here' });
+    const text = result.responses[0].result.content[0].text;
+    assert.match(text, /\[REDACTED:stub\]/);
+    assert.equal(text.includes('HIGH-INJECTION'), false);
+  });
+
+  test(`${entry}: without scanToolOutput the output is returned unscanned`, async () => {
+    const result = await runSession(entry, { policy: JSON.stringify({}), toolText: 'see HIGH-INJECTION here' });
+    assert.match(result.responses[0].result.content[0].text, /HIGH-INJECTION/);
   });
 
   test(`${entry}: audit and sliding call budget govern real stdio requests`, async () => {
