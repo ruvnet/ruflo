@@ -30,6 +30,7 @@ import {
 import { commandExists } from '../services/harness-hosts.js';
 import { executeAntigravityInit } from '../init/antigravity-generator.js';
 import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
+import { GLOBAL_BLOCK_HEADING } from '../init/global-claude-md.js';
 import { cliDependencySpec, ourSpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
 import { channelFromFlags, repinAction, repinCommand, reportProvenance } from './init-repin.js';
 
@@ -48,6 +49,22 @@ const RISKY_FLAG_OPTIONS = [
     default: false,
   },
 ];
+
+/**
+ * Review I4 — say which global CLAUDE.md the run changed (Claude Code reads it
+ * in every project), or, when it was not asked to, how to ask.
+ */
+function reportGlobalClaudeMd(result: { globalClaudeMd?: { status: string; path: string } }, offerHint: boolean): void {
+  const written = result.globalClaudeMd;
+  if (written) {
+    const verb = written.status === 'present' ? 'is already in' : written.status === 'created' ? 'was written to' : 'was appended to';
+    output.printInfo(`The ruflo pointer block ${verb} ${written.path}. Claude Code reads that file in every project; to undo, delete its "${GLOBAL_BLOCK_HEADING}" section.`);
+    output.writeln();
+  } else if (offerHint) {
+    output.writeln(output.dim('Your global CLAUDE.md was not changed. To point Claude at ruflo in every project, run init again with --global.'));
+    output.writeln();
+  }
+}
 
 /** ADR-509 §2.3 — print the keys init stopped on (or kept/dropped). Returns the exit result when it stopped. */
 function reportRiskySettings(result: { riskySettings?: string[]; stoppedOnRiskySettings?: boolean }, mode: string): CommandResult | null {
@@ -814,6 +831,7 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
   // was always undefined and silently no-op'd — every user with the flag
   // set still got `~/.claude/CLAUDE.md` modified. Read the real key.
   const noGlobal = ctx.flags['no-global'] === true || ctx.flags['global'] === false;
+  const wantGlobal = ctx.flags['global'] === true;
   const allAgents = ctx.flags.allAgents as boolean;
   const cloudMcp = ctx.flags.cloudMcp as boolean;
   const cwd = ctx.cwd;
@@ -886,9 +904,12 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
     options.agents.all = true;
   }
 
-  // #1744 — opt-out of the user-global ~/.claude/CLAUDE.md "Ruflo Integration"
-  // pointer block. Default behavior (off) preserves current install for users
-  // who rely on it; opting in via --no-global keeps the global file pristine.
+  // The user-global CLAUDE.md "Ruflo Integration" pointer block is opt-in
+  // (review I4): Claude Code reads that file in every project, so only
+  // --global writes it. --no-global (#1744) still forces it off.
+  if (wantGlobal && !noGlobal) {
+    options.globalClaudeMd = true;
+  }
   if (noGlobal) {
     options.skipGlobalClaudeMd = true;
   }
@@ -961,6 +982,7 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
 
     output.printBox(summary.join('\n'), 'Summary');
     output.writeln();
+    reportGlobalClaudeMd(result, options.components.claudeMd && !noGlobal);
 
     // #2640: say what was left to the installed ruflo plugins, and why.
     const pluginLines = result.pluginDedup ? formatPluginDedupSummary(result.pluginDedup) : [];
@@ -1490,6 +1512,8 @@ const wizardCommand: Command = {
 
       const wizardRisky = riskyModeFromFlags(ctx.flags);
       options.riskySettings = typeof wizardRisky === 'object' ? 'stop' : wizardRisky;
+      // Review I4 — the global CLAUDE.md block is opt-in here too.
+      if (ctx.flags.global === true) options.globalClaudeMd = true;
       const result = await executeInit(options);
 
       if (result.stoppedOnRiskySettings) {
@@ -1505,6 +1529,8 @@ const wizardCommand: Command = {
       }
 
       spinner.succeed('Setup complete!');
+      output.writeln();
+      reportGlobalClaudeMd(result, options.components.claudeMd);
 
       // Security: surface anything settings-risk-scanner.ts flagged in a
       // pre-existing settings.json this wizard run carried forward unexamined.
@@ -2075,8 +2101,14 @@ export const initCommand: Command = {
       default: false,
     },
     {
+      name: 'global',
+      description: 'Also add the "Ruflo Integration" pointer block to your global CLAUDE.md ($CLAUDE_CONFIG_DIR or ~/.claude), which Claude Code reads in every project',
+      // No default: an unset flag must stay distinguishable from --no-global (global === false).
+      type: 'boolean',
+    },
+    {
       name: 'no-global',
-      description: 'Skip the ~/.claude/CLAUDE.md "Ruflo Integration" pointer block (#1744)',
+      description: 'Never touch the global CLAUDE.md (the default; overrides --global) (#1744)',
       type: 'boolean',
       default: false,
     },
