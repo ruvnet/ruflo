@@ -18,9 +18,13 @@ import {
   DEFAULT_MEMORY_BACKEND,
   memoryBackendNotAppliedMessage,
   resolveConfiguredMemoryBackend,
+  resolveMemoryRoot,
 } from '../memory/memory-root.js';
+import { configManager } from '../services/config-file-manager.js';
+import { anchorToProjectRoot } from '../services/project-root.js';
 import { MAX_LIST_EMBEDDINGS } from '../memory/embedding-q8.js';
 import { existsSync } from 'node:fs';
+import * as path from 'node:path';
 import { siblingAgentDbPath } from '../memory/memory-bridge.js';
 import { validateIdentifier } from '../mcp-tools/validate-input.js';
 import { memoryKeyError, MEMORY_SCOPES, resolveScopedNamespace } from '../mcp-tools/memory-tools.js';
@@ -1434,31 +1438,30 @@ const configureCommand: Command = {
     {
       name: 'backend',
       short: 'b',
-      description: 'Memory backend',
+      description: 'Memory backend (saved as memory.backend; the store does not read it, see memory stats)',
       type: 'string',
       choices: BACKENDS.map(b => b.value)
     },
     {
       name: 'path',
-      description: 'Storage path',
+      description: 'Directory of the memory store (saved as memory.persistPath)',
       type: 'string'
     },
+    // No defaults below: a value the user did not pass must not look passed.
     {
       name: 'cache-size',
-      description: 'Cache size in MB',
+      description: 'Cache size in MB (not read by the memory store; not saved)',
       type: 'number'
     },
     {
       name: 'hnsw-m',
-      description: 'HNSW M parameter',
-      type: 'number',
-      default: 16
+      description: 'HNSW M parameter (not read by the memory store; not saved)',
+      type: 'number'
     },
     {
       name: 'hnsw-ef',
-      description: 'HNSW ef parameter',
-      type: 'number',
-      default: 200
+      description: 'HNSW ef parameter (not read by the memory store; not saved)',
+      type: 'number'
     }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
@@ -1472,38 +1475,75 @@ const configureCommand: Command = {
       });
     }
 
-    const config = {
-      backend: backend || 'hybrid',
-      path: ctx.flags.path || './data/memory',
-      cacheSize: ctx.flags.cacheSize || 256,
-      hnsw: {
-        m: ctx.flags.hnswM || 16,
-        ef: ctx.flags.hnswEf || 200
-      }
-    };
+    // Save only what was passed: the memory store reads its location from
+    // memory.persistPath, and a default written here would move it. It has no
+    // backend selector (#5157), cache size or HNSW setting to read.
+    const unread = ([['cache-size', ctx.flags.cacheSize], ['hnsw-m', ctx.flags.hnswM], ['hnsw-ef', ctx.flags.hnswEf]] as const)
+      .filter(([, value]) => value !== undefined).map(([name]) => `--${name}`);
+    if (unread.length) {
+      output.printError(`${unread.join(', ')} ${unread.length === 1 ? 'is' : 'are'} not read by the memory store, so nothing was saved for ${unread.length === 1 ? 'it' : 'them'}.`);
+    }
+    const rawPath = ctx.flags.path;
+    if (rawPath !== undefined && (typeof rawPath !== 'string' || !rawPath.trim())) {
+      output.printError('--path needs a directory');
+      return { success: false, exitCode: 1 };
+    }
+    const persistPath = typeof rawPath === 'string' ? rawPath.trim() : undefined;
+    const updates: Array<[string, string]> = [];
+    if (persistPath) updates.push(['memory.persistPath', persistPath]);
+    if (backend) updates.push(['memory.backend', backend]);
+    if (updates.length === 0) {
+      if (!unread.length) output.printInfo('No setting given; nothing was changed. Pass --path or --backend.');
+      return unread.length ? { success: false, exitCode: 1 } : { success: true, data: { saved: {} } };
+    }
+
+    // The memory store resolves its config from the project root, not a subdirectory.
+    const root = anchorToProjectRoot(ctx.cwd);
+    const previousStore = path.join(resolveMemoryRoot(root), 'memory.db');
+    try {
+      for (const [key, value] of updates) configManager.set(root, key, value);
+    } catch (err) {
+      output.printError(`Could not save the memory configuration: ${err instanceof Error ? err.message : String(err)}`);
+      return { success: false, exitCode: 1 };
+    }
+    const configPath = configManager.getConfigPath() ?? path.join(root, 'claude-flow.config.json');
 
     output.writeln();
-    output.printInfo('Memory Configuration');
-    output.writeln();
-
     output.printTable({
       columns: [
         { key: 'setting', header: 'Setting', width: 20 },
-        { key: 'value', header: 'Value', width: 25 }
+        { key: 'value', header: 'Value', width: 40 }
       ],
-      data: [
-        { setting: 'Backend', value: config.backend },
-        { setting: 'Storage Path', value: config.path },
-        { setting: 'Cache Size', value: `${config.cacheSize} MB` },
-        { setting: 'HNSW M', value: config.hnsw.m },
-        { setting: 'HNSW ef', value: config.hnsw.ef }
-      ]
+      data: updates.map(([key, value]) => ({ setting: key, value }))
     });
-
     output.writeln();
-    output.printSuccess('Memory configuration updated');
+    output.printSuccess(`Saved to ${configPath}`);
 
-    return { success: true, data: config };
+    if (backend && backend !== DEFAULT_MEMORY_BACKEND) output.printWarning(memoryBackendNotAppliedMessage(backend));
+    if (persistPath) {
+      if (process.env.CLAUDE_FLOW_MEMORY_PATH?.trim()) {
+        output.printWarning('CLAUDE_FLOW_MEMORY_PATH is set and takes precedence over memory.persistPath.');
+      }
+      const nextStore = path.join(path.resolve(root, persistPath), 'memory.db');
+      const moved = path.resolve(previousStore) !== path.resolve(nextStore);
+      const next = existsSync(nextStore) ? '' : ` There is no store there yet: move ${path.basename(previousStore)} there, or run \`memory init\` to start an empty one.`;
+      if (moved && existsSync(previousStore)) {
+        output.printWarning(`Entries already stored in ${previousStore} are not moved; new commands use ${nextStore}.${next}`);
+      } else if (next) {
+        output.printInfo(`New commands use ${nextStore}. Run \`memory init\` to create it.`);
+      }
+    }
+
+    return {
+      success: unread.length === 0,
+      ...(unread.length ? { exitCode: 1 } : {}),
+      data: {
+        configPath,
+        ...(backend ? { backend, backendApplied: backend === DEFAULT_MEMORY_BACKEND } : {}),
+        ...(persistPath ? { path: persistPath } : {}),
+        ...(unread.length ? { notSaved: unread } : {}),
+      }
+    };
   }
 };
 
