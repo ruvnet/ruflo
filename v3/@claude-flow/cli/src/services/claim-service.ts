@@ -707,36 +707,47 @@ export class ClaimService extends EventEmitter {
       }
     }
 
-    // For each agent type, calculate average load
+    // For each agent type, compare each agent's load with the average.
+    // Load is the open (not completed) claims, as in claims_load, and only
+    // active claims move. An overloaded agent gives claims away only until it
+    // is down to the average, and a target takes them only while it is below
+    // the average, so a run never reverses the imbalance and running it again
+    // finds nothing to move.
     for (const agentType of agentTypes) {
       const typeLoads = Array.from(agentLoads.values()).filter(l => l.agentType === agentType);
-      const avgLoad = typeLoads.reduce((sum, l) => sum + l.utilization, 0) / typeLoads.length;
+      // Open claims per agent, updated as moves are planned.
+      const open = new Map(typeLoads.map(l => [l.agentId, l.claims.filter(c => c.status !== 'completed').length]));
+      const openOf = (l: AgentLoadInfo) => open.get(l.agentId)!;
+      const avgLoad = typeLoads.reduce((sum, l) => sum + openOf(l), 0) / typeLoads.length;
 
-      const overloaded = typeLoads.filter(l => l.utilization > avgLoad * 1.5);
-      const underloaded = typeLoads.filter(l => l.utilization < avgLoad * 0.5);
+      const overloaded = typeLoads.filter(l => openOf(l) > avgLoad * 1.5);
+      const underloaded = typeLoads.filter(l => openOf(l) < avgLoad * 0.5);
 
       // Generate suggestions
       for (const over of overloaded) {
         const lowProgressClaims = over.claims
-          .filter(c => c.progress < 25)
+          .filter(c => c.status === 'active' && c.progress < 25)
           .sort((a, b) => a.progress - b.progress);
 
         for (const claim of lowProgressClaims) {
-          const target = underloaded.find(u => u.claimCount < u.maxClaims);
-          if (target) {
-            // Count the move, so one target is not handed more than maxClaims.
-            target.claimCount++;
-            result.suggested.push({
-              issueId: claim.issueId,
-              currentOwner: claim.claimant,
-              suggestedOwner: {
-                type: 'agent',
-                agentId: target.agentId,
-                agentType: target.agentType,
-              },
-              reason: 'Load balancing: redistributing work across swarm',
-            });
-          }
+          if (openOf(over) <= Math.ceil(avgLoad)) break;
+          // The least-loaded target that is below the average and has room.
+          const target = underloaded
+            .filter(u => openOf(u) < avgLoad && openOf(u) < u.maxClaims)
+            .sort((a, b) => openOf(a) - openOf(b))[0];
+          if (!target) break;
+          open.set(over.agentId, openOf(over) - 1);
+          open.set(target.agentId, openOf(target) + 1);
+          result.suggested.push({
+            issueId: claim.issueId,
+            currentOwner: claim.claimant,
+            suggestedOwner: {
+              type: 'agent',
+              agentId: target.agentId,
+              agentType: target.agentType,
+            },
+            reason: 'Load balancing: redistributing work across swarm',
+          });
         }
       }
     }
