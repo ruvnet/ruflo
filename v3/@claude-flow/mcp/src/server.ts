@@ -635,6 +635,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     const context: ToolContext = {
       sessionId: this.currentSession?.id || 'unknown',
       requestId: request.id,
+      callerId: request.callerId,
       orchestrator: this.orchestrator,
       swarmCoordinator: this.swarmCoordinator,
     };
@@ -656,6 +657,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     const context: ToolContext = {
       sessionId: this.currentSession?.id || 'unknown',
       requestId: request.id,
+      callerId: request.callerId,
       orchestrator: this.orchestrator,
       swarmCoordinator: this.swarmCoordinator,
     };
