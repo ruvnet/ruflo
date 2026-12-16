@@ -6,6 +6,12 @@ import { existsSync, readFileSync } from 'node:fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// On Windows, never run a program found in the current directory (the opened
+// project) instead of PATH, in this process or its children. Same switch as
+// @claude-flow/cli's dist/src/runtime/exe-search.js; set inline because CLI
+// mode below loads dist/src/index.js without going through bin/cli.js.
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 // Walk up from ruflo/bin/ to find @claude-flow/cli in node_modules
 function findCliPath() {
   let dir = resolve(__dirname, '..');

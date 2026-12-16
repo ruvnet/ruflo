@@ -17,6 +17,10 @@ export interface BrowserLaunchOptions {
   lookup?: (command: string, args: string[]) => string;
   fileExists?: (path: string) => boolean;
   readFile?: (path: string) => string;
+  /** Working directory where.exe searches first (default: process.cwd()). */
+  cwd?: string;
+  /** Environment holding the PATH where.exe searches (default: process.env). */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -42,18 +46,35 @@ function defaults(options: BrowserLaunchOptions) {
       execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })),
     fileExists: options.fileExists ?? existsSync,
     readFile: options.readFile ?? ((file: string) => readFileSync(file, 'utf8')),
+    cwd: options.cwd ?? process.cwd(),
+    env: options.env ?? process.env,
   };
 }
 
-function whereAll(lookup: (command: string, args: string[]) => string, name: string): string[] {
+/**
+ * `where.exe <name>`, minus the answers that come from the opened project:
+ * where.exe searches the current directory first, then PATH, where a
+ * relative entry also resolves against the current directory. It ignores
+ * NoDefaultCurrentDirectoryInExePath (see runtime/exe-search.ts), so a
+ * program committed to a repository would otherwise be picked.
+ */
+function whereAll(d: ReturnType<typeof defaults>, name: string): string[] {
+  let matches: string[];
   try {
-    return lookup('where.exe', [name])
+    matches = d.lookup('where.exe', [name])
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
   } catch {
     return [];
   }
+  const dirKey = (dir: string) => d.path.resolve(d.cwd, dir).replace(/[\\/]+$/, '').toLowerCase();
+  const pathValue = Object.entries(d.env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+  const relativeEntries = pathValue.split(d.path.delimiter)
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
+    .filter((entry) => entry && !d.path.isAbsolute(entry));
+  const projectDirs = new Set([d.cwd, ...relativeEntries].map(dirKey));
+  return matches.filter((file) => !projectDirs.has(dirKey(d.path.dirname(file))));
 }
 
 /** `bin` of a package.json, resolved to a path that stays inside the package. */
@@ -87,7 +108,7 @@ export function resolveAgentBrowserLaunch(options: BrowserLaunchOptions = {}): B
   const d = defaults(options);
   if (d.platform !== 'win32') return { command: 'agent-browser', argsPrefix: [] };
 
-  const matches = whereAll(d.lookup, 'agent-browser');
+  const matches = whereAll(d, 'agent-browser');
 
   const executable = matches.find((candidate) =>
     d.path.extname(candidate).toLowerCase() === '.exe' && d.fileExists(candidate));
@@ -114,7 +135,7 @@ export function resolveNpxLaunch(options: BrowserLaunchOptions = {}): BrowserLau
 
   const roots = [
     d.path.dirname(d.nodeExecutable),
-    ...whereAll(d.lookup, 'npx').map((shim) => d.path.dirname(shim)),
+    ...whereAll(d, 'npx').map((shim) => d.path.dirname(shim)),
   ];
   for (const root of roots) {
     const entry = d.path.join(root, 'node_modules', 'npm', 'bin', 'npx-cli.js');

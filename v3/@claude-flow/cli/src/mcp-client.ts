@@ -8,6 +8,10 @@
  * containing hardcoded business logic. All business logic lives in MCP tool handlers.
  */
 
+// First: this module probes `agent-browser` while it loads, and bin/mcp-server.js
+// imports it before any code of its own runs. On Windows, never run a program
+// found in the current directory (the opened project) instead of PATH.
+import './runtime/exe-search.js';
 import type { MCPTool } from './mcp-tools/types.js';
 
 // Import MCP tool handlers from local package
