@@ -992,11 +992,11 @@ const chunkCommand: Command = {
   name: 'chunk',
   description: 'Chunk text for embedding with overlap',
   options: [
-    { name: 'text', short: 't', type: 'string', description: 'Text to chunk', required: true },
+    { name: 'text', short: 't', type: 'string', description: 'Text to chunk' },
+    { name: 'file', short: 'f', type: 'string', description: 'File to chunk (instead of --text)' },
     { name: 'max-size', short: 's', type: 'number', description: 'Max chunk size in chars', default: '512' },
     { name: 'overlap', short: 'o', type: 'number', description: 'Overlap between chunks', default: '50' },
     { name: 'strategy', type: 'string', description: 'Strategy: character, sentence, paragraph, token', default: 'sentence' },
-    { name: 'file', short: 'f', type: 'string', description: 'File to chunk (instead of text)' },
   ],
   examples: [
     { command: 'claude-flow embeddings chunk -t "Long text..." -s 256', description: 'Chunk with 256 char limit' },
@@ -1004,10 +1004,27 @@ const chunkCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const embeddings = await getEmbeddings();
-    const text = ctx.flags.text as string || '';
+    let text = ctx.flags.text as string || '';
     const maxSize = parseInt(ctx.flags.maxSize as string || '512', 10);
     const overlap = parseInt(ctx.flags.overlap as string || '50', 10);
     const strategy = ctx.flags.strategy as string || 'sentence';
+    const filePath = ctx.flags.file as string;
+
+    if (filePath) {
+      const fs = await import('fs');
+      const path = await import('path');
+      const fullPath = path.resolve(process.cwd(), filePath);
+      if (!fs.existsSync(fullPath)) {
+        output.printError(`File not found: ${fullPath}`);
+        return { success: false, exitCode: 1 };
+      }
+      text = fs.readFileSync(fullPath, 'utf-8');
+    }
+
+    if (!text) {
+      output.printError('Text is required. Use -t "text" or -f file.txt');
+      return { success: false, exitCode: 1 };
+    }
 
     output.writeln();
     output.writeln(output.bold('Document Chunking'));
