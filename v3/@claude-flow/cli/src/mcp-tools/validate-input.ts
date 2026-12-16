@@ -38,6 +38,17 @@ export function validateIdentifier(value: unknown, label: string): ValidationRes
 const PATH_TRAVERSAL_SEGMENT = /(?:^|[/\\])\.\.(?:$|[/\\])/;
 const PATH_SHELL_META = /[;&|`$(){}[\]<>!#]/;
 
+/**
+ * A path that starts with two separators is a UNC path (`\\host\share`,
+ * `//host/share`) or a Win32 device or long path (`\\.\`, `\\?\`). On Windows,
+ * opening, stat-ing or resolving one makes the OS connect to that host over
+ * SMB and offer the user's credentials, so tool input naming one is refused
+ * from the string alone, before any filesystem call.
+ */
+export function isNetworkOrDevicePath(value: string): boolean {
+  return /^[\\/]{2}/.test(value);
+}
+
 export function validatePath(value: unknown, label: string): ValidationResult {
   if (typeof value !== 'string' || value.length === 0) {
     return { valid: false, sanitized: '', error: `${label} must be a non-empty string` };
@@ -52,4 +63,17 @@ export function validatePath(value: unknown, label: string): ValidationResult {
     return { valid: false, sanitized: '', error: `${label} contains shell metacharacters` };
   }
   return { valid: true, sanitized: value.replace(/\\/g, '/') };
+}
+
+/**
+ * validatePath for a path the tool itself opens, lists or stats: it also
+ * refuses a network or device path. validatePath alone accepts UNC paths
+ * (#2352: hook events name files of a project that lives on a network share).
+ */
+export function validateLocalPath(value: unknown, label: string): ValidationResult {
+  const v = validatePath(value, label);
+  if (v.valid && isNetworkOrDevicePath(v.sanitized)) {
+    return { valid: false, sanitized: '', error: `${label} must not be a network or device path` };
+  }
+  return v;
 }

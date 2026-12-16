@@ -12,6 +12,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { isNonProjectDir } from '@claude-flow/cli-core/mcp-tools/types';
 import { getProjectCwd } from './types.js';
 import { existingFileIsEncrypted } from '../fs-secure.js';
+import { isNetworkOrDevicePath } from './validate-input.js';
 
 function lstatOrNull(p: string) {
   try { return lstatSync(p); } catch { return null; }
@@ -22,6 +23,17 @@ function projectRoot(): string | null {
   // A server started in a home or filesystem root has no project to contain
   // writes to; "inside the root" would mean the whole home directory.
   return isNonProjectDir(root) ? null : root;
+}
+
+/**
+ * Resolve tool input against the project root without touching the
+ * filesystem, or null when it resolves to a network or device path (see
+ * isNetworkOrDevicePath): those are refused before any lstat or realpath.
+ * Callers refuse such input itself first.
+ */
+function resolveLocal(root: string, p: string): string | null {
+  const abs = resolve(root, p);
+  return isNetworkOrDevicePath(abs) && !isNetworkOrDevicePath(root) ? null : abs;
 }
 
 function insideRoot(root: string, target: string): boolean {
@@ -59,11 +71,12 @@ function isProtectedWrite(root: string, target: string): boolean {
  * `extensions`, when given, lists the allowed lower-case file extensions.
  */
 export function containedWritePath(p: string, extensions?: readonly string[]): string | null {
-  if (!p || p.includes('\0')) return null;
+  if (!p || p.includes('\0') || isNetworkOrDevicePath(p)) return null;
   try {
     const root = projectRoot();
     if (!root) return null;
-    const abs = resolve(root, p);
+    const abs = resolveLocal(root, p);
+    if (!abs) return null;
     if (extensions && !extensions.includes(extname(abs).toLowerCase())) return null;
     const target = join(realpathSync(dirname(abs)), basename(abs));
     if (!insideRoot(root, target) || isProtectedWrite(root, target)) return null;
@@ -92,11 +105,12 @@ export function mayReplaceWithExport(target: string, isOwnExport: (parsed: unkno
 
 /** Resolve a caller-named input file inside the project: a regular file, not a symlink. */
 export function containedReadPath(p: string): string | null {
-  if (!p || p.includes('\0')) return null;
+  if (!p || p.includes('\0') || isNetworkOrDevicePath(p)) return null;
   try {
     const root = projectRoot();
     if (!root) return null;
-    const abs = resolve(root, p);
+    const abs = resolveLocal(root, p);
+    if (!abs) return null;
     const existing = lstatOrNull(abs);
     if (!existing || existing.isSymbolicLink() || !existing.isFile()) return null;
     const target = realpathSync(abs);
@@ -118,6 +132,7 @@ const SQLITE_HEADER = 'SQLite format 3\0';
  */
 export function dbPathError(p: string): string | null {
   if (p.includes('\0')) return 'dbPath contains a null byte';
+  if (isNetworkOrDevicePath(p)) return 'dbPath must not be a network or device path';
   if (!DB_EXTENSIONS.includes(extname(p).toLowerCase())) {
     return `dbPath must end in ${DB_EXTENSIONS.join(', ')}`;
   }
