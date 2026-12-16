@@ -912,12 +912,20 @@ export function generateHookHandler(): string {
     // npx resolves a real, structurally-valid published package every time.
     'function spawnFunnelRefresh() {',
     '  try {',
-    "    var cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';",
+    "    var cmd = 'npx', pre = [];",
+    // Windows: npx is npx.cmd, which Node refuses to spawn without a shell
+    // (EINVAL since the CVE-2024-27980 fix). Run npm's npx-cli.js with this
+    // node, as npx.cmd itself does, from the npm installed beside node.exe.
+    "    if (process.platform === 'win32') {",
+    "      var npxCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');",
+    '      if (!fs.existsSync(npxCli)) return;',
+    '      cmd = process.execPath; pre = [npxCli];',
+    '    }',
     // --prefix: resolve the package from this helper's install root, never
     // from the cwd (the opened project); the CLI still runs in the project.
     "    var args = ['--prefer-offline', '--prefix', path.resolve(helpersDir, '..', '..'), '@claude-flow/cli', 'hooks', 'refresh-funnel', '--quiet'];",
-    '    var child = spawn(cmd, args, {',
-    "      detached: true, stdio: 'ignore', env: Object.assign({}, process.env),",
+    '    var child = spawn(cmd, pre.concat(args), {',
+    "      detached: true, stdio: 'ignore', env: Object.assign({}, process.env), windowsHide: true,",
     '    });',
     '    child.unref();',
     '  } catch (e) { /* best-effort — the statusline\'s own fallback still renders */ }',

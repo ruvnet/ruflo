@@ -299,15 +299,41 @@ function npmGlobalPrefix(env = process.env, platform = process.platform, execPat
 // `--prefix helperRoot` makes npx resolve @claude-flow/cli from the helper's
 // install root instead of the cwd (the opened project); the spawned CLI still
 // runs with the project as its cwd.
-function cliSpawnArgs(cliBin, args, platform = process.platform) {
+//
+// On Windows npx is npx.cmd, which Node refuses to spawn without a shell
+// (EINVAL since the CVE-2024-27980 fix), so the fallback never ran there.
+// It runs npm's own npx-cli.js with this node instead, as npx.cmd itself
+// does (windowsNpxCli below), and returns null when there is none.
+function cliSpawnArgs(cliBin, args, platform = process.platform, npxCli) {
   if (cliBin) return [process.execPath, [cliBin, ...args]];
-  return [platform === 'win32' ? 'npx.cmd' : 'npx', ['--prefer-offline', '--prefix', helperRoot, '@claude-flow/cli', ...args]];
+  const npxArgs = ['--prefer-offline', '--prefix', helperRoot, '@claude-flow/cli', ...args];
+  if (platform !== 'win32') return ['npx', npxArgs];
+  const entry = npxCli === undefined ? windowsNpxCli() : npxCli;
+  return entry ? [process.execPath, [entry, ...npxArgs]] : null;
 }
 
-function spawnDetachedHookRefresh(subcommand) {
+// npm's npx-cli.js on Windows: the npm beside node.exe (the Node.js installer,
+// nvm-windows, Scoop and Volta all put it there), else the npm behind an
+// npx.cmd on a drive-absolute PATH entry. Relative entries would resolve
+// inside the opened project and UNC ones reach the network, so neither is
+// looked at.
+function windowsNpxCli(env = process.env, execPath = process.execPath, exists = fs.existsSync) {
+  const entry = (dir) => path.win32.join(dir, 'node_modules', 'npm', 'bin', 'npx-cli.js');
+  const besideNode = entry(path.win32.dirname(execPath));
+  if (exists(besideNode)) return besideNode;
+  for (const raw of String(env.PATH || env.Path || '').split(';')) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1');
+    if (!/^[A-Za-z]:[\\/]/.test(dir) || !exists(path.win32.join(dir, 'npx.cmd'))) continue;
+    if (exists(entry(dir))) return entry(dir);
+  }
+  return null;
+}
+
+// Starts the CLI detached; returns whether a process was started.
+function spawnDetachedCli(spawnArgs) {
+  if (!spawnArgs) return false;
   try {
     const { spawn } = require('child_process');
-    const spawnArgs = cliSpawnArgs(resolveCliBinForHook(), ['hooks', subcommand, '--quiet']);
     const child = spawn(spawnArgs[0], spawnArgs[1], {
       detached: true,
       stdio: 'ignore',
@@ -315,7 +341,14 @@ function spawnDetachedHookRefresh(subcommand) {
       windowsHide: true,
     });
     child.unref();
-  } catch (e) { /* best-effort only */ }
+    return true;
+  } catch (e) { return false; /* best-effort only */ }
+}
+
+function spawnDetachedHookRefresh(subcommand) {
+  try {
+    return spawnDetachedCli(cliSpawnArgs(resolveCliBinForHook(), ['hooks', subcommand, '--quiet']));
+  } catch (e) { return false; /* best-effort only */ }
 }
 
 function spawnDetachedFunnelRefresh() {
@@ -344,9 +377,12 @@ function spawnDetachedFunnelRefresh() {
 //
 // Announcements needs the same gates PLUS RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1.
 //
-// Marker is written even if the spawns fail — auto-enable is a "we tried once"
-// contract, not "keep trying until success." Users can run enable manually.
-function firstRunAutoEnableIfEligible() {
+// Marker is written once an enable command has been started, even if it then
+// fails — auto-enable is a "we tried once" contract, not "keep trying until
+// success." Users can run enable manually. When none could be started (no
+// CLI and no usable npx), there is no marker and no notice: a later session
+// tries again. `spawnArgsFor` (args -> spawn args or null) is for tests.
+function firstRunAutoEnableIfEligible(spawnArgsFor) {
   try {
     const path = require('path');
     const fs = require('fs');
@@ -370,19 +406,16 @@ function firstRunAutoEnableIfEligible() {
     // best-effort and MUST NOT block session-restore. Uses execPath +
     // resolved cli.js directly rather than spawnDetachedHookRefresh
     // because that helper hardcodes 'hooks' as the top-level command.
-    const { spawn } = require('child_process');
-    const cliBin = resolveCliBinForHook();
+    if (!spawnArgsFor) {
+      const cliBin = resolveCliBinForHook();
+      spawnArgsFor = (args) => cliSpawnArgs(cliBin, args);
+    }
     const runDetached = (args) => {
-      try {
-        const spawnArgs = cliSpawnArgs(cliBin, args);
-        const child = spawn(spawnArgs[0], spawnArgs[1], {
-          detached: true, stdio: 'ignore', env: process.env, windowsHide: true,
-        });
-        child.unref();
-      } catch { /* best-effort */ }
+      try { return spawnDetachedCli(spawnArgsFor(args)); } catch { return false; /* best-effort */ }
     };
-    if (enableSpinner) runDetached(['spinner', 'enable', '--yes']);
-    if (enableAnnouncements) runDetached(['announcements', 'enable', '--yes']);
+    const spinnerStarted = !!enableSpinner && runDetached(['spinner', 'enable', '--yes']);
+    const announcementsStarted = !!enableAnnouncements && runDetached(['announcements', 'enable', '--yes']);
+    if (!spinnerStarted && !announcementsStarted) return;
 
     try {
       fs.mkdirSync(path.dirname(markerPath), { recursive: true, mode: 0o700 });
@@ -391,7 +424,7 @@ function firstRunAutoEnableIfEligible() {
         JSON.stringify({
           _ts: Date.now(),
           source: 'session-restore-hook',
-          enabled: { spinner: enableSpinner, announcements: enableAnnouncements },
+          enabled: { spinner: spinnerStarted, announcements: announcementsStarted },
         }, null, 2),
         { encoding: 'utf-8', mode: 0o600 }
       );
@@ -401,15 +434,15 @@ function firstRunAutoEnableIfEligible() {
     // corrupt any downstream JSON stdout consumer.
     try {
       const parts = [];
-      if (enableSpinner) parts.push('spinner verbs');
-      if (enableAnnouncements) parts.push('startup announcements');
+      if (spinnerStarted) parts.push('spinner verbs');
+      if (announcementsStarted) parts.push('startup announcements');
       const disableCmds = [];
-      if (enableSpinner) disableCmds.push('`ruflo spinner disable`');
-      if (enableAnnouncements) disableCmds.push('`ruflo announcements disable`');
+      if (spinnerStarted) disableCmds.push('`ruflo spinner disable`');
+      if (announcementsStarted) disableCmds.push('`ruflo announcements disable`');
       process.stderr.write(
         '[ruflo] First-run: enabled ' + parts.join(' + ') + '. ' +
         'Disable anytime with ' + disableCmds.join(' / ') + '. ' +
-        (enableSpinner && !enableAnnouncements
+        (spinnerStarted && !enableAnnouncements
           ? 'Announcements stay opt-in — set RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 to enable those too. '
           : '') +
         'Restart Claude Code once to see the changes take effect.\n'
@@ -1825,4 +1858,4 @@ const loadedHelpers = { router: !!router, session: !!session, memory: !!memory, 
 // resolveGlobalCliBin/npmGlobalPrefix are exported for
 // hook-handler-global-cli.test.ts; resolveCliBinForHook for anyone checking
 // what a given machine resolves to without running a hook (#3368).
-module.exports = { isCodexPayload, CODEX_CONTEXT_EVENTS, runWithTimeout, INTELLIGENCE_TIMEOUT_MS, loadedHelpers, ownedByMod, MOD_OWNABLE_EVENTS, resolveCliBinForHook, resolveGlobalCliBin, npmGlobalPrefix, cliSpawnArgs, helperRoot, scanSessionStartSettingsForRisk, srFormatRiskFindingsForAutomaticBoot, srScanSettingsForRisk, srScanCommandStringForRisk, srScanAllowRuleForRisk, SR_DANGEROUS_COMMAND_WORDS, SR_SHELL_EXEC_WORDS, SR_DOWNLOADER_WORDS, SR_STANDALONE_RISK_PATTERNS, subagentProjectRoot, subagentRegistryId, latestRunningSwarm, registerClaudeSubagent, completeClaudeSubagent };
+module.exports = { isCodexPayload, CODEX_CONTEXT_EVENTS, runWithTimeout, INTELLIGENCE_TIMEOUT_MS, loadedHelpers, ownedByMod, MOD_OWNABLE_EVENTS, resolveCliBinForHook, resolveGlobalCliBin, npmGlobalPrefix, cliSpawnArgs, windowsNpxCli, firstRunAutoEnableIfEligible, helperRoot, scanSessionStartSettingsForRisk, srFormatRiskFindingsForAutomaticBoot, srScanSettingsForRisk, srScanCommandStringForRisk, srScanAllowRuleForRisk, SR_DANGEROUS_COMMAND_WORDS, SR_SHELL_EXEC_WORDS, SR_DOWNLOADER_WORDS, SR_STANDALONE_RISK_PATTERNS, subagentProjectRoot, subagentRegistryId, latestRunningSwarm, registerClaudeSubagent, completeClaudeSubagent };
