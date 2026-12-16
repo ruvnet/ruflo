@@ -2324,6 +2324,16 @@ interface EmbeddingModel {
   /** Which model produced the vectors (ADR-527 checks it against the agent centroids). */
   modelId?: string;
   /**
+   * #5412: some function models (agentic-flow's ReasoningBank) silently
+   * substitute a hash vector internally when their own model failed to load,
+   * without throwing — `model`'s output alone can't tell the two apart.
+   * Checked AFTER each `model(text)` call, never cached, since the backend
+   * can change between calls (e.g. the first call triggers a failed load).
+   * Omitted for models that are always a real embedder (transformers.js,
+   * ruvector), which keep reporting 'onnx' as before.
+   */
+  backendOf?: () => 'onnx' | 'mock';
+  /**
    * ADR-454: distinguishes a hash-fallback state that's legitimately
    * permanent (no transformers package importable at all) from one caused
    * by an environmental/fixable failure (EACCES, ENOSPC, a transient
@@ -2335,6 +2345,24 @@ interface EmbeddingModel {
 
 /** ADR-454: minimum interval before a 'retryable' degraded state re-attempts real init. */
 const MODEL_INIT_RETRY_INTERVAL_MS = 60_000;
+
+/**
+ * #5412: agentic-flow's ReasoningBank silently substitutes a hash vector for
+ * `computeEmbedding()`'s output (no throw) when its own transformer model
+ * failed to load — `isSemanticEmbedding()` is the only way to tell which one
+ * the LAST call actually produced. Exported (rather than inlined where it's
+ * used) so it can be unit-tested without needing the real or a mocked
+ * `agentic-flow/reasoningbank` module to be importable.
+ *
+ * Feature-detects `isSemanticEmbedding` itself: an older agentic-flow build
+ * that doesn't export it can't report its kind, so this preserves the
+ * pre-#5412 behavior (assume 'onnx') for that build rather than guessing 'mock'.
+ */
+export function reasoningBankBackend(reasoningBank: {
+  isSemanticEmbedding?: () => boolean;
+}): 'onnx' | 'mock' {
+  return reasoningBank.isSemanticEmbedding ? (reasoningBank.isSemanticEmbedding() ? 'onnx' : 'mock') : 'onnx';
+}
 
 /**
  * State of the LOCAL embedding chain only (transformers.js / agentic-flow /
@@ -2613,6 +2641,11 @@ async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()):
         tokenizer: null,
         dimensions: 384,
         modelId: 'agentic-flow/all-MiniLM-L6-v2',
+        // #5412: reasoningBank.computeEmbedding() falls back to a hash vector
+        // internally (no throw) when its own model failed to load. Without
+        // this, generateLocalEmbedding() always reported 'onnx' for this
+        // branch regardless of what was actually returned.
+        backendOf: () => reasoningBankBackend(reasoningBank),
       };
       lastLocalEmbeddingFailure = null;
 
@@ -2818,7 +2851,7 @@ export async function generateLocalEmbedding(
           dimensions: embedding.length,
           model: 'onnx',
           ...(state.modelId ? { modelId: state.modelId } : {}),
-          backend: 'onnx'
+          backend: state.backendOf ? state.backendOf() : 'onnx'
         };
       }
     } catch {

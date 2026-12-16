@@ -63,6 +63,11 @@ declare module 'agentic-flow/reasoningbank' {
   export function computeEmbedding(text: string): Promise<Float32Array>;
   export function cosineSimilarity(a: number[], b: number[]): number;
   export function clearEmbeddingCache(): void;
+  /** #5412: true once the real transformer model has produced this process's embeddings; false after a hash-fallback. */
+  export function isSemanticEmbedding(): boolean;
+  /** #5412: 'local' (real model) | 'hash' (fallback) | null before the first embedding call. */
+  export function getEmbeddingKind(): 'local' | 'hash' | null;
+  export function resetEmbeddingBackend(): void;
   export function containsPII(text: string): boolean;
   export function scrubPII(text: string): string;
   export function scrubMemory(text: string): string;
