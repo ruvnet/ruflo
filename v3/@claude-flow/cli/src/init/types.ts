@@ -59,7 +59,10 @@ export interface HooksConfig {
   teammateIdle: boolean;
   /** Enable TaskCompleted hooks (agent teams pattern learning) */
   taskCompleted: boolean;
-  /** Hook timeout in milliseconds */
+  /**
+   * Timeout of the PreToolUse (pre-bash) hook, in seconds as Claude Code reads
+   * it. 1000 or more is read as milliseconds, the unit this field used to have.
+   */
   timeout: number;
   /** Continue on hook error */
   continueOnError: boolean;
@@ -416,7 +419,7 @@ export const DEFAULT_INIT_OPTIONS: InitOptions = {
     notification: true,
     teammateIdle: true,
     taskCompleted: true,
-    timeout: 5000,
+    timeout: 5,
     continueOnError: true,
   },
   skills: {

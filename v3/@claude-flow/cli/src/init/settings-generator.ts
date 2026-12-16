@@ -5,7 +5,7 @@
 
 import type { InitOptions, HooksConfig, PlatformInfo } from './types.js';
 import { detectPlatform } from './types.js';
-import { AUTO_MEMORY_HOOK_TIMEOUT_S, helperHookCommand, helperScopeFor, helperStatusLineCommand, type HelperScope } from './helper-commands.js';
+import { AUTO_MEMORY_HOOK_TIMEOUT_S, helperHookCommand, hookTimeoutSeconds, helperScopeFor, helperStatusLineCommand, type HelperScope } from './helper-commands.js';
 
 /**
  * Generate the complete settings.json content
@@ -216,6 +216,10 @@ function generateStatusLineConfig(options: InitOptions): object {
 function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
   const hooks: Record<string, unknown[]> = {};
 
+  // Every `timeout` below is in seconds, the unit Claude Code reads (#4058). They
+  // are a backstop: hook-handler.cjs already exits on its own after 5 s, but not
+  // when it is stuck in synchronous work.
+
   // Node.js scripts handle errors internally via try/catch.
   // No shell-level error suppression needed (2>/dev/null || true breaks Windows).
 
@@ -228,7 +232,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('pre-bash', scope),
-            timeout: config.timeout,
+            timeout: hookTimeoutSeconds(config.timeout, 5),
             // Claude Code 2.1.295+: if the safety gate can't start, times out or
             // exits with an unexpected code, block the command instead of letting
             // it run. Older versions ignore the key.
@@ -248,7 +252,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('post-edit', scope),
-            timeout: 10000,
+            timeout: 10,
           },
         ],
       },
@@ -263,7 +267,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('route', scope),
-            timeout: 10000,
+            timeout: 10,
           },
         ],
       },
@@ -278,7 +282,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-restore', scope),
-            timeout: 15000,
+            timeout: 15,
           },
           {
             type: 'command',
@@ -298,7 +302,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-end', scope),
-            timeout: 10000,
+            timeout: 10,
           },
         ],
       },
@@ -330,7 +334,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-end', scope),
-            timeout: 5000,
+            timeout: 5,
           },
         ],
       },
@@ -340,7 +344,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-end', scope),
-            timeout: 6000,
+            timeout: 6,
           },
         ],
       },
@@ -354,7 +358,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
         {
           type: 'command',
           command: hookHandlerCmd('subagent-start', scope),
-          timeout: 5000,
+          timeout: 5,
         },
       ],
     },
@@ -366,7 +370,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
         {
           type: 'command',
           command: hookHandlerCmd('subagent-stop', scope),
-          timeout: 5000,
+          timeout: 5,
         },
       ],
     },
