@@ -14,7 +14,8 @@ import {
   resolveDaemonProjectRoot,
   writeDaemonStopMarker,
 } from '../services/daemon-autostart.js';
-import { spawn, execFile, fork } from 'child_process';
+import { listProcessesMatching, type ProcessEntry } from '../services/process-list.js';
+import { spawn, execFile, execFileSync, fork } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve, isAbsolute } from 'path';
 import { homedir } from 'os';
@@ -458,7 +459,7 @@ export function resolveWorkspaceFlag(raw: unknown): string | null {
 
 /**
  * #1914: True when a process command line (from `ps -eo command` on POSIX or
- * the tasklist Window Title column on Windows) belongs to a daemon started
+ * Win32_Process.CommandLine on Windows) belongs to a daemon started
  * for `workspaceRoot`. The launcher (`startBackgroundDaemon`) always appends
  * `--workspace <root>` as the FINAL argv entry, so an exact trailing match
  * after stripping trailing whitespace/quotes is unambiguous — even for
@@ -469,20 +470,23 @@ export function resolveWorkspaceFlag(raw: unknown): string | null {
  * via the PID file.
  */
 export function daemonCommandLineBelongsToWorkspace(commandLine: string, workspaceRoot: string): boolean {
-  return commandLine.replace(/[\s"']+$/u, '').endsWith(`--workspace ${workspaceRoot}`);
+  const line = commandLine.replace(/[\s"']+$/u, '');
+  // Windows quotes an argument that contains spaces: --workspace "C:\a b".
+  return line.endsWith(`--workspace ${workspaceRoot}`) || line.endsWith(`--workspace "${workspaceRoot}`);
 }
 
 /**
  * #2356: extract the workspace root from a daemon process command line for the
  * global `daemon status --all` view. The launcher always appends
  * `--workspace <root>` as the FINAL argv entry (see startBackgroundDaemon), so
- * we capture everything after it to end-of-line and strip trailing quotes.
+ * we capture everything after it to end-of-line and strip the quotes Windows
+ * puts around a path that contains spaces.
  * Returns null for pre-#1914 daemons that never stamped a workspace.
  */
 export function extractWorkspaceFromDaemonLine(commandLine: string): string | null {
   const m = commandLine.match(/--workspace\s+(.+?)\s*$/u);
   if (!m) return null;
-  const ws = m[1].replace(/["']+$/u, '').trim();
+  const ws = m[1].replace(/["']+$/u, '').replace(/^"/u, '').trim();
   return ws.length > 0 ? ws : null;
 }
 
@@ -739,15 +743,22 @@ const stopCommand: Command = {
  * are never candidates. Each daemon gets SIGTERM first — its own shutdown
  * handler cancels in-flight headless Claude process groups and removes its
  * PID file — with a SIGKILL fallback for daemons that don't exit within 2s.
+ * On Windows each daemon's process tree is ended at once (see
+ * terminateDaemonProcess).
  * Only ruflo-owned registry entries (each workspace's daemon.pid) are removed.
+ *
+ * `scan` exists for tests only; real callers use the default.
  */
-async function stopAllDaemons(quiet: boolean): Promise<CommandResult> {
+export async function stopAllDaemons(
+  quiet: boolean,
+  scan: () => Promise<RunningDaemon[]> = scanRunningDaemons,
+): Promise<CommandResult> {
   // Stop any in-process daemon plus this workspace's tracked daemon first,
   // matching plain `daemon stop` semantics for the current directory.
   try { await stopDaemon(); } catch { /* not running in-process */ }
   await killBackgroundDaemon(resolveDaemonProjectRoot(process.cwd()));
 
-  const daemons = await scanRunningDaemons();
+  const daemons = await scan();
   if (daemons.length === 0) {
     if (!quiet) {
       output.printInfo('No ruflo daemons are running in any workspace.');
@@ -760,13 +771,7 @@ async function stopAllDaemons(quiet: boolean): Promise<CommandResult> {
 
   for (const d of daemons) {
     try {
-      if (isWin) {
-        const { execFileSync } = await import('child_process');
-        // /t terminates the daemon's child tree too (no /f: graceful first).
-        execFileSync('taskkill', ['/pid', String(d.pid), '/t'], { encoding: 'utf-8', timeout: 5000 });
-      } else {
-        process.kill(d.pid, 'SIGTERM');
-      }
+      terminateDaemonProcess(d.pid);
       // #4654: keep each stopped workspace stopped until an explicit start.
       if (d.workspace) writeDaemonStopMarker(d.workspace);
       stopped++;
@@ -777,7 +782,7 @@ async function stopAllDaemons(quiet: boolean): Promise<CommandResult> {
   }
 
   // Give SIGTERM handlers time to reap children and clean up, then
-  // force-kill anything still alive (POSIX; taskkill /t already recursed).
+  // force-kill anything still alive (POSIX; Windows already ended the tree).
   await new Promise((r) => setTimeout(r, 2000));
   for (const d of daemons) {
     if (!isWin && isProcessRunning(d.pid)) {
@@ -881,111 +886,66 @@ async function killBackgroundDaemon(projectRoot: string): Promise<boolean> {
 }
 
 /**
- * Kill stale daemon processes not tracked by the PID file (#1551, #1857).
- * Uses `ps` on POSIX and `tasklist` on Windows to find all daemon
- * processes for this project and kill them.
+ * The running processes that identify themselves as ruflo daemons: argv holds
+ * `daemon start --foreground` plus a claude-flow marker. Rejects when the
+ * process table cannot be read.
  */
-async function killStaleDaemons(projectRoot: string, quiet: boolean): Promise<void> {
-  if (process.platform === 'win32') {
-    return killStaleDaemonsWindows(projectRoot, quiet);
-  }
-  return killStaleDaemonsPosix(projectRoot, quiet);
+async function listDaemonProcesses(): Promise<ProcessEntry[]> {
+  const procs = await listProcessesMatching('daemon start --foreground');
+  return procs.filter((p) => p.commandLine.includes('claude-flow') || p.commandLine.includes('@claude-flow/cli'));
 }
 
-async function killStaleDaemonsPosix(projectRoot: string, quiet: boolean): Promise<void> {
-  try {
-    const { execFileSync } = await import('child_process');
-    const psOutput = execFileSync('ps', ['-eo', 'pid,command'], { encoding: 'utf-8', timeout: 5000 });
-    const lines = psOutput.split('\n');
-    const currentPid = process.pid;
-    const trackedPid = getBackgroundDaemonPid(projectRoot);
-    // #1914: only ever reap daemons belonging to THIS workspace (ADR-014).
-    const resolvedRoot = resolve(projectRoot);
-    let killed = 0;
-
-    for (const line of lines) {
-      if (!line.includes('daemon start --foreground')) continue;
-      if (!line.includes('claude-flow') && !line.includes('@claude-flow/cli')) continue;
-      // #1914: skip daemons from other workspaces (or pre-#1914 versions that
-      // didn't stamp --workspace — let `daemon stop` handle those via PID file).
-      if (!daemonCommandLineBelongsToWorkspace(line, resolvedRoot)) continue;
-      const pidStr = line.trim().split(/\s+/)[0];
-      const pid = parseInt(pidStr, 10);
-      if (isNaN(pid) || pid === currentPid || pid === trackedPid) continue;
-      if (!isProcessRunning(pid)) continue;
-      try {
-        process.kill(pid, 'SIGTERM');
-        killed++;
-        if (!quiet) {
-          output.printWarning(`Killed stale daemon process (PID: ${pid})`);
-        }
-      } catch { /* ignore — may have exited between check and kill */ }
-    }
-
-    if (killed > 0 && !quiet) {
-      output.printInfo(`Cleaned up ${killed} stale daemon process(es)`);
-    }
-  } catch {
-    // ps not available or failed — skip stale cleanup
+/**
+ * Stop one daemon process. POSIX sends SIGTERM so the daemon's own shutdown
+ * runs. On Windows a detached, windowless daemon has no signal it can handle,
+ * and `taskkill` without /f refuses it ("can only be terminated forcefully"),
+ * so /f is required; /t also ends the daemon's headless workers.
+ */
+function terminateDaemonProcess(pid: number): void {
+  if (process.platform === 'win32') {
+    execFileSync('taskkill', ['/pid', String(pid), '/t', '/f'], {
+      encoding: 'utf-8', timeout: 10_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } else {
+    process.kill(pid, 'SIGTERM');
   }
 }
 
 /**
- * #1857: Windows replacement for the POSIX `ps -eo pid,command` path.
- * Uses `tasklist /v /fo csv` which returns CSV with the full Window
- * Title column (last field) — Node-spawned daemon processes carry
- * their command line there. Best-effort like the POSIX path: any
- * tooling failure (tasklist missing, parse error, etc.) is swallowed
- * silently so cleanup doesn't break daemon start.
+ * Kill stale daemon processes not tracked by the PID file (#1551, #1857).
+ * Only daemons stamped with THIS workspace are touched (#1914, ADR-014).
+ * Best-effort: when the process table cannot be read, cleanup is skipped so
+ * it never breaks daemon start.
  */
-async function killStaleDaemonsWindows(projectRoot: string, quiet: boolean): Promise<void> {
+async function killStaleDaemons(projectRoot: string, quiet: boolean): Promise<void> {
+  let daemons: ProcessEntry[];
   try {
-    const { execFileSync } = await import('child_process');
-    // /v includes the Window Title; /fo csv uses comma-separated quoted fields
-    const out = execFileSync('tasklist', ['/v', '/fo', 'csv', '/nh'], { encoding: 'utf-8', timeout: 5000 });
-    const lines = out.split(/\r?\n/);
-    const currentPid = process.pid;
-    const trackedPid = getBackgroundDaemonPid(projectRoot);
-    // #1914: only ever reap daemons belonging to THIS workspace (ADR-014).
-    const resolvedRoot = resolve(projectRoot);
-    let killed = 0;
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      // Match daemon command line markers — the Window Title field
-      // typically holds the full invocation. Skip rows that aren't ours.
-      if (!line.includes('daemon start --foreground')) continue;
-      if (!line.includes('claude-flow') && !line.includes('@claude-flow/cli')) continue;
-      // #1914: skip daemons from other workspaces (or pre-#1914 versions).
-      if (!daemonCommandLineBelongsToWorkspace(line, resolvedRoot)) continue;
-
-      // Parse CSV: tasklist quotes each field, so split on `","`
-      const fields = line.split(/","/).map(f => f.replace(/^"|"$/g, ''));
-      // fields[0] = Image Name, fields[1] = PID, …
-      const pidStr = fields[1];
-      const pid = parseInt(pidStr ?? '', 10);
-      if (isNaN(pid) || pid === currentPid || pid === trackedPid) continue;
-      if (!isProcessRunning(pid)) continue;
-
-      try {
-        // taskkill is the Windows equivalent of kill — /pid <n> /f forces.
-        // Use SIGTERM-equivalent (no /f) first; the daemon's signal handler
-        // catches and cleans up; force-kill is the next start's job.
-        execFileSync('taskkill', ['/pid', String(pid), '/t'], { encoding: 'utf-8', timeout: 5000 });
-        killed++;
-        if (!quiet) {
-          output.printWarning(`Killed stale daemon process (PID: ${pid})`);
-        }
-      } catch { /* taskkill failed — process may have exited; ignore */ }
-    }
-
-    if (killed > 0 && !quiet) {
-      output.printInfo(`Cleaned up ${killed} stale daemon process(es)`);
-    }
+    daemons = await listDaemonProcesses();
   } catch {
-    // tasklist not available or failed — skip stale cleanup. Defensive
-    // shape matches the POSIX path. Not tested on Windows by the
-    // maintainer; please report regressions on the issue tracker.
+    return;
+  }
+  const currentPid = process.pid;
+  const trackedPid = getBackgroundDaemonPid(projectRoot);
+  const resolvedRoot = resolve(projectRoot);
+  let killed = 0;
+
+  for (const { pid, commandLine } of daemons) {
+    // #1914: skip daemons from other workspaces (or pre-#1914 versions that
+    // didn't stamp --workspace — let `daemon stop` handle those via PID file).
+    if (!daemonCommandLineBelongsToWorkspace(commandLine, resolvedRoot)) continue;
+    if (pid === currentPid || pid === trackedPid) continue;
+    if (!isProcessRunning(pid)) continue;
+    try {
+      terminateDaemonProcess(pid);
+      killed++;
+      if (!quiet) {
+        output.printWarning(`Killed stale daemon process (PID: ${pid})`);
+      }
+    } catch { /* ignore — may have exited between check and kill */ }
+  }
+
+  if (killed > 0 && !quiet) {
+    output.printInfo(`Cleaned up ${killed} stale daemon process(es)`);
   }
 }
 
@@ -1052,42 +1012,24 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
+/** A running ruflo daemon and the workspace stamped in its argv. */
+export interface RunningDaemon {
+  pid: number;
+  workspace: string | null;
+}
+
 /**
- * #2356: enumerate every running ruflo daemon across ALL workspaces. Reuses
- * the same `ps`/`tasklist` scan as killStaleDaemons but, instead of killing,
- * returns each live daemon's PID + workspace so `daemon status --all` can
- * surface daemons leaked in other projects. Best-effort: any tooling failure
- * yields an empty list (matching the kill-stale paths).
+ * #2356: enumerate every running ruflo daemon across ALL workspaces. Uses the
+ * same process scan as killStaleDaemons but, instead of killing, returns each
+ * live daemon's PID + workspace so `daemon status --all` can surface daemons
+ * leaked in other projects. Best-effort: any tooling failure yields an empty
+ * list (matching the kill-stale path).
  */
-async function scanRunningDaemons(): Promise<Array<{ pid: number; workspace: string | null }>> {
-  const isWin = process.platform === 'win32';
+export async function scanRunningDaemons(): Promise<RunningDaemon[]> {
   try {
-    const { execFileSync } = await import('child_process');
-    const out = isWin
-      ? execFileSync('tasklist', ['/v', '/fo', 'csv', '/nh'], { encoding: 'utf-8', timeout: 5000 })
-      : execFileSync('ps', ['-eo', 'pid,command'], { encoding: 'utf-8', timeout: 5000 });
-    const lines = out.split(/\r?\n/);
-    const found: Array<{ pid: number; workspace: string | null }> = [];
-
-    for (const line of lines) {
-      if (!line.includes('daemon start --foreground')) continue;
-      if (!line.includes('claude-flow') && !line.includes('@claude-flow/cli')) continue;
-
-      let pid: number;
-      let cmd: string;
-      if (isWin) {
-        // tasklist /fo csv: quoted fields; PID is field[1], Window Title is last.
-        const fields = line.split(/","/).map(f => f.replace(/^"|"$/g, ''));
-        pid = parseInt(fields[1] ?? '', 10);
-        cmd = fields[fields.length - 1] ?? line;
-      } else {
-        pid = parseInt(line.trim().split(/\s+/)[0], 10);
-        cmd = line;
-      }
-      if (Number.isNaN(pid) || !isProcessRunning(pid)) continue;
-      found.push({ pid, workspace: extractWorkspaceFromDaemonLine(cmd) });
-    }
-    return found;
+    return (await listDaemonProcesses())
+      .filter((p) => isProcessRunning(p.pid))
+      .map((p) => ({ pid: p.pid, workspace: extractWorkspaceFromDaemonLine(p.commandLine) }));
   } catch {
     return [];
   }
