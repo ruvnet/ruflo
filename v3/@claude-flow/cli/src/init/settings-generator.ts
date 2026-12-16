@@ -30,6 +30,26 @@ export function ensureTerminalExecuteAsk(permissions: Record<string, unknown>): 
 }
 
 /**
+ * The npx commands init pre-approves. Each names one first-party package and
+ * at most the `latest` tag, so the wildcard only reaches the command's own
+ * arguments: a version spec is where npx takes `claude-flow@github:x/y`,
+ * `claude-flow@npm:other` or a tarball URL.
+ */
+export const RUFLO_NPX_ALLOW_RULES = [
+  'Bash(npx @claude-flow/cli@latest *)',
+  'Bash(npx @claude-flow/cli *)',
+  'Bash(npx claude-flow@latest *)',
+  'Bash(npx claude-flow *)',
+];
+
+/**
+ * What earlier inits wrote instead. These also match other packages
+ * (`npx claude-flow-x`, `npx @claude-flowx/y`) and any version spec, so
+ * re-running init swaps them for RUFLO_NPX_ALLOW_RULES.
+ */
+export const LEGACY_RUFLO_NPX_ALLOW_RULES = ['Bash(npx @claude-flow*)', 'Bash(npx claude-flow*)'];
+
+/**
  * Generate the complete settings.json content
  */
 export function generateSettings(options: InitOptions): object {
@@ -53,8 +73,7 @@ export function generateSettings(options: InitOptions): object {
   // Add permissions
   settings.permissions = {
     allow: [
-      'Bash(npx @claude-flow*)',
-      'Bash(npx claude-flow*)',
+      ...RUFLO_NPX_ALLOW_RULES,
       'mcp__claude-flow__*',
     ],
     ask: [TERMINAL_EXECUTE_TOOL],

@@ -14,7 +14,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import type { InitOptions, InitResult, PlatformInfo } from './types.js';
 import { detectPlatform, DEFAULT_INIT_OPTIONS } from './types.js';
-import { generateSettingsJson, generateSettings, ensureTerminalExecuteAsk } from './settings-generator.js';
+import { generateSettingsJson, generateSettings, ensureTerminalExecuteAsk, LEGACY_RUFLO_NPX_ALLOW_RULES } from './settings-generator.js';
 import { generateMCPJson } from './mcp-generator.js';
 import { generateStatuslineScript, generateStatuslineHook } from './statusline-generator.js';
 import {
@@ -1096,15 +1096,15 @@ async function writeSettings(
         merged = true;
       }
 
-      // Merge permissions (add ruflo allow rules)
+      // Merge permissions (add ruflo allow rules). The npx rules earlier inits
+      // wrote also match other packages, so they make way for the narrow ones.
       if (generated.permissions?.allow) {
-        const existingAllow = existing.permissions?.allow || [];
-        const newRules = generated.permissions.allow.filter(
-          (r: string) => !existingAllow.includes(r)
-        );
-        if (newRules.length > 0) {
+        const existingAllow: unknown[] = Array.isArray(existing.permissions?.allow) ? existing.permissions.allow : [];
+        const kept = existingAllow.filter((r) => !(typeof r === 'string' && LEGACY_RUFLO_NPX_ALLOW_RULES.includes(r)));
+        const newRules = generated.permissions.allow.filter((r: string) => !kept.includes(r));
+        if (newRules.length > 0 || kept.length !== existingAllow.length) {
           existing.permissions = existing.permissions || {};
-          existing.permissions.allow = [...existingAllow, ...newRules];
+          existing.permissions.allow = [...kept, ...newRules];
           merged = true;
         }
       }

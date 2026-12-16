@@ -14,7 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { GLOBAL_BLOCK_HEADING, globalClaudeMdCandidates } from '../init/global-claude-md.js';
 import { isRufloHelperCommand } from '../init/helper-commands.js';
-import { TERMINAL_EXECUTE_TOOL } from '../init/settings-generator.js';
+import { LEGACY_RUFLO_NPX_ALLOW_RULES, RUFLO_NPX_ALLOW_RULES, TERMINAL_EXECUTE_TOOL } from '../init/settings-generator.js';
 import type { InstallManifest } from '../init/install-manifest.js';
 import { output } from '../output.js';
 
@@ -86,7 +86,7 @@ export function applyMcpCleanup(plan: McpPlan): void {
   else fs.writeFileSync(plan.file, JSON.stringify(plan.next, null, 2) + '\n', 'utf-8');
 }
 
-const RUFLO_ALLOW_RULES = ['Bash(npx @claude-flow*)', 'Bash(npx claude-flow*)', 'mcp__claude-flow__*'];
+const RUFLO_ALLOW_RULES = [...RUFLO_NPX_ALLOW_RULES, ...LEGACY_RUFLO_NPX_ALLOW_RULES, 'mcp__claude-flow__*'];
 const RUFLO_ASK_RULES = [TERMINAL_EXECUTE_TOOL];
 const RUFLO_DENY_RULES = ['Read(./.env)', 'Read(./.env.*)'];
 const RUFLO_ENV = { CLAUDE_FLOW_V3_ENABLED: 'true', CLAUDE_FLOW_HOOKS_ENABLED: 'true' } as Record<string, string>;
