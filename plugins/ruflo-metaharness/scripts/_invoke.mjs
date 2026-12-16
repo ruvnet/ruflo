@@ -19,6 +19,8 @@
 //                             of a PINNED range — generalizes _redblue.mjs /
 //                             gepa.mjs; the versioned dir means pin bumps
 //                             invalidate stale caches automatically
+//   - resolveNpmBinLaunch()   npm / npx without a shell (win32: node <bin>-cli.js),
+//                             so a spaced or `&`-bearing argument stays one argument
 //   - findLocalPackageDir()   walk-up node_modules resolution so an already
 //                             installed optionalDependency is used for free
 //   - resolvePackageBin()     realpath'd bin-map entry of a resolved package
@@ -113,6 +115,22 @@ export function satisfiesTildeRange(version, pinVersion) {
   return ver[1] === pin[1] && ver[2] === pin[2] && parseInt(ver[3], 10) >= parseInt(pin[3], 10);
 }
 
+const PLUGIN_SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
+// The @claude-flow/cli of a ruflo repo checkout (or marketplace clone) this
+// plugin sits in: <repo>/plugins/ruflo-metaharness/scripts → <repo>/v3/@claude-flow/cli.
+const CHECKOUT_CLI_DIR = join(PLUGIN_SCRIPTS_DIR, '..', '..', '..', 'v3', '@claude-flow', 'cli');
+
+/** CHECKOUT_CLI_DIR if named @claude-flow/cli (resolveRufloCli()'s guard), else null. */
+function checkoutCliDir() {
+  try {
+    return JSON.parse(readFileSync(join(CHECKOUT_CLI_DIR, 'package.json'), 'utf-8')).name === '@claude-flow/cli'
+      ? CHECKOUT_CLI_DIR
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Walk up node_modules from this plugin's directory AND from $CWD looking
  * for an already-installed copy of `pkg` (e.g. the optionalDependency the
@@ -126,13 +144,19 @@ export function satisfiesTildeRange(version, pinVersion) {
  * controls. Every lookup that ENDS IN A SPAWN of the package's bin
  * (_harness, _darwin, _redblue) passes fromCwd:false, so it stays inside
  * ruflo's own tree and falls back to the pinned cache install instead.
+ *
+ * Published, the plugin sits inside the CLI, so the walk from this directory
+ * passes <cli>/node_modules. In a repo checkout the CLI that ships it is
+ * <repo>/v3/@claude-flow/cli, whose node_modules (pnpm links) that walk never
+ * reaches, so the walk also starts there when checkoutCliDir() vouches for it.
  */
 export function findLocalPackageDir(pkg, pinVersion, { fromCwd = true } = {}) {
   if (process.env.RUFLO_METAHARNESS_SKIP_LOCAL === '1') return null;
   const segments = pkg.split('/');
-  const starts = fromCwd
-    ? [dirname(fileURLToPath(import.meta.url)), process.cwd()]
-    : [dirname(fileURLToPath(import.meta.url))];
+  const owned = [PLUGIN_SCRIPTS_DIR];
+  const checkoutCli = checkoutCliDir();
+  if (checkoutCli) owned.push(checkoutCli);
+  const starts = fromCwd ? [...owned, process.cwd()] : owned;
   const seen = new Set();
   for (const start of starts) {
     let dir = start;
@@ -191,6 +215,29 @@ export function packageBinRelPath(pkgDir, binName) {
 }
 
 /**
+ * How to run npm's own `npm` / `npx` (`bin`) without a shell: `{ command, args }`.
+ * POSIX: `bin` itself. win32: `node <npm>/bin/<bin>-cli.js` from the npm next
+ * to the running node, else from an absolute PATH dir holding `<bin>.cmd`
+ * (never the cwd); null when neither exists. Through cmd.exe (shell:true)
+ * Node joins argv unquoted: a cache dir under `C:\Users\First Last` reached
+ * npm as two arguments, and an unquoted `&` in an npx argument ran as a
+ * command. Parameters keep the win32 branch testable anywhere.
+ */
+export function resolveNpmBinLaunch(bin, env = process.env, platform = process.platform, execPath = process.execPath) {
+  if (platform !== 'win32') return { command: bin, args: [] };
+  const prefixes = (envValue(env, 'PATH') || '')
+    .split(';')
+    .filter((d) => isAbsolute(d) && existsSync(join(d, `${bin}.cmd`)));
+  for (const dir of [dirname(execPath), ...prefixes]) {
+    const entry = join(dir, 'node_modules', 'npm', 'bin', `${bin}-cli.js`);
+    try {
+      if (statSync(entry).isFile()) return { command: execPath, args: [entry] };
+    } catch { /* not this one */ }
+  }
+  return null;
+}
+
+/**
  * One-time versioned cache install of a PINNED range. Generalizes
  * gepa.mjs:98-121 / _redblue.mjs:72-102. The cache dir is
  * `<base>/<shortname>-cache-<pin-digits>` (e.g. redblue-cache-0.1.4,
@@ -223,8 +270,13 @@ export function ensureCachedInstall({ pkg, pinVersion, cliRelPath, timeoutMs = I
   // `npm install --prefix` puts the package in a known location; this both
   // avoids npx's symlinked bin shim (the _redblue isMain upstream bug) and
   // removes the per-call registry check that `npx -y pkg@latest` forced.
-  // shell:false; argv only.
-  const r = spawnSync('npm', [
+  // shell:false on every platform; argv only (see resolveNpmBinLaunch).
+  const npm = resolveNpmBinLaunch('npm');
+  if (!npm) {
+    return { ok: false, reason: 'install-failed', stdout: '', stderr: 'npm not found: no npm-cli.js next to node or behind an npm.cmd on PATH' };
+  }
+  const r = spawnSync(npm.command, [
+    ...npm.args,
     'install',
     '--no-audit', '--no-fund', '--no-package-lock',
     '--prefix', cacheDir,
@@ -233,7 +285,7 @@ export function ensureCachedInstall({ pkg, pinVersion, cliRelPath, timeoutMs = I
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
     timeout: timeoutMs,
-    shell: process.platform === 'win32',
+    shell: false,
   });
   if (r.status !== 0 || !existsSync(probe)) {
     return {
@@ -250,7 +302,11 @@ export function ensureCachedInstall({ pkg, pinVersion, cliRelPath, timeoutMs = I
  * Import an optional LIBRARY entry (as opposed to spawning a CLI):
  *   1. bare `import(specifier)` — free when the optional dep is installed in
  *      an ancestor node_modules;
- *   2. versioned cache install + file-URL import of `entryRelPath`.
+ *   2. file-URL import of `entryRelPath` from a copy in ruflo's own tree that
+ *      the bare import cannot see — a repo checkout's CLI node_modules
+ *      (findLocalPackageDir, fromCwd:false: this runs the package's code
+ *      in-process, so never from the tool's cwd);
+ *   3. versioned cache install + file-URL import of `entryRelPath`.
  * Returns the module namespace or null. Never throws on absence / stale
  * installs (ERR_PACKAGE_PATH_NOT_EXPORTED covers pre-subpath versions).
  */
@@ -261,6 +317,13 @@ export async function importOptionalLibrary({ specifier, pkg, pinVersion, entryR
     const msg = String(e?.message ?? e);
     const recoverable = /Cannot find (module|package)|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|is not defined by "exports"/i;
     if (!recoverable.test(msg)) throw e;
+  }
+  const localDir = entryRelPath ? findLocalPackageDir(pkg, pinVersion, { fromCwd: false }) : null;
+  const localEntry = localDir ? join(localDir, entryRelPath) : null;
+  if (localEntry && existsSync(localEntry)) {
+    try {
+      return await import(pathToFileURL(localEntry).href);
+    } catch { /* unusable copy — fall back to the cache install */ }
   }
   const r = ensureCachedInstall({ pkg, pinVersion, cliRelPath: entryRelPath });
   if (!r.ok || !r.cliPath) return null;
@@ -324,7 +387,6 @@ export function makeDegradedEmitter(pkg, pinVersion) {
 //   - CLI_CORE=1 still opts into `npx @claude-flow/cli-core@alpha` (ADR-100);
 //   - no usable local CLI and no ruflo on PATH still falls back to
 //     `npx @claude-flow/cli@latest`.
-const PLUGIN_SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 
 /** Case-insensitive env lookup — Windows env keys are not case-stable (`Path`). */
 function envValue(env, name) {
@@ -385,16 +447,29 @@ export function findRufloOnPath(env = process.env, platform = process.platform) 
   return null;
 }
 
+/**
+ * The `npx <spec>` fallback, never through a shell. It used shell:true on
+ * win32, where cmd.exe gets runRufloCli()'s argv joined unquoted: oia-audit's
+ * `--value <JSON payload>` (finding text from the scanned project) was split
+ * at spaces and an unquoted `&` ran the rest as a command. With no npx-cli.js
+ * on win32 the plain `npx` spawn fails (ENOENT), which every caller already
+ * reports as an unavailable CLI.
+ */
+function npxCli(spec, source) {
+  const npx = resolveNpmBinLaunch('npx') ?? { command: 'npx', args: [] };
+  return { command: npx.command, args: [...npx.args, spec], shell: false, source };
+}
+
 let RUFLO_CLI = null;
 /** `{ command, args, shell, source }` for invoking the ruflo CLI. Memoized. */
 export function resolveRufloCli() {
   if (RUFLO_CLI) return RUFLO_CLI;
   if (process.env.CLI_CORE === '1') {
-    return (RUFLO_CLI = { command: 'npx', args: ['@claude-flow/cli-core@alpha'], shell: process.platform === 'win32', source: 'npx-cli-core' });
+    return (RUFLO_CLI = npxCli('@claude-flow/cli-core@alpha', 'npx-cli-core'));
   }
   const candidates = process.env.RUFLO_PLUGIN_SKIP_LOCAL_CLI === '1' ? [] : [
     join(PLUGIN_SCRIPTS_DIR, '..', '..', '..'),                              // published: <cli>/plugins/ruflo-metaharness/scripts
-    join(PLUGIN_SCRIPTS_DIR, '..', '..', '..', 'v3', '@claude-flow', 'cli'), // repo checkout / marketplace clone
+    CHECKOUT_CLI_DIR,                                                        // repo checkout / marketplace clone
   ];
   for (const dir of candidates) {
     try {
@@ -407,7 +482,7 @@ export function resolveRufloCli() {
   }
   const onPath = process.env.RUFLO_PLUGIN_SKIP_PATH_CLI === '1' ? null : findRufloOnPath();
   if (onPath) return (RUFLO_CLI = onPath);
-  return (RUFLO_CLI = { command: 'npx', args: ['@claude-flow/cli@latest'], shell: process.platform === 'win32', source: 'npx' });
+  return (RUFLO_CLI = npxCli('@claude-flow/cli@latest', 'npx'));
 }
 
 /** spawnSync the ruflo CLI with `args` (e.g. ['memory', 'list', …]); same result shape as before. */
