@@ -7,7 +7,7 @@
  * symlink out of it.
  */
 
-import { closeSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isNonProjectDir } from '@claude-flow/cli-core/mcp-tools/types';
 import { getProjectCwd } from './types.js';
@@ -30,10 +30,32 @@ function insideRoot(root: string, target: string): boolean {
   return !rel.split(sep).includes('.git');
 }
 
+// Inside the project, a tool must still not replace what configures an agent
+// or a tool, what an agent reads as instructions, or what runs code
+// (hooks, scripts, CI, MCP servers, install config). Compared lower-case: on
+// Windows and macOS `Claude.MD` is the same file as `CLAUDE.md`.
+const PROTECTED_DIRS = new Set(['.claude', '.codex', '.cursor', '.gemini', '.github', '.husky', '.vscode', 'node_modules']);
+const PROTECTED_FILES = new Set([
+  'claude.md', 'claude.local.md', 'agents.md', 'gemini.md', '.mcp.json',
+  'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock',
+  '.npmrc', '.yarnrc', '.yarnrc.yml', '.env',
+]);
+const PROTECTED_PATHS = new Set(['.harness/mcp-policy.json']);
+
+function isProtectedWrite(root: string, target: string): boolean {
+  const parts = relative(root, target).split(sep).map((part) => part.toLowerCase());
+  const name = parts[parts.length - 1];
+  return parts.some((part) => PROTECTED_DIRS.has(part))
+    || PROTECTED_FILES.has(name) || name.startsWith('.env.')
+    || PROTECTED_PATHS.has(parts.join('/'));
+}
+
 /**
  * Resolve a caller-named output file inside the project. The real parent
- * directory must be inside the real project root and outside `.git`, and an
- * existing target must be a regular, non-executable file — not a symlink.
+ * directory must be inside the real project root and outside `.git`, the
+ * target must not be agent/tool configuration, an instruction file or a file
+ * that runs code (see PROTECTED_*), and an existing target must be a regular,
+ * non-executable file — not a symlink.
  * `extensions`, when given, lists the allowed lower-case file extensions.
  */
 export function containedWritePath(p: string, extensions?: readonly string[]): string | null {
@@ -44,12 +66,27 @@ export function containedWritePath(p: string, extensions?: readonly string[]): s
     const abs = resolve(root, p);
     if (extensions && !extensions.includes(extname(abs).toLowerCase())) return null;
     const target = join(realpathSync(dirname(abs)), basename(abs));
-    if (!insideRoot(root, target)) return null;
+    if (!insideRoot(root, target) || isProtectedWrite(root, target)) return null;
     const existing = lstatOrNull(target);
     if (existing && (existing.isSymbolicLink() || !existing.isFile() || (existing.mode & 0o111) !== 0)) return null;
     return target;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Whether an export may replace `target`: it does not exist, is empty, or
+ * holds JSON that `isOwnExport` recognises as an earlier export of the same
+ * kind. Keeps an export from overwriting an unrelated project file.
+ */
+export function mayReplaceWithExport(target: string, isOwnExport: (parsed: unknown) => boolean): boolean {
+  const existing = lstatOrNull(target);
+  if (!existing || existing.size === 0) return true;
+  try {
+    return isOwnExport(JSON.parse(readFileSync(target, 'utf-8')));
+  } catch {
+    return false;
   }
 }
 

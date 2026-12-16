@@ -13,7 +13,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
-import { containedReadPath, containedWritePath, dbPathError, isLocalCliCall } from './path-containment.js';
+import { containedReadPath, containedWritePath, dbPathError, isLocalCliCall, mayReplaceWithExport } from './path-containment.js';
+
+/** A file memory_export wrote (any ruflo-memory-export schema version). */
+const isMemoryExport = (parsed: unknown): boolean =>
+  !!parsed && typeof parsed === 'object'
+  && typeof (parsed as { schema?: unknown }).schema === 'string'
+  && ((parsed as { schema: string }).schema).startsWith('ruflo-memory-export/');
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'crypto';
 import { getProjectCwd, type MCPTool } from './types.js';
@@ -1979,7 +1985,10 @@ export const memoryTools: MCPTool[] = [
       const requestedOutput = String(input.outputPath ?? '');
       if (!requestedOutput) return { error: 'outputPath is required' };
       const outputPath = isLocalCliCall(context) ? resolve(requestedOutput) : containedWritePath(requestedOutput, ['.json']);
-      if (!outputPath) return { error: 'outputPath must be a .json file inside the project directory (not a symlink, not in .git)' };
+      if (!outputPath) return { error: 'outputPath must be a .json file inside the project directory (not a symlink, not in .git, not agent or tool configuration)' };
+      if (!isLocalCliCall(context) && !mayReplaceWithExport(outputPath, isMemoryExport)) {
+        return { error: `${requestedOutput} exists and is not a memory export; refusing to overwrite it` };
+      }
       const requestedDbPath = resolveDbPathOption(input.dbPath, context);
       // An explicit file selection is a single-store read. Do not initialize or
       // migrate the unrelated default store just to export a snapshot.
