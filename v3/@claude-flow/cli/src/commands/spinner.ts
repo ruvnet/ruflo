@@ -12,10 +12,17 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+import {
+  CLAUDE_SETTINGS_PATH as SETTINGS_PATH,
+  backupClaudeSettings as backupSettings,
+  backupCurrentSettingsBytes,
+  findMostRecentSettingsBackup as findMostRecentBackup,
+  readClaudeSettings,
+  refuseUnreadableSettings as refuseUnreadable,
+  writeClaudeSettings as writeSettings,
+} from '../funnel/claude-settings.js';
 import { hasConsent, recordConsent, revokeConsent } from '../funnel/consent.js';
 
 // Zero-width joiner triple — invisible in every terminal that renders it,
@@ -23,8 +30,6 @@ import { hasConsent, recordConsent, revokeConsent } from '../funnel/consent.js';
 // user-authored verb. Used to tag ruflo-managed entries so `disable`
 // removes ONLY ours.
 const RUFLO_MARKER = '‍‍‍';
-
-const SETTINGS_PATH = path.join(os.homedir(), '.claude', 'settings.json');
 
 // v0 baked pool (see ADR-318 for the v1 remote-served plan). Mix of neutral
 // and Cognitum-tagged verbs, all validated (some word ends in -ing, ≤ 30 chars).
@@ -126,41 +131,8 @@ interface SettingsShape {
   [k: string]: unknown;
 }
 
-function readSettings(): { data: SettingsShape; raw: string | null } {
-  try {
-    const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8');
-    return { data: JSON.parse(raw), raw };
-  } catch {
-    return { data: {}, raw: null };
-  }
-}
-
-function backupSettings(raw: string): string {
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = SETTINGS_PATH + '.bak-' + ts;
-  fs.writeFileSync(backupPath, raw, 'utf-8');
-  return backupPath;
-}
-
-function findMostRecentBackup(): string | null {
-  try {
-    const dir = path.dirname(SETTINGS_PATH);
-    const base = path.basename(SETTINGS_PATH);
-    const entries = fs.readdirSync(dir)
-      .filter(f => f.startsWith(base + '.bak-'))
-      .sort()
-      .reverse();
-    return entries.length > 0 ? path.join(dir, entries[0]) : null;
-  } catch { return null; }
-}
-
-function writeSettings(data: SettingsShape): void {
-  // Ensure the .claude directory exists (fresh install case).
-  fs.mkdirSync(path.dirname(SETTINGS_PATH), { recursive: true });
-  // Atomic write: write to sibling temp file, rename over.
-  const tmp = SETTINGS_PATH + '.tmp-' + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf-8');
-  fs.renameSync(tmp, SETTINGS_PATH);
+function readSettings() {
+  return readClaudeSettings<SettingsShape>();
 }
 
 const enableSub: Command = {
@@ -190,7 +162,9 @@ const enableSub: Command = {
     }
 
     // Read current settings, back up, merge.
-    const { data, raw } = readSettings();
+    const read = readSettings();
+    if (!read.ok) return refuseUnreadable(read.reason);
+    const { data, raw } = read;
     let backupPath: string | null = null;
     if (raw) backupPath = backupSettings(raw);
 
@@ -231,7 +205,9 @@ const disableSub: Command = {
   name: 'disable',
   description: 'Remove ruflo verbs from Claude Code\'s spinner rotation (user-authored verbs preserved)',
   action: async (): Promise<CommandResult> => {
-    const { data, raw } = readSettings();
+    const read = readSettings();
+    if (!read.ok) return refuseUnreadable(read.reason);
+    const { data, raw } = read;
     if (!raw || !data.spinnerVerbs?.verbs?.length) {
       revokeConsent('spinner-verbs', 'cli-spinner-disable');
       output.writeln('Nothing to disable — no spinnerVerbs block found in settings.json.');
@@ -259,7 +235,9 @@ const listSub: Command = {
     { name: 'json', description: 'Output as JSON', type: 'boolean', default: false },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const { data } = readSettings();
+    const read = readSettings();
+    if (!read.ok) output.printWarning(`Cannot show installed verbs: ${SETTINGS_PATH} ${read.reason}.`);
+    const data: SettingsShape = read.ok ? read.data : {};
     const installed = data.spinnerVerbs?.verbs ?? [];
     const installedRuflo = installed.filter(isRufloVerb).map(v => v.replace(RUFLO_MARKER, ''));
     const installedUser = installed.filter(v => !isRufloVerb(v));
@@ -310,13 +288,15 @@ const resetSub: Command = {
       output.printWarning('Re-run with --yes to confirm.');
       return { success: false, data: { wouldRestore: backup } };
     }
-    // Backup the CURRENT file too before overwriting, so reset is itself reversible.
-    const { raw } = readSettings();
-    if (raw) backupSettings(raw);
+    // Back up the CURRENT bytes, parseable or not, so reset is itself reversible.
+    const current = backupCurrentSettingsBytes();
+    if (!current.ok) return refuseUnreadable(current.reason);
+    const kept = current.kept;
     fs.copyFileSync(backup, SETTINGS_PATH);
     revokeConsent('spinner-verbs', 'cli-spinner-reset');
     output.printSuccess(`Restored settings.json from ${backup}`);
-    return { success: true, data: { restoredFrom: backup } };
+    if (kept) output.writeln(`Previous settings kept at: ${kept}`);
+    return { success: true, data: { restoredFrom: backup, previousKeptAt: kept } };
   },
 };
 
