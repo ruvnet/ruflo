@@ -30,4 +30,23 @@ describe('JsonMemoryBackend TTL behavior', () => {
     expect(listed).toHaveLength(1);
     expect(listed[0].key).toBe('lives-forever');
   });
+
+  it('excludes expired entries from stats counts and namespaces', async () => {
+    await backend.store('expired', 'val1', { ttl: 0, namespace: 'gone' });
+    await backend.store('live', 'val2', { namespace: 'kept' });
+
+    const stats = await backend.stats();
+    expect(stats.totalEntries).toBe(1);
+    expect(stats.namespaces).toEqual(['kept']);
+    expect(stats.sizeBytes).toBeGreaterThan(0);
+  });
+
+  it('reports zero entries and no namespaces when every entry is expired', async () => {
+    await backend.store('expired', 'val1', { ttl: 0, namespace: 'gone' });
+
+    const stats = await backend.stats();
+    expect(stats.totalEntries).toBe(0);
+    expect(stats.namespaces).toEqual([]);
+    expect(stats.sizeBytes).toBeGreaterThan(0);
+  });
 });
