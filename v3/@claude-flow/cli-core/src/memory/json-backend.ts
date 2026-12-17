@@ -195,7 +195,7 @@ export class JsonMemoryBackend implements MemoryBackend {
 
   async stats(): Promise<MemoryStats> {
     const state = this.load();
-    const entries = Object.values(state.entries);
+    const entries = Object.values(state.entries).filter((e) => !this.isExpired(e));
     const namespaces = [...new Set(entries.map((e) => e.namespace))].sort();
     const sizeBytes = existsSync(this.path)
       ? Buffer.byteLength(readFileSync(this.path, 'utf-8'), 'utf-8')
