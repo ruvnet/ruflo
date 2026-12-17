@@ -712,6 +712,8 @@ const searchCommand: Command = {
 
       let results: { key: string; score: number; namespace: string; preview: string; provenanceType?: string }[];
       let searchTimeMs: number;
+      // #5349: backend behind the semantic search, for the mock warning below.
+      let embeddingBackend: 'onnx' | 'mock' | undefined;
       let smartStats: Record<string, unknown> | undefined;
       let backendLabel = 'HNSW + sql.js';
 
@@ -748,6 +750,7 @@ const searchCommand: Command = {
             dbPath: dbPathSearch,
             provenanceFilter,
           });
+          if (r.embeddingBackend) embeddingBackend = r.embeddingBackend;
           return {
             results: r.results.map(e => ({
               // #2271: searchEntries() ids are truncated to 12 chars and collide
@@ -810,6 +813,7 @@ const searchCommand: Command = {
           // stderr, so --format json stays parseable.
           console.error(`[WARN] ${searchResult.skippedMismatchedEmbeddings} entries were embedded by a different model (vector length differs) and were matched by keyword only. Re-embed them, e.g. after a hash fallback.`);
         }
+        embeddingBackend = searchResult.embeddingBackend;
       }
 
       // #2790 fix (hybrid mode): union keyword results with semantic
@@ -830,9 +834,15 @@ const searchCommand: Command = {
       }
 
       if (ctx.flags.format === 'json') {
-        output.printJson({ query, searchType, results, searchTime: `${searchTimeMs}ms`, ...(smartStats ? { stats: smartStats } : {}) });
+        output.printJson({ query, searchType, results, searchTime: `${searchTimeMs}ms`, ...(embeddingBackend ? { embeddingBackend } : {}), ...(smartStats ? { stats: smartStats } : {}) });
         await warnIfSiblingHasRows(ctx.flags.path, results.length);
         return { success: true, data: results };
+      }
+
+      // #5349: the CLI path most users hit was still silent on the mock
+      // embedder. One line, human output only — JSON carries the field above.
+      if (embeddingBackend === 'mock') {
+        output.printWarning('Memory is running on the mock embedder: similarity scores are not semantically meaningful. Run `claude-flow doctor --component memory` for details.');
       }
 
       // Performance stats
