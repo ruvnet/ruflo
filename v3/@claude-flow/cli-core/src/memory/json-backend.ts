@@ -32,13 +32,20 @@ const DEFAULT_PATH = '.swarm/memory.json';
 interface FileShape {
   version: 1;
   backend: 'json';
-  entries: Record<string, MemoryEntry>; // key: `${namespace}::${key}`
+  /** Canonical key: JSON.stringify([namespace, key]); legacy files use `${namespace}::${key}`. */
+  entries: Record<string, MemoryEntry>;
   createdAt: string;
   updatedAt: string;
 }
 
+/**
+ * Collision-free tuple key. JSON encoding of the [namespace, key] pair is
+ * injective for arbitrary strings; the old `${namespace}::${key}` delimiter
+ * collided whenever either value contained "::". Mirrors @claude-flow/memory's
+ * encodeMemoryKey convention without adding a dependency to cli-core.
+ */
 function compositeKey(namespace: string, key: string): string {
-  return `${namespace}::${key}`;
+  return JSON.stringify([namespace || 'default', key]);
 }
 
 function nowIso(): string {
@@ -76,11 +83,31 @@ export class JsonMemoryBackend implements MemoryBackend {
       if (typeof parsed.entries !== 'object' || parsed.entries === null || Array.isArray(parsed.entries)) {
         throw new Error('Memory entries must be a JSON object');
       }
-      this.cache = parsed;
-      return structuredClone(parsed);
+      const normalized: FileShape = {
+        ...parsed,
+        entries: this.normalizeEntries(parsed.entries as Record<string, MemoryEntry>),
+      };
+      this.cache = normalized;
+      return structuredClone(normalized);
     } catch (err) {
       throw new Error(`memory: failed to load ${this.path}: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * Re-key entries from their stored (namespace, key) fields. Legacy files used
+   * `${namespace}::${key}` as the object key; normalizing on load keeps them
+   * readable and lets the next save rewrite the file with canonical keys.
+   * Entries missing string fields keep their stored key unchanged.
+   */
+  private normalizeEntries(entries: Record<string, MemoryEntry>): Record<string, MemoryEntry> {
+    const normalized: Record<string, MemoryEntry> = {};
+    for (const [storedKey, entry] of Object.entries(entries)) {
+      const namespace = entry && typeof entry.namespace === 'string' ? entry.namespace : undefined;
+      const key = entry && typeof entry.key === 'string' ? entry.key : undefined;
+      normalized[namespace !== undefined && key !== undefined ? compositeKey(namespace, key) : storedKey] = entry;
+    }
+    return normalized;
   }
 
   private save(state: FileShape): void {
