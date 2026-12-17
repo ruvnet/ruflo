@@ -44,6 +44,14 @@ const LEGACY_MEMORY_FILE = 'store.json';
 const LEGACY_MEMORY_DIR = '.claude-flow/memory';
 
 /**
+ * #5349: the warning `memory_search` attaches while the embedder backend is
+ * `mock`. Same wording as `embeddings_status` (embeddings-tools.ts) so the
+ * two tools never disagree about what the fallback means.
+ */
+const MOCK_EMBEDDING_WARNING =
+  'Hash fallback is active. Similarity scores are deterministic but not semantically meaningful.';
+
+/**
  * #3196: allow an MCP caller to select the same explicit store the CLI accepts
  * via `--path`. No path means the existing MCP default is unchanged; this is
  * deliberately not an implicit `CLAUDE_FLOW_DB_PATH` override because the
@@ -860,6 +868,10 @@ export const memoryTools: MCPTool[] = [
         // detect at runtime and gracefully fall through to plain semantic
         // search with an explicit fallback note.
         let smartFallbackReason: string | undefined;
+        // #5349: the embedder backend behind the raw searches (captured
+        // inside rawSearch below, once per query variant) — the smart
+        // response warns when memory runs on the mock embedder.
+        let searchEmbeddingBackend: 'onnx' | 'mock' | undefined;
         if (input.smart) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           let memMod: any;
@@ -883,6 +895,9 @@ export const memoryTools: MCPTool[] = [
                 provenanceFilter,
                 dbPath,
               });
+              // #5349: capture the embedder backend behind this variant so
+              // the smart response can warn when memory runs on mock.
+              if (r.embeddingBackend) searchEmbeddingBackend = r.embeddingBackend;
               return {
                 results: r.results.map(e => ({
                   // #2271: searchEntries() truncates ids to 12 chars ("entry_" +
@@ -939,6 +954,7 @@ export const memoryTools: MCPTool[] = [
               ...(scopeInfo.scope ? { namespace } : {}),
               searchTime: `${duration.toFixed(2)}ms`,
               backend: 'SmartRetrieval (RRF + MMR + Recency)',
+              ...(searchEmbeddingBackend === 'mock' ? { warning: MOCK_EMBEDDING_WARNING } : {}),
               stats: smartResult.stats,
             };
           }
@@ -1000,6 +1016,7 @@ export const memoryTools: MCPTool[] = [
           ...(scopeInfo.scope ? { namespace } : {}),
           searchTime: `${duration.toFixed(2)}ms`,
           backend: 'HNSW + sql.js',
+          ...(result.embeddingBackend === 'mock' ? { warning: MOCK_EMBEDDING_WARNING } : {}),
           ...(smartFallbackReason ? { smartFallback: smartFallbackReason } : {}),
         };
       } catch (error) {

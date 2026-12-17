@@ -1009,6 +1009,9 @@ export class MCPServerManager extends EventEmitter {
             }
           }
 
+          // #5349: probe lazily on the first memory call, not at startup —
+          // sessions that never touch memory never load the embedder.
+          warnOnMockEmbeddingBackendOnce(toolName);
           try {
             const result = await callMCPTool(toolName, toolParams, { sessionId, transport: 'stdio', ...traceContextFields(protocol) });
             const isError = hasToolError(result);
@@ -1168,6 +1171,7 @@ export class MCPServerManager extends EventEmitter {
             throw new Error(`Policy denied: ${check.reason}`);
           }
         }
+        warnOnMockEmbeddingBackendOnce(tool.name);
         try {
           const result = await callMCPTool(
             tool.name,
@@ -1503,6 +1507,35 @@ export class MCPServerManager extends EventEmitter {
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
+}
+
+let mockEmbeddingWarned = false;
+
+/**
+ * #5349: log one warning when memory runs on the mock embedder, naming the
+ * configured model and why it did not load. Lazy: only the first memory or
+ * embeddings tool call triggers the probe, so sessions that never touch
+ * memory never load the embedder. Fire-and-forget: the probe may attempt a
+ * model load, so it must never delay the call or fail it. Writes to stderr,
+ * never stdout (stdio JSON-RPC frames).
+ */
+function warnOnMockEmbeddingBackendOnce(toolName: string): void {
+  if (mockEmbeddingWarned) return;
+  if (!toolName.startsWith('memory_') && !toolName.startsWith('embeddings_')) return;
+  mockEmbeddingWarned = true;
+  void (async () => {
+    try {
+      const { probeEmbeddingBackend } = await import('./memory/memory-initializer.js');
+      const probe = await probeEmbeddingBackend();
+      if (probe.backend === 'mock') {
+        console.error(
+          `[${new Date().toISOString()}] WARN [claude-flow-mcp] Memory embedding backend is mock: configured model ${probe.configuredModel} did not load (${probe.reason}). Similarity scores are deterministic but not semantically meaningful.`,
+        );
+      }
+    } catch {
+      // A failed probe must never fail the tool call.
+    }
+  })();
 }
 
 /**
