@@ -1124,10 +1124,13 @@ async function checkMemoryEmbeddingCoverage(): Promise<HealthCheck> {
 // attempt a model load, so this runs under `--component memory` only, not in
 // the default `allChecks` run (same network-bound rule as the provenance
 // check).
-async function checkEmbeddingBackend(): Promise<HealthCheck> {
+export async function checkEmbeddingBackend(
+  probeFn?: () => Promise<{ backend: 'onnx' | 'mock'; configuredModel: string; model: string; reason?: string }>,
+): Promise<HealthCheck> {
   try {
-    const { probeEmbeddingBackend } = await import('../memory/memory-initializer.js');
-    const probe = await probeEmbeddingBackend();
+    const probe = probeFn
+      ? await probeFn()
+      : await (await import('../memory/memory-initializer.js')).probeEmbeddingBackend();
     if (probe.backend === 'onnx') {
       return { name: 'Memory Embedding Backend', status: 'pass', message: `real embeddings active (model ${probe.model})` };
     }

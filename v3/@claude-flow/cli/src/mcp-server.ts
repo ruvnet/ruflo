@@ -509,11 +509,6 @@ export class MCPServerManager extends EventEmitter {
       }
       this.lifecycle = 'running';
 
-      // #5349: one startup warning when memory runs on the mock embedder.
-      // The probe runs in the background so a slow model load never delays
-      // serving, and it can never fail startup.
-      warnOnMockEmbeddingBackend();
-
       const duration = performance.now() - startTime;
 
       // Write PID file, and remember the bytes so stop() retracts only ours
@@ -1014,6 +1009,9 @@ export class MCPServerManager extends EventEmitter {
             }
           }
 
+          // #5349: probe lazily on the first memory call, not at startup —
+          // sessions that never touch memory never load the embedder.
+          warnOnMockEmbeddingBackendOnce(toolName);
           try {
             const result = await callMCPTool(toolName, toolParams, { sessionId, transport: 'stdio', ...traceContextFields(protocol) });
             const isError = hasToolError(result);
@@ -1173,6 +1171,7 @@ export class MCPServerManager extends EventEmitter {
             throw new Error(`Policy denied: ${check.reason}`);
           }
         }
+        warnOnMockEmbeddingBackendOnce(tool.name);
         try {
           const result = await callMCPTool(
             tool.name,
@@ -1510,14 +1509,20 @@ export class MCPServerManager extends EventEmitter {
   }
 }
 
+let mockEmbeddingWarned = false;
+
 /**
- * #5349: log one warning at MCP startup when memory runs on the mock
- * embedder, naming the configured model and why it did not load.
- * Fire-and-forget: the probe may attempt a model load, so it must never
- * delay serving or fail startup. Writes to stderr, never stdout (stdio
- * JSON-RPC frames).
+ * #5349: log one warning when memory runs on the mock embedder, naming the
+ * configured model and why it did not load. Lazy: only the first memory or
+ * embeddings tool call triggers the probe, so sessions that never touch
+ * memory never load the embedder. Fire-and-forget: the probe may attempt a
+ * model load, so it must never delay the call or fail it. Writes to stderr,
+ * never stdout (stdio JSON-RPC frames).
  */
-function warnOnMockEmbeddingBackend(): void {
+function warnOnMockEmbeddingBackendOnce(toolName: string): void {
+  if (mockEmbeddingWarned) return;
+  if (!toolName.startsWith('memory_') && !toolName.startsWith('embeddings_')) return;
+  mockEmbeddingWarned = true;
   void (async () => {
     try {
       const { probeEmbeddingBackend } = await import('./memory/memory-initializer.js');
@@ -1528,7 +1533,7 @@ function warnOnMockEmbeddingBackend(): void {
         );
       }
     } catch {
-      // A failed probe must never fail startup.
+      // A failed probe must never fail the tool call.
     }
   })();
 }
