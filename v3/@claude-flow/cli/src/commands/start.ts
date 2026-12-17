@@ -39,7 +39,17 @@ function parseSimpleYaml(content: string): Record<string, unknown> {
 
     const indent = match[1].length;
     const key = match[2];
-    let value: unknown = match[3].trim();
+    let value: string = match[3].trim();
+
+    // Strip inline comments per YAML rules: '#' starts a comment when preceded by whitespace.
+    // 'a#b' and '"x # y"' keep their '#'; 'a # comment' becomes 'a'.
+    const commentIndex = value.indexOf('#');
+    if (commentIndex !== -1) {
+      const charBefore = value[commentIndex - 1];
+      if (commentIndex === 0 || charBefore === ' ' || charBefore === '\t') {
+        value = value.slice(0, commentIndex).trimEnd();
+      }
+    }
 
     // Parse value
     if (value === '' || value === undefined) {
@@ -50,7 +60,7 @@ function parseSimpleYaml(content: string): Record<string, unknown> {
       value = false;
     } else if (value === 'null') {
       value = null;
-    } else if (!isNaN(Number(value as string)) && value !== '') {
+    } else if (!isNaN(Number(value)) && value !== '') {
       value = Number(value);
     } else if (typeof value === 'string' && value.startsWith('"') && value.endsWith('"')) {
       value = value.slice(1, -1);
