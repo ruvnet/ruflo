@@ -335,8 +335,8 @@ const grantCommand: Command = {
     { name: 'claim', short: 'c', type: 'string', description: 'Claim to grant', required: true },
     { name: 'user', short: 'u', type: 'string', description: 'User ID' },
     { name: 'role', short: 'r', type: 'string', description: 'Role name' },
-    { name: 'scope', short: 's', type: 'string', description: 'Scope: global, namespace, resource', default: 'global' },
-    { name: 'expires', short: 'e', type: 'string', description: 'Expiration time (e.g., 24h, 7d)' },
+    { name: 'scope', short: 's', type: 'string', description: 'Scope (only global is supported)', default: 'global' },
+    { name: 'expires', short: 'e', type: 'string', description: 'Not supported yet: grants do not expire' },
   ],
   examples: [
     { command: 'claude-flow claims grant -c swarm:create -u user123', description: 'Grant to user' },
@@ -354,6 +354,18 @@ const grantCommand: Command = {
 
     if (!user && !role) {
       output.printError('Either user or role is required');
+      return { success: false, exitCode: 1 };
+    }
+
+    // The claims config stores plain claim strings: there is no expiry or
+    // scope to save. Refuse rather than save a permanent, global grant.
+    if (ctx.flags.expires !== undefined) {
+      output.printError('--expires is not supported: grants do not expire. Use `claims revoke` to remove one.');
+      return { success: false, exitCode: 1 };
+    }
+    const scope = ctx.flags.scope as string | undefined;
+    if (scope !== undefined && scope !== 'global') {
+      output.printError(`--scope ${scope} is not supported: grants are global.`);
       return { success: false, exitCode: 1 };
     }
 
