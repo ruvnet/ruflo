@@ -29,9 +29,9 @@ Attempt to pass the current gate and advance to the next phase:
 1. Call `mcp__plugin_ruflo-core_ruflo__memory_retrieve` in `sparc-state` with exact key `current-phase-{slug}`. Decode state; if `status === "complete"`, refuse advance without writing state or another gate. Stop on missing/malformed state.
 2. Retrieve phase artifacts from `sparc-phases` namespace
 3. Run the gate check for the current phase:
-   - **Phase 1 gate**: Verify spec has >= 3 acceptance criteria, explicit constraints, and edge cases identified
+   - **Phase 1 gate**: Verify spec has >= 3 acceptance criteria, explicit constraints, edge cases identified, and stakeholder sign-off recorded. If `signOff.approved` in the spec artifact is not `true`, ask the user whether they approve the spec and store their answer there as `signOff: { approved, at }`, preserving the other fields, before evaluating; `approved: false` fails the gate
    - **Phase 2 gate**: Verify pseudocode covers all acceptance criteria, error paths are explicit, complexity annotated
-   - **Phase 3 gate**: Verify architecture addresses all constraints, API contracts are typed, no circular dependencies
+   - **Phase 3 gate**: Verify architecture addresses all constraints, API contracts are typed, no circular dependencies, DDD invariants documented
    - **Phase 4 gate**: Verify all acceptance criteria have passing tests, code review approved, coverage >= 80%
    - **Phase 5 gate**: Verify all tests green, docs complete, deployment checklist verified, traceability matrix complete
 4. Store gate result in `sparc-gates` namespace with key `gate-{phase}-{slug}-{timestamp}`

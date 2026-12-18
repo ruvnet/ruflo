@@ -1,23 +1,23 @@
 ---
 name: sparc-implement
-description: Run the SPARC Pseudocode and Architecture phases (2 and 3) — write algorithm pseudocode, design module boundaries and API contracts, then implement
+description: Run the SPARC Pseudocode and Architecture phases (2 and 3), then implement on a Phase 4 rerun
 argument-hint: ""
 allowed-tools: mcp__plugin_ruflo-core_ruflo__memory_store mcp__plugin_ruflo-core_ruflo__memory_search mcp__plugin_ruflo-core_ruflo__memory_retrieve mcp__plugin_ruflo-core_ruflo__task_create mcp__plugin_ruflo-core_ruflo__task_update mcp__plugin_ruflo-core_ruflo__task_complete mcp__plugin_ruflo-core_ruflo__hooks_intelligence_trajectory-step mcp__plugin_ruflo-core_ruflo__neural_predict mcp__plugin_ruflo-core_ruflo__workflow_create Bash Read Write Edit
 ---
 
 # SPARC Architecture + Implementation
 
-Run Phases 2 and 3 of the SPARC methodology: design algorithms with pseudocode, then establish architecture with module boundaries and API contracts.
+Run Phases 2 and 3 of the SPARC methodology: design algorithms with pseudocode, then establish architecture with module boundaries and API contracts. Run it again in Phase 4 to write the code.
 
 ## When to use
 
-After the Specification phase is complete and its gate has been passed. This skill covers both the Pseudocode and Architecture phases as they are tightly coupled — algorithm design informs module boundaries and vice versa.
+After the Specification phase is complete and its gate has been passed. This skill covers both the Pseudocode and Architecture phases as they are tightly coupled — algorithm design informs module boundaries and vice versa. It stops before writing code; a Phase 4 rerun does the implementation.
 
 ## Steps
 
 1. **Retrieve specification** — call `mcp__plugin_ruflo-core_ruflo__memory_search` with namespace `sparc-phases` and query for the feature's spec. Extract requirements, acceptance criteria, constraints, and edge cases.
 
-2. **Retrieve phase state** — call `mcp__plugin_ruflo-core_ruflo__memory_retrieve` with namespace `sparc-state` and exact key `current-phase-{feature-slug}` to confirm we are in Phase 2 or 3.
+2. **Retrieve phase state**: call `mcp__plugin_ruflo-core_ruflo__memory_retrieve` with namespace `sparc-state` and exact key `current-phase-{feature-slug}` to confirm we are in Phase 2, 3, or 4. In Phase 3, reuse a stored `pseudo-{feature-slug}` artifact instead of rewriting it: skip steps 4a-e unless a recorded Phase 2 gate failed, in which case revise only its blockers, and still run step 4f. In Phase 4, retrieve `pseudo-{feature-slug}` and `arch-{feature-slug}` and go to step 9. In any other phase, stop and report it.
 
 3. **Search for architectural patterns** — call `mcp__plugin_ruflo-core_ruflo__neural_predict` with the feature description to find relevant architectural decisions from past projects
 
@@ -32,6 +32,7 @@ After the Specification phase is complete and its gate has been passed. This ski
    e. Store pseudocode artifact:
       - Call `mcp__plugin_ruflo-core_ruflo__memory_store` with namespace `sparc-phases`, key `pseudo-{feature-slug}`
       - Value: `{ status: "complete", algorithms: [...], dataStructures: [...], controlFlow: [...], complexity: {...} }`
+   f. Evaluate the Phase 2 gate (pseudocode covers all acceptance criteria, error paths are explicit, complexity annotated) and store the result `{ phase: 2, passed, criteria: [{ name, passed, detail }], blockers: [...] }` in `sparc-gates` with key `gate-2-{feature-slug}-{timestamp}`. On failure, preserve phase, increment `gateAttempts`, set `updatedAt` to the current ISO timestamp at the exact current-phase key, report blockers, and stop. On pass, preserve existing state fields and set phase 3, phaseName "Architecture", and `updatedAt` at the same key.
 
 5. **Phase 3 — Architecture Design**:
    a. Define bounded contexts and aggregate roots following DDD patterns:
@@ -54,18 +55,19 @@ After the Specification phase is complete and its gate has been passed. This ski
       - Call `mcp__plugin_ruflo-core_ruflo__memory_store` with namespace `sparc-phases`, key `arch-{feature-slug}`
       - Value: `{ status: "complete", boundedContexts: [...], apiContracts: [...], moduleBoundaries: {...}, infrastructure: {...} }`
 
-6. **Update phase state** — call `mcp__plugin_ruflo-core_ruflo__memory_store` with namespace `sparc-state`, exact key `current-phase-{feature-slug}`; preserve existing state fields, update current phase to 3 (Architecture) with both artifacts recorded, and set `updatedAt` to the current ISO timestamp
+6. **Update phase state**: call `mcp__plugin_ruflo-core_ruflo__memory_store` with namespace `sparc-state`, exact key `current-phase-{feature-slug}`; preserve existing state fields, keep phase 3 (Architecture), record both artifacts, and set `updatedAt` to the current ISO timestamp
 
 7. **Record trajectory step** — call `mcp__plugin_ruflo-core_ruflo__hooks_intelligence_trajectory-step` with architecture summary
 
-8. **Begin implementation** — if the user confirms, proceed to write production code:
+8. **Present architecture**: display the architecture decision record, suggest running `/ruflo-sparc:ruflo-sparc advance` to pass the Phase 3 gate, and stop. Do not write production code in Phase 3.
+
+9. **Begin implementation**: only when the retrieved state is Phase 4 and the user confirms, write production code using substeps a-e below. Then report changed files, actual test results, and blockers, suggest running `/ruflo-sparc:sparc-refine`, and stop without displaying the Phase 3 output template.
    a. Create files following the defined module boundaries
    b. Implement interfaces and types first
    c. Implement core logic following the pseudocode
    d. Write unit tests alongside implementation (TDD when possible)
    e. Run tests to verify acceptance criteria
 
-9. **Present architecture** — display the architecture decision record and suggest running `/ruflo-sparc:ruflo-sparc advance` to pass the Phase 3 gate
 
 ## Output format
 
@@ -118,5 +120,5 @@ src/{feature}/
 - Events: {strategy}
 
 ---
-Phases 2-3 complete. Run `/ruflo-sparc:ruflo-sparc advance` to pass the gate check.
+Phase 2 gate passed, Phase 3 artifact stored. Run `/ruflo-sparc:ruflo-sparc advance` to evaluate the Phase 3 gate, then run `/ruflo-sparc:sparc-implement` again to implement.
 ```
