@@ -96,8 +96,9 @@ export class OutputFormatter {
     // Check for NO_COLOR environment variable
     if (process.env.NO_COLOR !== undefined) return false;
 
-    // Check for FORCE_COLOR environment variable
-    if (process.env.FORCE_COLOR !== undefined) return true;
+    // Check for FORCE_COLOR environment variable. Per Node's convention,
+    // FORCE_COLOR=0 disables color; any other value forces it on.
+    if (process.env.FORCE_COLOR !== undefined) return process.env.FORCE_COLOR !== '0';
 
     // Check if stdout is a TTY
     return process.stdout.isTTY ?? false;
