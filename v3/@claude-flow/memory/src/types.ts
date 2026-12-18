@@ -261,6 +261,14 @@ export interface HNSWConfig {
 
   /** Enable quantization for memory efficiency */
   quantization?: QuantizationConfig;
+
+  /**
+   * Optional deterministic seed for level assignment (`getRandomLevel()`).
+   * Unset (default) keeps production behavior unchanged (`Math.random()`).
+   * Set only for reproducible benchmark/test sweeps — real level assignment
+   * should stay unseeded in production.
+   */
+  seed?: number;
 }
 
 /**
