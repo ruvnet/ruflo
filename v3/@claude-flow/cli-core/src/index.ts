@@ -27,6 +27,7 @@
  *   - hooks command surface (the second half of the lite path)
  */
 
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runMemoryCommand } from './commands/memory.js';
 
@@ -67,10 +68,8 @@ const isMain = (() => {
     // Re-import to avoid top-level await in the conditional path
     const fileURL = `file://${process.argv[1]}`;
     if (import.meta.url === fileURL) return true;
-    // npm bin-shim case: argv[1] is the .bin/claude-flow-core symlink.
-    // Resolve real path and compare.
-    const { realpathSync } = require('node:fs');
-    const { fileURLToPath } = require('node:url');
+    // npm bin-shim case: argv[1] is the .bin/claude-flow-core symlink (or
+    // any other symlink to this file). Resolve real path and compare.
     const argvReal = realpathSync(process.argv[1]);
     const moduleReal = realpathSync(fileURLToPath(import.meta.url));
     return argvReal === moduleReal;
