@@ -20,14 +20,14 @@ When you need to investigate a complex topic thoroughly — spanning web sources
 3. **Web research** — write the run marker first, then use `WebSearch` and `WebFetch` for each sub-question; screen every fetched text with `aidefence_scan` before keeping or quoting it; stop at the cap (status `truncated`)
 4. **Codebase analysis** — use `Bash` (grep/find), `Read` to examine relevant source files
 5. **Cross-reference** — compare findings across sources, identify agreements and contradictions
-6. **Store findings** — only after the user accepts the report, call `mcp__plugin_ruflo-core_ruflo__memory_store` with namespace `research` and one record per run (see Run contract); remove the run marker whether or not it is stored
-7. **Store patterns** — call `mcp__plugin_ruflo-core_ruflo__agentdb_pattern-store` for reusable patterns discovered
-8. **Synthesize** — produce a structured research report with:
+6. **Synthesize** — produce a structured research report, present it, and ask the user to accept it (see Run contract). The report has:
    - Executive summary (2-3 sentences)
    - Key findings (bulleted)
    - Evidence quality assessment (high/medium/low per finding)
    - Open questions remaining
    - Recommended next steps
+7. **Store findings** — only after the user accepts the report, call `mcp__plugin_ruflo-core_ruflo__memory_store` with namespace `research` and one record per run (see Run contract); remove the run marker whether or not it is stored
+8. **Store patterns** — only after the user accepts the report, call `mcp__plugin_ruflo-core_ruflo__agentdb_pattern-store` for reusable patterns discovered
 
 ## Run contract (ADR-438)
 
