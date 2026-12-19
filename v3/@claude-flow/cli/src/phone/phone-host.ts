@@ -15,6 +15,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { npmInvocation } from '../runtime/npm-invocation.js';
+
+export { npmInvocation };
 
 export const PHONE_HOST_PACKAGE = '@claude-flow/phone-host';
 export const PHONE_HOST_DEFAULT_RANGE = '^1.0.0';
@@ -68,19 +71,6 @@ export const phoneHostDeps = {
       });
     }),
 };
-
-/**
- * On Windows npm is a .cmd shim, which Node refuses to spawn directly
- * (CVE-2024-27980), so it goes through `cmd.exe /d /s /c` with array args.
- * Every argument is validated before it gets here.
- */
-export function npmInvocation(args: string[], platform: NodeJS.Platform): [string, string[]] {
-  if (platform !== 'win32') return ['npm', args];
-  // cmd.exe treats an unquoted ^ as an escape ("@^1.0.0" would arrive as "@1.0.0"), so double it.
-  // Node quotes arguments that contain whitespace, and ^ is literal inside quotes: leave those alone.
-  const escaped = args.map((a) => (/[\s"]/.test(a) ? a : a.replace(/\^/g, '^^')));
-  return ['cmd.exe', ['/d', '/s', '/c', 'npm', ...escaped]];
-}
 
 /** The install prefix: RUFLO_PHONE_HOST_PREFIX (absolute only) or ~/.ruflo/phone-host. */
 export function resolvePrefix(): { prefix: string } | { error: string } {

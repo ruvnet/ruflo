@@ -6,6 +6,7 @@
  */
 
 import { spawnSync } from 'child_process';
+import { npmInvocation } from '../runtime/npm-invocation.js';
 
 // Track which packages we've attempted to install this session
 const installAttempts = new Set<string>();
@@ -61,9 +62,10 @@ export async function autoInstallPackage(
       console.error(`[claude-flow] Auto-installing ${packageName}...`);
     }
 
-    // Use spawn with array args to prevent shell injection
-    const args = ['install', packageName, save ? '--save' : '--no-save'];
-    const result = spawnSync('npm', args, {
+    // Use spawn with array args to prevent shell injection. On Windows npm only runs
+    // through cmd.exe, so the name check above also keeps cmd.exe operators out.
+    const [command, args] = npmInvocation(['install', packageName, save ? '--save' : '--no-save']);
+    const result = spawnSync(command, args, {
       stdio: silent ? 'pipe' : ['pipe', 'pipe', 'pipe'],
       timeout,
       shell: false, // Explicitly disable shell
