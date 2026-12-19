@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { safeGitTextSync } from '@claude-flow/security/safe-git';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -102,7 +102,7 @@ export class CodexWorktreeCoordinator {
     const expectedPrefix = resolve(join(this.worktreeBase, runId));
     for (const assignment of record.assignments) {
       const actual = resolve(assignment.path);
-      if (actual !== expectedPrefix && !actual.startsWith(`${expectedPrefix}/`)) {
+      if (actual !== expectedPrefix && !actual.startsWith(`${expectedPrefix}${sep}`)) {
         throw new Error(`registry path escapes owned worktree root: ${actual}`);
       }
     }
