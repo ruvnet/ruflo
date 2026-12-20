@@ -102,6 +102,12 @@ export async function dispatch(control: Controller, state: State, args: string, 
       return open(control, state, VIEWS.find(view => view.id === state.view)?.label ?? 'Agent')
     case 'help':
       return { text: HELP }
+    case 'width': {
+      if (intent.arg === '') return { text: state.dockColumns > 0 ? `console dock width: ${state.dockColumns} columns (kept for this folder; /ruflo width auto resets it)` : 'console dock width: the engine\'s share. /ruflo width <40-400> sets it and keeps it for this folder.' }
+      if (!(await control.setDockColumns(intent.arg))) return { text: '/ruflo width takes a whole number of columns from 40 to 400, or auto.' }
+
+      return { text: state.dockColumns > 0 ? `console dock width set to ${state.dockColumns} columns (kept for this folder)` : 'console dock width back to the engine\'s share' }
+    }
     case 'close':
       await control.close()
 

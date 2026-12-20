@@ -285,7 +285,7 @@ export type State = {
   sections: Set<string>
   /** What one-shot entry fields hold while typed (cleared on Enter), by field key. */
   fieldText: Map<string, string>
-  /** The dock width asked for (RUFLO_CONSOLE_COLUMNS, 40 to 400); 0 leaves the engine's share. A request: a dragged width wins. */
+  /** The dock width asked for (RUFLO_CONSOLE_COLUMNS, 40 to 400); 0 leaves the engine's share. The person's own choice (/ruflo width) is stored and comes back; this env var wins for the session. */
   dockColumns: number
   pane: { isOpen: boolean; isShown: boolean; isFocused: boolean; columns: number; rows: number; placement: 'dock' | 'inline'; isClosedByPerson: boolean; autoTried: boolean; autoReason: string; /** When the pane last opened: the BBS boot screen plays from here. */ bootAtMs: number; /** When the boot ended: the menu's entry plays from here (0: not yet). */ menuAtMs: number; /** When the page was last switched: its title strikes in from here (0: not since the pane opened). */ viewAtMs: number }
   /** The size of each Raster as last mounted, by key: a blit of any other size is refused, so none is sent. Empty where the surface draws Svg. */
@@ -450,7 +450,9 @@ export function push<T>(series: T[], value: T, max = 120): void {
 }
 
 /** What is written to `$.store`: the person's choices only. */
-export type Persisted = { view: ViewId; isClosedByPerson: boolean }
+export type Persisted = { view: ViewId; isClosedByPerson: boolean; /** The dock width the person chose (/ruflo width), 40 to 400; absent for the engine's share. */ dockColumns?: number }
+
+export const isDockColumns = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 40 && value <= 400
 
 export function restore(state: State, value: unknown): void {
   const held = value !== null && typeof value === 'object' ? (value as Partial<Persisted>) : {}
@@ -460,6 +462,8 @@ export function restore(state: State, value: unknown): void {
   }
 
   state.pane.isClosedByPerson = held.isClosedByPerson === true
+  // RUFLO_CONSOLE_COLUMNS is read first and is the request for this session: a stored width fills in only when it asked nothing.
+  if (state.dockColumns === 0 && isDockColumns(held.dockColumns)) state.dockColumns = held.dockColumns
 }
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/

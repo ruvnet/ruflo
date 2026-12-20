@@ -30,7 +30,7 @@ import { openLoaders } from './view-open'
 import { listSkills } from './skills'
 import { readDrillLogs } from './drill-logs'
 import { entryAge } from './menu-entry'
-import { BOOT_MIN_MS, CLI_PREFIXES, isBooting, NAV_KEY, NAV_STYLES, PANE_ID, push, rowsOf, storeKeyOf, type State } from './state'
+import { BOOT_MIN_MS, CLI_PREFIXES, isBooting, isDockColumns, NAV_KEY, NAV_STYLES, PANE_ID, push, rowsOf, storeKeyOf, type State } from './state'
 import type { Actions } from './views/common'
 import { picturesOf } from './views/frames'
 import { pulseDue } from './pulse'
@@ -62,6 +62,8 @@ export type Controller = {
   closedByPerson: () => void
   close: () => Promise<void>
   setView: (view: State['view']) => void
+  /** `/ruflo width`: a whole number of columns 40 to 400, or `auto`; stores it and re-opens the pane at it. False when the value is not one of those. */
+  setDockColumns: (arg: string) => Promise<boolean>
   drill: (agentId: string) => void
   animate: () => void
   noteToolCall: (agentId: string | undefined, tool: string) => void
@@ -84,7 +86,7 @@ export function createController(state: State, host: Host): Controller {
   let sharedReadAt = -Infinity
   const lastAttempt = new Map<string, number>()
 
-  const persist = () => void host.storeSet(storeKeyOf(state.cwd), { view: state.view === 'agent' ? state.back : state.view, isClosedByPerson: state.pane.isClosedByPerson }).catch(() => undefined)
+  const persist = () => void host.storeSet(storeKeyOf(state.cwd), { view: state.view === 'agent' ? state.back : state.view, isClosedByPerson: state.pane.isClosedByPerson, ...(state.dockColumns > 0 && { dockColumns: state.dockColumns }) }).catch(() => undefined)
   const isVisible = () => state.pane.isOpen && state.pane.isShown
 
   function refresh(): Promise<void> {
@@ -404,6 +406,17 @@ export function createController(state: State, host: Host): Controller {
     await host.closePane(PANE_ID).catch(() => undefined)
   }
 
+  async function setDockColumns(arg: string): Promise<boolean> {
+    const value = arg === 'auto' || arg === '0' ? 0 : /^\d{1,3}$/.test(arg) ? Number(arg) : NaN
+
+    if (value !== 0 && !isDockColumns(value)) return false
+    state.dockColumns = value
+    persist()
+    if (state.pane.isOpen) await host.openPane({ id: PANE_ID, title: 'ruflo', rows: rowsOf(state.view), ...(value > 0 && { columns: value }) }).catch(() => undefined)
+
+    return true
+  }
+
   function setView(view: State['view']): void {
     state.isHelp = false
     state.palette.isOpen = false
@@ -495,5 +508,5 @@ export function createController(state: State, host: Host): Controller {
     persist()
   }
 
-  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, drill, animate, noteToolCall, actions, runner, markFrame, host }
+  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, setDockColumns, drill, animate, noteToolCall, actions, runner, markFrame, host }
 }
