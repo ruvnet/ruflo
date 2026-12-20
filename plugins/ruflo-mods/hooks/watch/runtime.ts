@@ -83,6 +83,11 @@ export function startWatchers(list: readonly Watcher[], d: Deps) {
         const r = await d.run(w.argv, { cwd: d.root, timeoutMs: 20_000 })
         return { text: r.stdout.slice(0, 4_096), code: r.exitCode }
       }
+      case 'tensorust': {
+        const r = await d.fetch(`https://tools.tensorust.com/watches/${w.watchId}?format=json`)
+        if (r.status !== 200 || r.text.length > 2_000_000) throw new Error('public watch unavailable')
+        return { text: r.text }
+      }
       case 'http': {
         const r = await d.fetch(w.url)
         return { text: `${r.status} ${r.text.slice(0, 4_096)}`, code: r.status }

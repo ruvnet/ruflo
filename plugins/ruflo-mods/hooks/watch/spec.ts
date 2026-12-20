@@ -27,6 +27,7 @@ export type Watcher =
   | (Base & { type: 'file'; path: string })
   | (Base & { type: 'command'; argv: string[]; on: 'change' | 'match' | 'exit0'; match?: string })
   | (Base & { type: 'http'; url: string; on: 'change' | 'match'; match?: string })
+  | (Base & { type: 'tensorust'; watchId: string })
   | (Base & { type: 'stream'; argv: string[]; match?: string })
   | (Base & { type: 'webhook'; port: number; path: string; secretEnv: string; events?: string[] })
 
@@ -69,7 +70,7 @@ export const isProjectPath = (p: string) => !p.startsWith('/') && !p.startsWith(
 
 const ALLOWED: Record<Scope, ReadonlySet<string>> = {
   project: new Set(['pr-checks', 'file']),
-  user: new Set(['pr-checks', 'file', 'command', 'http', 'stream', 'webhook']),
+  user: new Set(['pr-checks', 'file', 'command', 'http', 'tensorust', 'stream', 'webhook']),
 }
 
 export function parseWatchers(text: string | undefined, scope: Scope): Parsed {
@@ -155,6 +156,11 @@ function build(type: string, raw: Record<string, unknown>, base: Base, scope: Sc
       const on = raw.on === 'match' || raw.on === 'exit0' ? raw.on : 'change'
       if (on === 'match' && !match) return 'on "match" needs a match pattern'
       return { ...base, type, argv: a, on, match }
+    }
+    case 'tensorust': {
+      const watchId = str(raw.watchId, 34)
+      if (!watchId || !/^(?:us-software-jobs|nasa-posts|w-[a-f0-9]{32})$/.test(watchId)) return 'a public Tensorust watchId is required'
+      return { ...base, type, watchId, everySec: int(raw.everySec, 900, MAX_EVERY_SEC, 3_600) }
     }
     case 'http': {
       const url = str(raw.url, 1_000)

@@ -58,6 +58,26 @@ export function evaluate(w: Watcher, r: Reading, prev: Prev | undefined): Verdic
       const sig = r.text
       return { fire: !!prev && prev.sig !== sig, summary: `${w.path} ${sig === 'missing' ? 'is gone' : 'changed'} (${sig})`, prev: { sig, matched: false } }
     }
+    case 'tensorust': {
+      // The body changes on every sample. Only the sequence number advances
+      // on a new event. A recreated watch has its own baseline and cursor.
+      const data = JSON.parse(r.text) as { id?: unknown; product?: unknown; started_at?: unknown; cursor?: unknown }
+      const cursor = data?.cursor
+      if (data?.id !== w.watchId || (data.product !== 'linkedin-jobs' && data.product !== 'instagram-posts') ||
+        typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0 ||
+        typeof data.started_at !== 'string' || !Number.isFinite(Date.parse(data.started_at))) {
+        throw new Error('invalid public watch')
+      }
+      const start = Date.parse(data.started_at)
+      const [priorStart, priorCursor] = prev?.sig.split('/').map(Number) ?? []
+      // Out-of-order reads must not rewind the baseline and replay a notification.
+      if (prev && priorStart !== undefined && priorCursor !== undefined &&
+        (start < priorStart || (start === priorStart && cursor <= priorCursor))) return { fire: false, summary: '', prev }
+      const delta = priorStart === start && priorCursor !== undefined ? cursor - priorCursor : 0
+      const source = data.product === 'linkedin-jobs' ? 'LinkedIn jobs' : 'Instagram posts'
+      const summary = `${source}: ${delta} new watch event${delta === 1 ? '' : 's'}`
+      return { fire: delta > 0, summary, prev: { sig: `${start}/${cursor}`, matched: false } }
+    }
     case 'command':
     case 'http': {
       const on = w.on
