@@ -217,12 +217,13 @@ const ADOPT_SAYS: Record<AdoptResult, [string, boolean, string]> = {
   failed: ['not adopted', false, 'the store refused the write; the mission is still in the old shared ledger'],
 }
 
-const wired = new WeakMap<State, { host: Host; actions: Omit<MissionActions, 'verify' | 'loop' | 'advisor'>; research: () => void | Promise<void> }>()
+type ControlActions = Omit<MissionActions, 'verify' | 'repair' | 'loop' | 'advisor'>
+const wired = new WeakMap<State, { host: Host; actions: ControlActions; research: () => void | Promise<void> }>()
 
 /** The host, actions and research start Mission Control was wired with, for the palette and the headless commands. */
 export const missionWired = (state: State) => wired.get(state)
 
-export function missionActions(state: State, host: Host, runner: Runner, refresh?: () => Promise<void>): Omit<MissionActions, 'verify' | 'loop' | 'advisor'> {
+export function missionActions(state: State, host: Host, runner: Runner, refresh?: () => Promise<void>): ControlActions {
   const mc = mcOf(state)
   const say = (label: string, ok: boolean, detail: string) => {
     mc.last = { label, ok, detail }
@@ -297,7 +298,7 @@ export function missionActions(state: State, host: Host, runner: Runner, refresh
     })
   }
 
-  const actions: Omit<MissionActions, 'verify' | 'loop' | 'advisor'> = {
+  const actions: ControlActions = {
     goal: text => {
       if (refusedLong(state, say, 'goal not planned', 'the goal', text)) return
 

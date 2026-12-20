@@ -2,7 +2,9 @@ import type { RenderElement } from 'claude-code'
 
 import { button, kv, live, row, rule, sourceLine, text, type Ctx } from './common'
 import { capOf, costOf } from '../mission-guard'
-import { loopOf } from '../mission-claude'
+import { failedTask, loopOf } from '../mission-claude'
+import { plain } from '../data/parse'
+import { repairing } from '../mission-repair'
 import { tickPlan } from '../mission-loop'
 import { derive } from '../mission-control'
 import { parseGates, verdictOf } from '../mission-verify'
@@ -23,6 +25,21 @@ function verifyRows(ctx: Ctx, mission: MissionRecord): RenderElement[] {
   } else {
     for (const gate of gates) rows.push(kv(ctx, gate.label.slice(0, 16), gate.argv.join(' ')))
     rows.push(row(ctx, [button(ctx, 'mc-verify', 'Run the gates…', () => ctx.act.mission.verify())]))
+
+    const task = failedTask(ctx.state, mission)
+
+    if (task !== null && ctx.state.isInteractive) {
+      const last = mission.events.findLast(event => event.taskId === task.id && (event.type === 'evidence.repair' || event.type === 'evidence.gate'))
+      const repair = last?.type === 'evidence.repair' ? last : null
+
+      if (repair?.note) rows.push(text(ctx, ` ${plain(repair.note)}`))
+      if (repairing(ctx.state)) rows.push(text(ctx, ' Throng repair running. Leave this checkout idle.'))
+      else if (repair?.status !== 'verified') {
+        rows.push(row(ctx, [button(ctx, 'mc-repair', `Repair ${plain(task.id, 40)} with Throng + Claude Code…`, () => ctx.act.mission.repair(task.id))]))
+        rows.push(text(ctx, ' Free CLI · https://github.com/Mattbusel/throng/releases/tag/v0.6.0', { dimColor: true }))
+        rows.push(text(ctx, ' Claude usage may cost money. Review the task before confirming.', { dimColor: true }))
+      }
+    }
   }
 
   for (const item of rejected.slice(0, 3)) rows.push(text(ctx, ` skipped: ${item.line.slice(0, 30)} (${item.why})`, { dimColor: true }))

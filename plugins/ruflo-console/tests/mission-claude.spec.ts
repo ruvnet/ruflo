@@ -12,6 +12,8 @@ import type { Host } from '../hooks/host'
 import { claudeActions, contextSection, loopOf, onPromptSubmit, onTurnComplete } from '../hooks/mission-claude'
 import { activeMission, advance, mcOf, record, type MissionRecord } from '../hooks/mission-control'
 import { loopMarker } from '../hooks/mission-loop'
+import { repairVerdict } from '../hooks/mission-repair'
+import { parseGates, verdictOf } from '../hooks/mission-verify'
 import type { Runner } from '../hooks/runner'
 import { settingsOf } from '../hooks/settings'
 import { newState, type State } from '../hooks/state'
@@ -207,6 +209,116 @@ describe('verify and the loop manager', () => {
     actions.loop.stop()
     actions.loop.rearm()
     expect(asked).toEqual([])
+  })
+})
+
+describe('verified repair after a failed mission gate', () => {
+  const verified = {
+    schema: 'throng.verdict/1', outcome: 'verified_change', exit_code: 0, applied: true,
+    worker: { kind: 'claude-code', apply_policy: 'verified', applied: true },
+    checks: { ran: true, passed: 3, failed: 0 }, evidence: 'existing_tests',
+  }
+  const report = (patch: object = {}, code = 0) => `{"type":"session.turn","text":"DONE"}\n${JSON.stringify({ type: 'result', exit_code: code, verdict: { ...verified, ...patch } })}\n`
+
+  function fixture(tree = '', version = 'throng 0.6.0') {
+    const state = stateWith(t1Running)
+    const m = activeMission(state)!
+    const { host } = fakeHost()
+    const { runner, asked } = fakeRunner()
+    const actions = claudeActions(state, host, runner)
+    const commands: { argv: readonly string[]; stdin?: string }[] = []
+
+    settingsOf(state).ai.loopGates = 'node test.js'
+    mcOf(state).isScreenOn = false
+    mcOf(state).tab = 'loop'
+    const gate = parseGates('node test.js').gates[0]!
+
+    record(m, { type: 'evidence.gate', taskId: 't1', status: 'failed', evidenceRef: `gate:${gate.id}:1`, note: 'untrusted stderr' })
+    host.run = (async (argv: readonly string[], _ms: number, stdin?: string) => {
+      commands.push({ argv, stdin })
+
+      return { exitCode: 0, stdout: argv.includes('--version') ? version : argv[0] === 'git' ? tree : report(), stderr: '' }
+    }) as Host['run']
+
+    return { state, m, actions, asked, commands, gate }
+  }
+
+  it('shows a repair only on failure, asks before any process, sends the preview over stdin, and keeps gate authority separate', async () => {
+    const { state, m, actions, asked, commands, gate } = fixture()
+    const screen = () => viewText({ state, nowMs: 5_000, columns: 110, act: { mission: actions } as Actions }, 'missions')
+
+    expect(screen()).toContain('Repair t1 with Throng')
+    settingsOf(state).ai.autoAccept = true
+    actions.repair('t1')
+    expect(commands).toEqual([])
+    expect(asked[0]?.declared).toBe('spend')
+    expect(asked[0]?.note).toContain('COSTS MONEY')
+    await asked[0]?.run?.()
+    expect(commands.map(cmd => cmd.argv[0])).toEqual(['throng', 'git', 'throng'])
+    expect(commands[2]?.argv).toEqual(['throng', '-p', '-', '--worker', 'claude-code', '--model', 'claude-code/sonnet', '--mode', 'verified', '--apply', 'verified', '--budget', '1', '--json'])
+    expect(commands[2]?.stdin).toContain(m.objective)
+    expect(asked[0]?.shows).toContain(commands[2]?.stdin)
+    expect(commands[2]?.stdin).not.toContain('untrusted stderr')
+    expect(m.events.at(-1)).toMatchObject({ taskId: 't1', type: 'evidence.repair', status: 'verified' })
+    expect(verdictOf(m, 't1', [gate]).state).toBe('failed')
+    expect(screen()).toContain('existing checks only')
+    record(m, { type: 'evidence.gate', taskId: 't1', status: 'passed', evidenceRef: `gate:${gate.id}:0` })
+    expect(screen()).not.toContain('Repair t1 with Throng')
+    expect(screen()).not.toContain('Free CLI')
+  })
+
+  it('rejects model requests, capped missions, remote missions, active turns and stale approval', async () => {
+    const { state, actions, asked, commands, m } = fixture()
+
+    state.control.viaModel = true
+    actions.repair('t1')
+    state.control.viaModel = false
+    settingsOf(state).ai.missionCapUsd = '1'
+    actions.repair('t1')
+    settingsOf(state).ai.missionCapUsd = ''
+    m.remote = true
+    actions.repair('t1')
+    m.remote = false
+    state.turnActive = true
+    actions.repair('t1')
+    expect(asked).toEqual([])
+    state.turnActive = false
+    actions.repair('t1')
+    expect(asked).toHaveLength(1)
+    record(m, { type: 'task.dispatched', taskId: 't1' })
+    await asked[0]?.run?.()
+    expect(commands).toEqual([])
+  })
+
+  it.each([[' M value.js', 'throng 0.6.0'], ['', 'throng 0.5.0']])('refuses a dirty tree or incompatible executable (%s, %s)', async (tree, version) => {
+    const { actions, asked, commands } = fixture(tree, version)
+
+    actions.repair('t1')
+    await asked[0]?.run?.()
+    expect(commands.some(call => call.argv.includes('-p'))).toBe(false)
+  })
+
+  it('keeps a second writer and a gate rerun out of an active repair', async () => {
+    const { actions, asked, commands } = fixture()
+
+    actions.repair('t1')
+    const attempt = asked[0]?.run?.()
+
+    actions.repair('t1')
+    actions.verify()
+    expect(asked).toHaveLength(1)
+    await attempt
+    expect(commands.filter(item => item.argv.includes('-p'))).toHaveLength(1)
+  })
+
+  it('distinguishes retained proof, withheld changes and inconsistent or truncated results', () => {
+    expect(repairVerdict(0, report({ evidence: 'proof' })).note).toContain('independent proof')
+    expect(repairVerdict(3, report({ outcome: 'not_verified', exit_code: 3, applied: false, worker: { ...verified.worker, applied: false } }, 3)).status).toBe('unverified')
+    for (const bad of [{ schema: 'other' }, { exit_code: 3 }, { applied: false }, { checks: { ran: false } }, { worker: { kind: 'claude-code', apply_policy: 'best' } }]) {
+      expect(repairVerdict(0, report(bad)).status).toBe('error')
+    }
+    expect(repairVerdict(0, report() + 'truncated').status).toBe('error')
+    expect(repairVerdict(null, report()).status).toBe('error')
   })
 })
 

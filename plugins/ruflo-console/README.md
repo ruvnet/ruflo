@@ -37,6 +37,16 @@ CONSOLE_DRIVE_INSTALL="$PWD:ruflo-mods@ruflo" RUFLO_E2E_LIVE=1 bash plugins/rufl
   --expect 'Hide unused agent types' "$PWD/plugins/ruflo-console" read "Open view settings with chip mods, then console_state, and quote the ruflo-mods option rows."
 ```
 
+## Repair a task after a failed mission gate
+
+In **Missions → Loop → Verify**, run the gates you configured. If a gate fails on the current local task, **Repair with Throng + Claude Code** offers a separate coding turn. Put the free [Throng 0.6.0 executable](https://github.com/Mattbusel/throng/releases/tag/v0.6.0) on PATH, sign in to Claude Code and use a clean, trusted Git checkout with no other writers. The console installs nothing.
+
+The confirmation shows the command and exact task input. Claude receives that input and project context. The worker runs programs and edits files in place. Keep local mission data such as `.claude-flow/console/mission-ledger.json` out of version control. Your configured Claude model is used (Sonnet for the default). Plan usage or provider charges apply, including examiner calls on supported projects. Throng checks the turn budget between rounds, so a round can exceed it. Repair is unavailable for capped missions, shared missions, active turns, loops and auto-run. Keep the checkout idle until the worker exits and inspect any edits after interruption.
+
+Throng checks the candidate independently of the worker's claim. With `--apply verified` an unverified attempt is withheld on normal exit. **Evidence** distinguishes existing checks from retained proof tests. Review the diff and **Run the gates** again. A repair never completes the task or clears failed gates. If verification can't find the project test command, set `[check.test]` and `run = "your test command"` in `throng.toml`.
+
+For recurring PR checks, [Throng Cloud offers free GitHub setup](https://throng.tensorust.com/start?source=integration). Teams that need recovery of unresolved **Cloud** runs can [review the paid Pro plan](https://throng.tensorust.com/account?source=integration&intent=recovery&plan=pro&interval=month). This separate service receives no local repair sessions from the console.
+
 ## Your project's ADRs (ADR-480)
 
 **TOOLS → ADRs** manages the Architecture Decision Records of the project you run Claude Code in (not ruflo's own).

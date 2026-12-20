@@ -10,7 +10,8 @@ import { activeMission, derive, mcOf, nextTask, record, saveLedger } from './mis
 import { CONTEXT_SECTION_ID, contextEnabled, missionContextKey, missionContextText, turnNote, type TurnReason } from './mission-context'
 import { armed, isTick, parseLoop, rearmCommand, startCommand, stop, stopRequest, tick, tickPlan, type LoopState } from './mission-loop'
 import { adrBlockFor, attachedOf, scopeCheck } from './adr-mission'
-import { evidenceEvent, parseGates } from './mission-verify'
+import { evidenceEvent, parseGates, verdictOf } from './mission-verify'
+import { offerRepair, repairing } from './mission-repair'
 import { costOf, capOf } from './mission-guard'
 import { checkpoint, checkpointDone, offerConsult, wireAdvisor } from './mission-advisor-live'
 import { plain } from './data/parse'
@@ -33,6 +34,18 @@ function currentTask(state: State, mission: MissionRecord): { task: LedgerTask |
   const task = mission.tasks.find(candidate => statuses.get(candidate.id) === 'running') ?? nextTask(mission, tasks)
 
   return { task, status: task === null ? 'ready' : (statuses.get(task.id) ?? 'ready') }
+}
+
+const checking = new WeakSet<State>()
+
+/** Only the task that Run the gates targets can be repaired, and only after a failed gate on this attempt. */
+export function failedTask(state: State, mission: MissionRecord): LedgerTask | null {
+  if (checking.has(state) || mission.remote || state.options.sharedMcp || mission.cancelled || mission.paused) return null
+
+  const { task } = currentTask(state, mission)
+  const { gates } = parseGates(settingsOf(state).ai.loopGates)
+
+  return task !== null && verdictOf(mission, task.id, gates).state === 'failed' ? task : null
 }
 
 let held: { key: string; text: string } | null = null
@@ -109,7 +122,7 @@ export function onPromptSubmit(state: State, host: Host, text: string): void {
 }
 
 /** The actions the Loop tab calls: verify with the person's gates, and the loop manager's start, stop and re-arm. */
-export function claudeActions(state: State, host: Host, runner: Runner): Pick<MissionActions, 'verify' | 'loop' | 'advisor'> {
+export function claudeActions(state: State, host: Host, runner: Runner): Pick<MissionActions, 'verify' | 'repair' | 'loop' | 'advisor'> {
   wireAdvisor(state, runner)
 
   const say = (label: string, ok: boolean, detail: string) => {
@@ -132,11 +145,20 @@ export function claudeActions(state: State, host: Host, runner: Runner): Pick<Mi
   })
 
   return {
+    repair: taskId => {
+      const mission = activeMission(state)
+      const task = mission === null ? null : failedTask(state, mission)
+
+      if (mission === null || task === null || task.id !== taskId) return say('repair', false, 'no matching failed gate on the current task')
+
+      offerRepair(state, host, runner, mission, task, () => activeMission(state) === mission && failedTask(state, mission) === task)
+    },
     verify: () => {
       const mission = activeMission(state)
       const gates = parseGates(settingsOf(state).ai.loopGates).gates
 
       if (mission === null) return say('verify', false, 'no active mission')
+      if (repairing(state)) return say('verify', false, 'wait for the Throng repair before running gates')
       if (gates.length === 0) return say('verify', false, 'no gates configured: add your own commands in Settings → Mission gates')
 
       const { task } = currentTask(state, mission)
@@ -151,13 +173,19 @@ export function claudeActions(state: State, host: Host, runner: Runner): Pick<Mi
           expect: 'each gate’s exit code and a short output summary recorded as evidence on the mission',
           note: 'Runs the commands you configured, one after another, without a shell, in this project. Their output is evidence; nothing is changed by the console. With ADRs attached to the mission it then compares the changed files (git status and git log, read-only) with the paths those ADRs name, as a warning in the record.',
           run: async () => {
+            if (checking.has(state) || repairing(state)) return say('verify', false, 'wait for the current check or repair')
             let failed = 0
 
-            for (const gate of gates) {
-              const result = await host.run(gate.argv, 180_000).catch(() => null)
+            checking.add(state)
+            try {
+              for (const gate of gates) {
+                const result = await host.run(gate.argv, 180_000).catch(() => null)
 
-              record(mission, evidenceEvent(gate, result === null ? { exitCode: null, stdout: '', stderr: '' } : { exitCode: result.exitCode ?? null, stdout: result.stdout, stderr: result.stderr }, taskId))
-              if (result === null || result.exitCode !== 0) failed += 1
+                record(mission, evidenceEvent(gate, result === null ? { exitCode: null, stdout: '', stderr: '' } : { exitCode: result.exitCode ?? null, stdout: result.stdout, stderr: result.stderr }, taskId))
+                if (result === null || result.exitCode !== 0) failed += 1
+              }
+            } finally {
+              checking.delete(state)
             }
 
             // ADR-480: with ADRs attached, the changed files are compared with their scope. A warning in the record; it never changes the gates' result.

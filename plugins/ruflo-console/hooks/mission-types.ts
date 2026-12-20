@@ -97,6 +97,8 @@ export type MissionActions = {
   screen: (on: boolean) => void
   /** Runs the person's own gate commands on the active mission (asks first) and records each exit code as evidence. */
   verify: () => void
+  /** Human-confirmed Claude Code retry with Throng after a failed mission gate. */
+  repair: (taskId: string) => void
   /** The loop manager (ADR-443): prepares the /loop text, a stop request or a re-arm in the prompt box. */
   loop: LoopActions
   /** ADR-483: asks for one advisor consult of a kind now (asks first; refused with a reason when the setting is off or the spend cap forbids it). */
