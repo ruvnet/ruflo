@@ -42,6 +42,7 @@ export class CallbackServer {
     private readonly server: Server,
     public readonly redirectUri: string,
     public readonly port: number,
+    expectedState?: string,
   ) {
     // Install the listener before bind() returns: opening the browser can
     // deliver a callback before the caller reaches awaitCallback().
@@ -63,6 +64,15 @@ export class CallbackServer {
         }
         if (req.method !== 'GET') {
           res.writeHead(405, { allow: 'GET', connection: 'close' });
+          res.end();
+          return;
+        }
+        // With an expected state, a request that does not carry it is ignored
+        // rather than consumed: any local process (or a page in the browser)
+        // can reach this port and must not be able to end the login by
+        // sending a forged callback before the real one arrives.
+        if (expectedState !== undefined && url.searchParams.get('state') !== expectedState) {
+          res.writeHead(400, { connection: 'close' });
           res.end();
           return;
         }
@@ -93,8 +103,12 @@ export class CallbackServer {
    * plus the exact `redirect_uri` to send in the authorize request — must be
    * the `http://127.0.0.1:<port>/oauth/callback` shape identity's
    * `validate_redirect_uri` accepts.
+   *
+   * Pass the PKCE request's `state` so callbacks that do not carry it are
+   * rejected without ending the wait. Callers should still compare the
+   * state of the result themselves.
    */
-  static async bind(): Promise<CallbackServer> {
+  static async bind(expectedState?: string): Promise<CallbackServer> {
     return new Promise((resolve, reject) => {
       const server = createServer();
       server.once('error', reject);
@@ -102,7 +116,7 @@ export class CallbackServer {
         server.removeListener('error', reject);
         const addr = server.address() as AddressInfo;
         const redirectUri = `http://127.0.0.1:${addr.port}/oauth/callback`;
-        resolve(new CallbackServer(server, redirectUri, addr.port));
+        resolve(new CallbackServer(server, redirectUri, addr.port, expectedState));
       });
     });
   }

@@ -171,6 +171,8 @@ export {
   exchangeCode,
   refreshToken,
   exchangeManualCode,
+  resolveAuthBaseUrl,
+  validateTokenResponse,
   type TokenResponse as OAuthTokenResponse,
 } from './oauth/client.js';
 export { generate as generatePkce, challengeFromVerifier, type PkceRequest } from './oauth/pkce.js';
