@@ -17,10 +17,25 @@ import { KEYCHAIN_SERVICE } from './constants.js';
 import { getProfile, setProfile } from './state.js';
 import { getSessionToken, setSessionToken } from './session.js';
 import { hasConsent } from '../funnel/index.js';
-import { domainForScope } from './scopes.js';
+import { grantedScopes, scopesWithoutConsent } from './scopes.js';
+import { withRefreshLock } from './refresh-lock.js';
 
 /** Refresh before there is less than one minute left on the access token. */
 export const ACCESS_TOKEN_REFRESH_WINDOW_MS = 60_000;
+
+/** Upper bound on `--token-stdin` input; a token JSON object is a few KiB at most. */
+const TOKEN_STDIN_MAX_BYTES = 64 * 1024;
+
+/**
+ * Epoch-ms expiry for a token's `expires_in` (seconds). A missing, negative
+ * or non-finite value counts as already expired rather than producing an
+ * invalid date later.
+ */
+export function expiryFromNow(expiresIn: unknown, now = Date.now()): number {
+  return typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0
+    ? now + expiresIn * 1000
+    : now;
+}
 
 // A rotating refresh credential may be spent only once per process attempt.
 const pendingRefreshes = new Map<string, Promise<string>>();
@@ -120,8 +135,10 @@ export class ScopeConsentMismatchError extends Error {
 /** Browser-based loopback PKCE login — the ADR-306 default for an interactive desktop. */
 export async function browserLogin(print: (line: string) => void): Promise<LoginResult> {
   const sec = await loadSecurityOAuth();
-  const server = await sec.CallbackServer.bind();
   const pkce = sec.generatePkce();
+  // The server ignores callbacks without this state, so a forged request
+  // from another local process cannot end the login before the real one.
+  const server = await sec.CallbackServer.bind(pkce.state);
   const url = sec.authorizeUrl(server.redirectUri, pkce.state, pkce.codeChallenge);
 
   print('Opening your browser to sign in to Cognitum...');
@@ -179,25 +196,46 @@ export async function manualLogin(
  */
 export async function tokenStdinLogin(input: NodeJS.ReadableStream = process.stdin): Promise<LoginResult> {
   const chunks: Buffer[] = [];
-  for await (const chunk of input) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of input) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buf.length;
+    if (size > TOKEN_STDIN_MAX_BYTES) throw new Error(`--token-stdin: input is larger than ${TOKEN_STDIN_MAX_BYTES} bytes`);
+    chunks.push(buf);
+  }
   const raw = Buffer.concat(chunks).toString('utf-8').trim();
   if (!raw) throw new Error('--token-stdin: no input received on stdin');
 
-  let parsed: { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
+  const shape = '{"access_token","refresh_token"?,"expires_in","scope"?}';
+  let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error(
-      '--token-stdin expects a single JSON object: {"access_token","refresh_token"?,"expires_in","scope"}',
-    );
+    throw new Error(`--token-stdin expects a single JSON object: ${shape}`);
   }
-  if (!parsed.access_token) throw new Error('--token-stdin: JSON is missing required field "access_token"');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`--token-stdin expects a single JSON object: ${shape}`);
+  }
+  const p = parsed as Record<string, unknown>;
+  if (typeof p.access_token !== 'string' || !p.access_token) {
+    throw new Error('--token-stdin: "access_token" must be a non-empty string');
+  }
+  if (p.refresh_token !== undefined && (typeof p.refresh_token !== 'string' || !p.refresh_token)) {
+    throw new Error('--token-stdin: "refresh_token" must be a non-empty string when present');
+  }
+  if (typeof p.expires_in !== 'number' || !Number.isFinite(p.expires_in) || p.expires_in <= 0) {
+    throw new Error('--token-stdin: "expires_in" must be a positive number of seconds');
+  }
+  if (p.scope !== undefined && typeof p.scope !== 'string') {
+    throw new Error('--token-stdin: "scope" must be a space-separated string when present');
+  }
 
   const tokens: OAuthTokenResponse = {
-    access_token: parsed.access_token,
+    access_token: p.access_token,
     token_type: 'Bearer',
-    refresh_token: parsed.refresh_token,
-    expires_in: parsed.expires_in,
+    ...(p.refresh_token ? { refresh_token: p.refresh_token as string } : {}),
+    expires_in: p.expires_in,
+    ...(p.scope !== undefined ? { scope: p.scope as string } : {}),
   };
   return { tokens, method: 'token-stdin' };
 }
@@ -241,13 +279,8 @@ export async function getValidAccessToken(profileName = 'default'): Promise<stri
   const profile = getProfile(profileName);
   if (!profile) throw new NotLoggedInError(profileName);
 
-  const scopesWithoutConsent = profile.scopes.filter((scope) => {
-    const domain = domainForScope(scope);
-    return domain !== undefined && !hasConsent(domain);
-  });
-  if (scopesWithoutConsent.length > 0) {
-    throw new ScopeConsentMismatchError(profileName, scopesWithoutConsent);
-  }
+  const missing = scopesWithoutConsent(Array.isArray(profile.scopes) ? profile.scopes : [], hasConsent);
+  if (missing.length > 0) throw new ScopeConsentMismatchError(profileName, missing);
 
   const cached = getSessionToken(profileName, ACCESS_TOKEN_REFRESH_WINDOW_MS);
   if (cached) return cached;
@@ -258,14 +291,20 @@ export async function getValidAccessToken(profileName = 'default'): Promise<stri
   const pending = pendingRefreshes.get(refreshKey);
   if (pending) return pending;
 
-  const refresh = (async () => {
+  // The whole read-refresh-persist sequence runs under a cross-process lock:
+  // the keychain is read only after the lock is held, so a second process
+  // waiting here picks up the token the first one rotated instead of
+  // presenting the spent one (which would revoke the session family).
+  const refresh = withRefreshLock(profileName, async () => {
     const sec = await loadSecurityOAuth();
     const keychain = await sec.createKeychainAdapter();
     const refreshTokenValue = await keychain.getSecret(KEYCHAIN_SERVICE, keychainRef);
     if (!refreshTokenValue) throw new SessionOnlyExpiredError(profileName);
 
     const refreshed = await refreshAccessToken(refreshTokenValue);
-    if (!refreshed.access_token) throw new Error('Cognitum refresh response did not contain an access token');
+    if (typeof refreshed.access_token !== 'string' || !refreshed.access_token) {
+      throw new Error('Cognitum refresh response did not contain an access token');
+    }
 
     // Cognitum rotates refresh tokens with reuse detection. Commit the rotated
     // credential first; if this write fails, do not publish/cache the access
@@ -274,16 +313,24 @@ export async function getValidAccessToken(profileName = 'default'): Promise<stri
       await keychain.setSecret(KEYCHAIN_SERVICE, keychainRef, refreshed.refresh_token);
     }
 
-    const expiresAtMs = Date.now() + Math.max(0, refreshed.expires_in ?? 0) * 1000;
-    setSessionToken(profileName, refreshed.access_token, expiresAtMs);
+    // Record what the server granted this time; a refresh may change it.
+    const latest = getProfile(profileName) ?? profile;
+    const scopes = refreshed.scope !== undefined ? grantedScopes(refreshed.scope) : latest.scopes;
+    const expiresAtMs = expiryFromNow(refreshed.expires_in);
     setProfile(profileName, {
-      ...profile,
-      accountId: refreshed.account_email ?? profile.accountId,
+      ...latest,
+      scopes,
+      accountId: refreshed.account_email ?? latest.accountId,
       accessTokenExpiresAt: new Date(expiresAtMs).toISOString(),
       linkedAt: new Date().toISOString(),
     });
+
+    const nowMissing = scopesWithoutConsent(scopes, hasConsent);
+    if (nowMissing.length > 0) throw new ScopeConsentMismatchError(profileName, nowMissing);
+
+    setSessionToken(profileName, refreshed.access_token, expiresAtMs);
     return refreshed.access_token;
-  })();
+  });
   pendingRefreshes.set(refreshKey, refresh);
   try {
     return await refresh;

@@ -21,11 +21,26 @@ import {
   LoginCancelledError,
   LoginDeniedError,
   StateMismatchError,
+  expiryFromNow,
 } from '../auth/client.js';
-import { loadSecurityOAuth, SecurityPackageMissingError, type OAuthTokenResponse } from '../auth/security-bridge.js';
-import { getProfile, setProfile, removeProfile, listProfiles, clearAllProfiles, DEFAULT_PROFILE } from '../auth/state.js';
+import {
+  loadSecurityOAuth,
+  SecurityPackageMissingError,
+  type KeychainAdapter,
+  type OAuthTokenResponse,
+} from '../auth/security-bridge.js';
+import {
+  getProfile,
+  setProfile,
+  removeProfile,
+  listProfiles,
+  clearAllProfiles,
+  isValidProfileName,
+  InvalidProfileNameError,
+  DEFAULT_PROFILE,
+} from '../auth/state.js';
 import { setSessionToken, clearSessionToken } from '../auth/session.js';
-import { INITIAL_SCOPE, domainForScope } from '../auth/scopes.js';
+import { grantedScopes, scopesWithoutConsent } from '../auth/scopes.js';
 import type { ProfileAuthState } from '../auth/types.js';
 import { KEYCHAIN_SERVICE } from '../auth/constants.js';
 import { getValidAccessToken, NotLoggedInError, SessionOnlyExpiredError } from '../auth/client.js';
@@ -40,14 +55,14 @@ async function persistLogin(
   tokens: OAuthTokenResponse,
   method: ProfileAuthState['loginMethod'],
 ): Promise<ProfileAuthState> {
-  const expiresInSec = tokens.expires_in ?? 0;
-  const expiresAtMs = Date.now() + expiresInSec * 1000;
+  const expiresAtMs = expiryFromNow(tokens.expires_in);
   setSessionToken(profileName, tokens.access_token, expiresAtMs);
 
   let keychainRef: string | null = null;
+  let keychain: KeychainAdapter | null = null;
   if (tokens.refresh_token) {
     const sec = await loadSecurityOAuth();
-    const keychain = await sec.createKeychainAdapter();
+    keychain = await sec.createKeychainAdapter();
     if (await keychain.isAvailable()) {
       await keychain.setSecret(KEYCHAIN_SERVICE, profileName, tokens.refresh_token);
       keychainRef = profileName;
@@ -57,14 +72,24 @@ async function persistLogin(
 
   const state: ProfileAuthState = {
     accountId: tokens.account_email ?? 'unknown',
-    scopes: [INITIAL_SCOPE],
+    // What the server granted, not a placeholder: the consent gate in
+    // getValidAccessToken checks these against local consent receipts.
+    scopes: grantedScopes(tokens.scope),
     accessTokenExpiresAt: new Date(expiresAtMs).toISOString(),
     keychainRef,
     profile: profileName,
     loginMethod: method,
     linkedAt: nowIso(),
   };
-  setProfile(profileName, state);
+  try {
+    setProfile(profileName, state);
+  } catch (e) {
+    // No profile points at the keychain entry if auth.json was not written:
+    // remove it rather than leave an orphaned refresh token behind.
+    clearSessionToken(profileName);
+    if (keychainRef && keychain) await keychain.deleteSecret(KEYCHAIN_SERVICE, keychainRef).catch(() => {});
+    throw e;
+  }
   recordConsent('account', true, 'auth-login');
   return state;
 }
@@ -96,6 +121,14 @@ const loginCommand: Command = {
     // `--no-browser` itself arrives as `browser: false`.
     const tokenStdin = Boolean(ctx.flags.tokenStdin ?? ctx.flags['token-stdin']);
     const noBrowser = Boolean(ctx.flags.noBrowser || ctx.flags['no-browser'] || ctx.flags.browser === false);
+
+    // Validate before any network round-trip: the name becomes an auth.json
+    // key and the OS-keychain account name.
+    if (!isValidProfileName(profileName)) {
+      const message = new InvalidProfileNameError(profileName).message;
+      output.printError(message);
+      return { success: false, message, exitCode: 1 };
+    }
 
     const refusal = refuseNonInteractive(tokenStdin);
     if (refusal) return refusal;
@@ -159,11 +192,23 @@ const logoutCommand: Command = {
       sec = null; // best-effort keychain cleanup — logout must still succeed locally
     }
 
+    // Keychain entries that could not be removed. The local profile is still
+    // forgotten (logout must succeed locally), but the user is told exactly
+    // which credential is left so it does not linger unnoticed.
+    const leftBehind: { profile: string; account: string; reason: string }[] = [];
     for (const p of toClear) {
       clearSessionToken(p.profile);
-      if (p.keychainRef && sec) {
-        const keychain = await sec.createKeychainAdapter();
-        await keychain.deleteSecret(KEYCHAIN_SERVICE, p.keychainRef).catch(() => {});
+      if (p.keychainRef) {
+        if (!sec) {
+          leftBehind.push({ profile: p.profile, account: p.keychainRef, reason: 'the @claude-flow/security package is not installed' });
+        } else {
+          try {
+            const keychain = await sec.createKeychainAdapter();
+            await keychain.deleteSecret(KEYCHAIN_SERVICE, p.keychainRef);
+          } catch (e) {
+            leftBehind.push({ profile: p.profile, account: p.keychainRef, reason: e instanceof Error ? e.message : String(e) });
+          }
+        }
       }
       removeProfile(p.profile);
     }
@@ -175,12 +220,29 @@ const logoutCommand: Command = {
       revokeConsent('account', 'auth-logout');
     }
 
-    output.printSuccess(all ? 'Logged out of all profiles.' : `Logged out of profile "${profileName}".`);
+    const done = all ? 'Logged out of all profiles' : `Logged out of profile "${profileName}"`;
+    if (leftBehind.length === 0) output.printSuccess(`${done}.`);
+    else output.writeln(`${done} locally.`);
     output.writeln(
       '  Note: this only forgets the local copy. Cognitum does not currently expose a token ' +
         'revocation endpoint for this flow, matching the same known limitation meta-proxy documents ' +
         'for its own logout — revoke server-side access from the Cognitum dashboard if needed.',
     );
+    if (leftBehind.length > 0) {
+      for (const l of leftBehind) {
+        output.printError(
+          `The refresh token for profile "${l.profile}" is still in the OS keychain (${l.reason}). ` +
+            `Remove the entry for service "${KEYCHAIN_SERVICE}", account "${l.account}" by hand, ` +
+            'and revoke access from the Cognitum dashboard.',
+        );
+      }
+      return {
+        success: false,
+        message: 'logged out locally, but a refresh token could not be removed from the OS keychain',
+        exitCode: 1,
+        data: { hadSession: true, keychainEntriesLeft: leftBehind.length },
+      };
+    }
     return { success: true, data: { hadSession: true } };
   },
 };
@@ -214,10 +276,7 @@ const statusCommand: Command = {
     }
 
     const withConsistency = shown.map((p) => {
-      const missingConsent = p.scopes.filter((scope) => {
-        const domain = domainForScope(scope);
-        return domain !== undefined && !hasConsent(domain);
-      });
+      const missingConsent = scopesWithoutConsent(Array.isArray(p.scopes) ? p.scopes : [], hasConsent);
       return { ...p, isDefault: p.profile === defaultProfile, missingConsent };
     });
 

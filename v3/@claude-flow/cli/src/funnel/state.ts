@@ -33,11 +33,29 @@ export function writeStateJson(name: string, value: unknown): boolean {
   try {
     const dir = funnelStateDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // mkdir's mode applies only when it creates the directory. Tighten an
+    // existing default ~/.ruflo too (POSIX only: Windows ignores the mode
+    // bits, and an RUFLO_STATE_DIR override may be a directory the user
+    // shares on purpose).
+    if (process.platform !== 'win32' && !process.env.RUFLO_STATE_DIR?.trim()) {
+      try {
+        fs.chmodSync(dir, 0o700);
+      } catch {
+        /* not ours to change */
+      }
+    }
     const target = statePath(name);
-    // Write-then-rename so a crash never leaves a truncated state file.
-    const tmp = `${target}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf-8', mode: 0o600 });
-    fs.renameSync(tmp, target);
+    // Write-then-rename so a crash never leaves a truncated state file. The
+    // temp name is unique per write so two processes cannot clobber each
+    // other's half-written file.
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf-8', mode: 0o600 });
+      fs.renameSync(tmp, target);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* never created */ }
+      throw e;
+    }
     return true;
   } catch {
     return false;
