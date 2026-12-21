@@ -62,6 +62,10 @@ export class HttpTransport extends EventEmitter implements ITransport {
   private wss?: WebSocketServer;
   private running = false;
   private activeConnections = new Set<WebSocket>();
+  // Per-upgraded-WS-connection identity, so concurrent clients sharing this
+  // transport's embedded WebSocketServer each resolve their own MCP session
+  // instead of racing on the server's single `currentSession` slot.
+  private wsConnectionIds = new WeakMap<WebSocket, string>();
   private sseClients = new Map<string, Response>();
 
   private messagesReceived = 0;
@@ -406,13 +410,14 @@ export class HttpTransport extends EventEmitter implements ITransport {
     this.wss.on('connection', (ws, req) => {
       // The token was already checked in verifyClient, before the upgrade.
       this.activeConnections.add(ws);
+      this.wsConnectionIds.set(ws, randomUUID());
       this.logger.info('WebSocket client connected', {
         total: this.activeConnections.size,
         authenticated: !!this.config.auth?.enabled,
       });
 
       ws.on('message', async (data) => {
-        await this.handleWebSocketMessage(ws, data.toString());
+        await this.handleWebSocketMessage(ws, data.toString(), this.wsConnectionIds.get(ws));
       });
 
       ws.on('close', () => {
@@ -512,7 +517,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
     }
   }
 
-  private async handleWebSocketMessage(ws: WebSocket, data: string): Promise<void> {
+  private async handleWebSocketMessage(ws: WebSocket, data: string, connectionId?: string): Promise<void> {
     this.wsMessages++;
     this.messagesReceived++;
 
@@ -542,7 +547,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
           return;
         }
 
-        const response = await this.requestHandler(message as MCPRequest);
+        const response = await this.requestHandler(message as MCPRequest, connectionId);
         ws.send(JSON.stringify(response));
         this.messagesSent++;
       }
