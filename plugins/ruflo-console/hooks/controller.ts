@@ -30,7 +30,8 @@ import { openLoaders } from './view-open'
 import { listSkills } from './skills'
 import { readDrillLogs } from './drill-logs'
 import { entryAge } from './menu-entry'
-import { BOOT_MIN_MS, CLI_PREFIXES, isBooting, isDockColumns, NAV_KEY, NAV_STYLES, PANE_ID, push, rowsOf, storeKeyOf, type State } from './state'
+import { setDock } from './dock-set'
+import { BOOT_MIN_MS, CLI_PREFIXES, isBooting, NAV_KEY, NAV_STYLES, PANE_ID, push, rowsOf, storeKeyOf, type State } from './state'
 import type { Actions } from './views/common'
 import { picturesOf } from './views/frames'
 import { pulseDue } from './pulse'
@@ -61,9 +62,7 @@ export type Controller = {
   /** The person closed the pane (Esc, its mark): auto-open stands down until /ruflo opens it again. */
   closedByPerson: () => void
   close: () => Promise<void>
-  setView: (view: State['view']) => void
-  /** `/ruflo width`: a whole number of columns 40 to 400, or `auto`; stores it and re-opens the pane at it. False when the value is not one of those. */
-  setDockColumns: (arg: string) => Promise<boolean>
+  setView: (view: State['view']) => void; setDockColumns: (arg: string) => Promise<boolean> // `/ruflo width`: false unless 40 to 400 or auto
   drill: (agentId: string) => void
   animate: () => void
   noteToolCall: (agentId: string | undefined, tool: string) => void
@@ -406,17 +405,6 @@ export function createController(state: State, host: Host): Controller {
     await host.closePane(PANE_ID).catch(() => undefined)
   }
 
-  async function setDockColumns(arg: string): Promise<boolean> {
-    const value = arg === 'auto' || arg === '0' ? 0 : /^\d{1,3}$/.test(arg) ? Number(arg) : NaN
-
-    if (value !== 0 && !isDockColumns(value)) return false
-    state.dockColumns = value
-    persist()
-    if (state.pane.isOpen) await host.openPane({ id: PANE_ID, title: 'ruflo', rows: rowsOf(state.view), ...(value > 0 && { columns: value }) }).catch(() => undefined)
-
-    return true
-  }
-
   function setView(view: State['view']): void {
     state.isHelp = false
     state.palette.isOpen = false
@@ -508,5 +496,5 @@ export function createController(state: State, host: Host): Controller {
     persist()
   }
 
-  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, setDockColumns, drill, animate, noteToolCall, actions, runner, markFrame, host }
+  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, setDockColumns: arg => setDock(state, host, persist, arg), drill, animate, noteToolCall, actions, runner, markFrame, host }
 }

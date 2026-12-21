@@ -1,5 +1,6 @@
 import type { PluginOptions, Timer } from 'claude-code'
 import { isWindowsPath, trimTrailing } from './data/paths'
+import { isDockColumns } from './dock-width'
 import { guardOptionsOf, type GuardOptions } from './data/wf-alerts'
 import { sessionOptionsOf, type SessionOptions } from './data/sessions-options'
 import { parseFolders, type Folders } from './data/rure-folders'
@@ -452,18 +453,13 @@ export function push<T>(series: T[], value: T, max = 120): void {
 /** What is written to `$.store`: the person's choices only. */
 export type Persisted = { view: ViewId; isClosedByPerson: boolean; /** The dock width the person chose (/ruflo width), 40 to 400; absent for the engine's share. */ dockColumns?: number }
 
-export const isDockColumns = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 40 && value <= 400
-
 export function restore(state: State, value: unknown): void {
   const held = value !== null && typeof value === 'object' ? (value as Partial<Persisted>) : {}
 
-  if (typeof held.view === 'string' && VIEWS.some(view => view.id === held.view)) {
-    state.view = held.view
-  }
+  if (typeof held.view === 'string' && VIEWS.some(view => view.id === held.view)) state.view = held.view
 
   state.pane.isClosedByPerson = held.isClosedByPerson === true
-  // RUFLO_CONSOLE_COLUMNS is read first and is the request for this session: a stored width fills in only when it asked nothing.
-  if (state.dockColumns === 0 && isDockColumns(held.dockColumns)) state.dockColumns = held.dockColumns
+  if (state.dockColumns === 0 && isDockColumns(held.dockColumns)) state.dockColumns = held.dockColumns // the env var, read first, wins
 }
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/
