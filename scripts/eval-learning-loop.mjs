@@ -49,8 +49,10 @@
  * verified success. Only discordant tasks (one arm passes) carry evidence, so
  * before spending, the plan prints the minimum the corpus must produce and
  * --run refuses an eval split too small to ever reach it. The report carries
- * the pairedOutcomes and the verdict; a cost verdict on the same tasks is
- * printed as a secondary sign check and never stands in for success.
+ * the pairedOutcomes and the verdict; a cost verdict is printed as a secondary
+ * sign check and never stands in for success. It compares only the tasks whose
+ * cost was measured in both arms (a timeout or crash has no cost, it is not
+ * free), lists the ones left out, and says "not enough data" when too few remain.
  *
  * --keep leaves the work directories (fixture copies, .claude-flow/ records and
  * each run's claude -p JSON result) in place and prints where they are.
@@ -63,6 +65,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { costComparison, costLines, readRun, verdictLine } from './lib/eval-cost-pairs.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PLUGIN = join(REPO, 'plugins', 'ruflo-mods');
@@ -144,23 +147,20 @@ function claude(dir, prompt, settings, opts, maxTurns = opts.maxTurns) {
     const child = spawn('claude', argv, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } });
     let stdout = '';
     child.stdout.on('data', d => (stdout += d));
-    const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutSec * 1000);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, opts.timeoutSec * 1000);
     child.on('close', status => {
       clearTimeout(timer);
       writeFileSync(`${dir}.result.json`, stdout);
-      let cost = 0;
-      let turns = null;
-      try {
-        const j = JSON.parse(stdout);
-        cost = Number(j.total_cost_usd) || 0;
-        turns = Number.isFinite(j.num_turns) ? j.num_turns : null;
-      } catch {
-        // no JSON result (timeout, crash): the cost is unknown, counted as 0 and flagged
-      }
-      done({ cost, turns, ok: status === 0 });
+      done({ ...readRun(stdout, timedOut), ok: status === 0 });
     });
   });
 }
+
+const costText = run => (run.unpriced ? `no cost (${run.unpriced})` : `$${run.cost.toFixed(4)}`);
 
 /** Runs `work` over `items`, at most `n` at a time, results in input order. */
 async function pool(items, n, work) {
@@ -195,8 +195,8 @@ async function arm(name, tasks, root, settings, opts, lessonsText) {
     if (lessonsText) writeFileSync(join(dir, LESSONS), lessonsText);
     const run = await claude(dir, task.prompt, settings, opts);
     const passed = check(dir, task, opts.timeoutSec);
-    process.stderr.write(`[${name}] ${task.id}: ${passed ? 'pass' : 'fail'} $${run.cost.toFixed(4)}${run.turns === null ? '' : ` ${run.turns} turns`}\n`);
-    return { id: task.id, passed, cost: run.cost, turns: run.turns, claudeOk: run.ok };
+    process.stderr.write(`[${name}] ${task.id}: ${passed ? 'pass' : 'fail'} ${costText(run)}${run.turns === null ? '' : ` ${run.turns} turns`}\n`);
+    return { id: task.id, passed, cost: run.cost, unpriced: run.unpriced, turns: run.turns, claudeOk: run.ok };
   });
   const passed = rows.filter(r => r.passed).length;
   const cost = rows.reduce((a, r) => a + r.cost, 0);
@@ -212,10 +212,6 @@ async function loadGate() {
 /** Task-by-task paired outcomes, baseline = off, candidate = on. */
 function paired(baseline, loop, score) {
   return baseline.rows.map((b, i) => ({ taskId: b.id, baselineScore: score(b), candidateScore: score(loop.rows[i]) }));
-}
-
-function verdictLine(label, v) {
-  return `${label}: e-value ${v.eValue.toFixed(2)} against ${v.threshold.toFixed(1)} (alpha ${v.alphaAllocated.toFixed(4)}), ${v.informativePairs}/${v.totalPairs} informative pairs: ${v.significant ? 'significant' : 'not significant'}`;
 }
 
 function printArm(a) {
@@ -286,7 +282,7 @@ async function main() {
       const dir = workdir(root, task, 'train');
       const run = await claude(dir, task.prompt, on, opts, null);
       const passed = check(dir, task, opts.timeoutSec);
-      process.stderr.write(`[train] ${task.id}: ${passed ? 'pass' : 'fail'} $${run.cost.toFixed(4)}\n`);
+      process.stderr.write(`[train] ${task.id}: ${passed ? 'pass' : 'fail'} ${costText(run)}\n`);
       return { id: task.id, dir, passed, cost: run.cost };
     });
     for (const t of trained) if (existsSync(join(t.dir, TRAJ))) appendFileSync(join(pooled, TRAJ), readFileSync(join(t.dir, TRAJ), 'utf8'));
@@ -305,18 +301,18 @@ async function main() {
     const pass = r => (r.passed ? 1 : 0);
     const pairedOutcomes = paired(baseline, loop, pass);
     const successVerdict = gate.sequentialEvidenceVerdict(pairedOutcomes, opts.testIndex);
-    const costVerdict = gate.sequentialEvidenceVerdict(paired(baseline, loop, r => -r.cost), opts.testIndex);
+    const cost = costComparison(baseline, loop, gate, opts.testIndex);
     const ablation = nofiles ? { pairedOutcomes: paired(nofiles, loop, pass), verdict: gate.sequentialEvidenceVerdict(paired(nofiles, loop, pass), opts.testIndex + 1) } : null;
     const report = {
       generatedAt: new Date().toISOString(), model: opts.model, maxTurns: opts.maxTurns, lessonsFrom: opts.lessons ?? 'trained in this run', pilot: opts.evalSample > 0, train: tasks.train.length, eval: tasks.eval.length,
       training: { passed: trained.filter(t => t.passed).length, costUsd: trained.reduce((a, t) => a + t.cost, 0) },
       lessons, arms: [baseline, loop, nofiles].filter(Boolean), pairedOutcomes,
-      gate: { testIndex: opts.testIndex, success: successVerdict, cost: costVerdict, minInformativePairs: minPairs, ablation },
+      gate: { testIndex: opts.testIndex, success: successVerdict, cost: cost.verdict, costPairs: cost.pairs, minInformativePairs: minPairs, ablation },
     };
     console.log(`training: ${report.training.passed}/${trained.length} passed, $${report.training.costUsd.toFixed(4)}; ${loop.lessonsTrained} lesson(s)`);
     for (const a of report.arms) printArm(a);
     console.log(verdictLine('success, off vs on (the decision)', successVerdict));
-    console.log(verdictLine('cost, off vs on (secondary sign check)', costVerdict));
+    for (const line of costLines('cost, off vs on (secondary sign check)', cost)) console.log(line);
     if (ablation) console.log(verdictLine('success, on-nofiles vs on (ADR-511 ablation)', ablation.verdict));
     if (opts.out) writeFileSync(opts.out, JSON.stringify(report, null, 2));
   } finally {
