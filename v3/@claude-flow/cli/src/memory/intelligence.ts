@@ -732,9 +732,9 @@ class LocalReasoningBank {
    */
   findSimilar(
     queryEmbedding: number[],
-    options: { k?: number; threshold?: number; type?: string }
+    options: { k?: number; threshold?: number; type?: string; diversify?: boolean; lambda?: number }
   ): (StoredPattern & { similarity: number })[] {
-    const { k = 5, threshold = 0.5, type } = options;
+    const { k = 5, threshold = 0.5, type, diversify = false, lambda = 0.5 } = options;
 
     // Filter by type if specified
     let candidates = type
@@ -747,17 +747,68 @@ class LocalReasoningBank {
       score: this.cosineSim(queryEmbedding, pattern.embedding)
     }));
 
-    // Filter by threshold and sort
-    return scored
+    const pool = scored
       .filter(s => s.score >= threshold)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, k)
-      .map(s => {
-        // Update usage
-        s.pattern.usageCount++;
-        s.pattern.lastUsedAt = Date.now();
-        return { ...s.pattern, similarity: s.score };
-      });
+      .sort((a, b) => b.score - a.score);
+
+    // Plain top-k by query relevance (unchanged default — diversify is opt-in).
+    const top = diversify ? this.selectDiverse(pool, k, lambda) : pool.slice(0, k);
+
+    return top.map(s => {
+      // Update usage
+      s.pattern.usageCount++;
+      s.pattern.lastUsedAt = Date.now();
+      return { ...s.pattern, similarity: s.score };
+    });
+  }
+
+  /**
+   * Maximal Marginal Relevance selection (Carbonell & Goldstein 1998):
+   * greedily pick from `pool` (already relevance-sorted, desc) trading off
+   * query relevance against redundancy with patterns already selected, so a
+   * cluster of near-duplicate top matches doesn't crowd out a less-similar
+   * but distinct pattern. `lambda=1` degenerates to plain top-k relevance;
+   * `lambda=0` degenerates to pure diversity (ignoring query relevance after
+   * the first pick). Bounds the candidate pool scanned per pick to keep this
+   * O(k * min(pool, 200)) rather than O(k * pool) on a large bank.
+   */
+  private selectDiverse(
+    pool: { pattern: StoredPattern; score: number }[],
+    k: number,
+    lambda: number
+  ): { pattern: StoredPattern; score: number }[] {
+    if (k <= 0 || pool.length === 0) return [];
+
+    const CANDIDATE_CAP = 200;
+    const candidates = pool.slice(0, Math.max(CANDIDATE_CAP, k));
+    const selected: { pattern: StoredPattern; score: number }[] = [];
+    const remaining = [...candidates];
+
+    while (selected.length < k && remaining.length > 0) {
+      let bestIdx = 0;
+      let bestMmr = -Infinity;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const candidate = remaining[i];
+        let maxSimToSelected = 0;
+        for (const s of selected) {
+          const sim = this.cosineSim(candidate.pattern.embedding, s.pattern.embedding);
+          if (sim > maxSimToSelected) maxSimToSelected = sim;
+        }
+        const mmr = selected.length === 0
+          ? candidate.score
+          : lambda * candidate.score - (1 - lambda) * maxSimToSelected;
+        if (mmr > bestMmr) {
+          bestMmr = mmr;
+          bestIdx = i;
+        }
+      }
+
+      selected.push(remaining[bestIdx]);
+      remaining.splice(bestIdx, 1);
+    }
+
+    return selected;
   }
 
   /**
@@ -1434,7 +1485,7 @@ export interface PatternMatch extends Pattern {
 
 export async function findSimilarPatterns(
   query: string,
-  options?: { k?: number; threshold?: number; type?: string }
+  options?: { k?: number; threshold?: number; type?: string; diversify?: boolean; lambda?: number }
 ): Promise<PatternMatch[]> {
   if (!reasoningBank) {
     const init = await initializeIntelligence();
@@ -1467,7 +1518,9 @@ export async function findSimilarPatterns(
     const results = reasoningBank!.findSimilar(queryEmbedding, {
       k: options?.k ?? 5,
       threshold: options?.threshold ?? defaultThreshold,
-      type: options?.type
+      type: options?.type,
+      diversify: options?.diversify,
+      lambda: options?.lambda
     });
 
     return results.map((r) => ({
