@@ -30,7 +30,9 @@ import {
 import { commandExists } from '../services/harness-hosts.js';
 import { executeAntigravityInit } from '../init/antigravity-generator.js';
 import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
-import { cliDependencySpec, ourSpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
+import { cliDependencySpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
+import { runOwnCli } from '../init/own-cli.js';
+import { isolatedNpx } from '../runtime/npx-isolation.js';
 import { channelFromFlags, repinAction, repinCommand, reportProvenance } from './init-repin.js';
 
 const RISKY_FLAG_OPTIONS = [
@@ -207,13 +209,10 @@ export function runCodexInitializerCli(
     ...(options.codexTrust ? ['--codex-trust', options.codexTrust] : []),
   ];
 
-  const result = process.platform === 'win32'
-    ? spawnSync(
-        process.env.ComSpec || 'cmd.exe',
-        ['/d', '/s', '/c', ['npx', ...npxArgs].join(' ')],
-        { cwd, stdio: 'inherit', windowsHide: true },
-      )
-    : spawnSync('npx', npxArgs, { cwd, stdio: 'inherit' });
+  // Isolated: the project being initialized must not choose the adapter.
+  const npx = isolatedNpx(npxArgs);
+  if (!npx) throw new Error('npx not found');
+  const result = spawnSync(npx.command, npx.args, { cwd, stdio: 'inherit', windowsHide: true });
 
   if (result.error) throw result.error;
   return result.status === 0;
@@ -1032,18 +1031,9 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       output.writeln();
       output.printInfo('Starting services...');
 
-      const { execFileSync } = await import('child_process');
-
       // #4770: drop stderr via stdio, not a shell redirect (breaks on cmd.exe).
-      // shell on win32 so npx.cmd resolves (#2770); args are fixed literals.
-      const runCli = (args: string[]): void => {
-        execFileSync('npx', [ourSpec('@claude-flow/cli', channel), ...args], {
-          stdio: ['ignore', 'pipe', 'ignore'],
-          cwd: ctx.cwd,
-          timeout: 30000,
-          shell: process.platform === 'win32',
-        });
-      };
+      const runCli = (args: string[]): void =>
+        runOwnCli(args, channel, { stdio: ['ignore', 'pipe', 'ignore'], cwd: ctx.cwd, timeout: 30000 });
 
       // Initialize memory database
       if (startAll) {
@@ -1111,8 +1101,6 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       output.writeln();
       output.printInfo('Initializing ONNX embedding subsystem...');
 
-      const { execFileSync: execFileInit } = await import('child_process');
-
       // Validate embeddingModel: must match pattern org/model-name (CRIT-02)
       if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(embeddingModel)) {
         throw new Error(`Invalid embedding model name: ${embeddingModel}`);
@@ -1121,24 +1109,11 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       try {
         output.writeln(output.dim(`  Model: ${embeddingModel}`));
         output.writeln(output.dim('  Hyperbolic: Enabled (Poincaré ball)'));
-        // #2770: On Windows, `npx` ships as `npx.cmd`; execFileSync cannot spawn
-        // a .cmd file without going through cmd.exe. Enable shell on win32 so
-        // cmd.exe resolves the .cmd extension. POSIX keeps shell:false.
-        // NOTE: shell:true joins args by spaces and passes to cmd.exe — the args
-        // here are hard-coded flags + an npm package name pre-validated against
-        // /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/, so no injection risk. If
-        // user-controlled args are ever added, escape them before spawn.
-        execFileInit('npx', [
-          ourSpec('@claude-flow/cli', channel), 'embeddings', 'init',
-          '--model', embeddingModel,
-          '--no-download', '--force',
-        ], {
-          stdio: 'pipe',
-          cwd: ctx.cwd,
-          timeout: 30000,
-          shell: process.platform === 'win32',
-          windowsHide: true,
-        });
+        runOwnCli(
+          ['embeddings', 'init', '--model', embeddingModel, '--no-download', '--force'],
+          channel,
+          { stdio: 'pipe', cwd: ctx.cwd, timeout: 30000 },
+        );
         output.writeln(output.success('  ✓ Embeddings initialized'));
         output.writeln(output.dim('    Run "embeddings init --download" to download model'));
       } catch (err) {
@@ -1535,32 +1510,17 @@ const wizardCommand: Command = {
       if (enableEmbeddings) {
         output.writeln();
         output.printInfo('Initializing ONNX embedding subsystem...');
-        const { execFileSync } = await import('child_process');
-
         // Validate embeddingModel: must match pattern org/model-name (CRIT-02)
         if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(embeddingModel)) {
           throw new Error(`Invalid embedding model name: ${embeddingModel}`);
         }
 
         try {
-          // #2770: On Windows, `npx` ships as `npx.cmd`; execFileSync cannot spawn
-          // a .cmd file without going through cmd.exe. Enable shell on win32 so
-          // cmd.exe resolves the .cmd extension. POSIX keeps shell:false.
-          // NOTE: shell:true joins args by spaces and passes to cmd.exe — the args
-          // here are hard-coded flags + an npm package name pre-validated against
-          // /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/, so no injection risk. If
-          // user-controlled args are ever added, escape them before spawn.
-          execFileSync('npx', [
-            ourSpec('@claude-flow/cli', options.channel), 'embeddings', 'init',
-            '--model', embeddingModel,
-            '--no-download', '--force',
-          ], {
-            stdio: 'pipe',
-            cwd: ctx.cwd,
-            timeout: 30000,
-            shell: process.platform === 'win32',
-            windowsHide: true,
-          });
+          runOwnCli(
+            ['embeddings', 'init', '--model', embeddingModel, '--no-download', '--force'],
+            options.channel,
+            { stdio: 'pipe', cwd: ctx.cwd, timeout: 30000 },
+          );
           output.writeln(output.success('  ✓ Embeddings configured'));
           embeddingsInitialized = true;
         } catch {

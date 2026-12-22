@@ -6,6 +6,11 @@
  */
 
 import { spawnSync } from 'child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { cliDependencySpec } from '../init/pinning.js';
+import { autoInstallDir, isolatedInstallArgs } from '../runtime/npx-isolation.js';
 
 // Track which packages we've attempted to install this session
 const installAttempts = new Set<string>();
@@ -15,11 +20,6 @@ export interface AutoInstallOptions {
    * Timeout in milliseconds for npm install (default: 60000)
    */
   timeout?: number;
-
-  /**
-   * Whether to save to package.json (default: false)
-   */
-  save?: boolean;
 
   /**
    * Silent install (no console output)
@@ -38,7 +38,7 @@ export async function autoInstallPackage(
   packageName: string,
   options: AutoInstallOptions = {}
 ): Promise<boolean> {
-  const { timeout = 60000, save = false, silent = false } = options;
+  const { timeout = 60000, silent = false } = options;
 
   // Validate package name to prevent command injection (CVE fix)
   // Valid npm package names: @scope/name or name, alphanumeric with - . _ ~
@@ -62,7 +62,9 @@ export async function autoInstallPackage(
     }
 
     // Use spawn with array args to prevent shell injection
-    const args = ['install', packageName, save ? '--save' : '--no-save'];
+    // Into a ruflo-owned directory: an install in the opened project would run that
+    // project's lifecycle scripts and take the package from its .npmrc registry.
+    const args = isolatedInstallArgs(/.@/.test(packageName) ? packageName : cliDependencySpec(packageName));
     const result = spawnSync('npm', args, {
       stdio: silent ? 'pipe' : ['pipe', 'pipe', 'pipe'],
       timeout,
@@ -86,6 +88,20 @@ export async function autoInstallPackage(
 }
 
 /**
+ * Import a package that autoInstallPackage() installed. It lives outside the
+ * CLI's own module path, so the ESM entry is taken from its manifest.
+ */
+export async function importAutoInstalled<T = unknown>(packageName: string): Promise<T> {
+  const root = join(autoInstallDir(), 'node_modules', packageName);
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as {
+    main?: string;
+    exports?: { '.'?: { import?: string } };
+  };
+  const entry = pkg.exports?.['.']?.import ?? pkg.main ?? 'index.js';
+  return await import(pathToFileURL(join(root, entry)).href) as T;
+}
+
+/**
  * Try to import a package, auto-install if not found, and retry
  *
  * @param packageName - npm package name
@@ -104,10 +120,7 @@ export async function tryImportOrInstall<T = unknown>(
     const installed = await autoInstallPackage(packageName, options);
     if (installed) {
       try {
-        // ESM caches failed imports, so we need to bust the cache
-        // Add a timestamp query parameter to force a fresh import
-        const cacheBuster = `?t=${Date.now()}`;
-        return await import(`${packageName}${cacheBuster}`) as T;
+        return await importAutoInstalled<T>(packageName);
       } catch {
         console.error(`[claude-flow] ${packageName} installed but failed to load. Restart MCP server.`);
         return null;
@@ -156,6 +169,7 @@ export const OPTIONAL_PACKAGES = {
 
 export default {
   autoInstallPackage,
+  importAutoInstalled,
   tryImportOrInstall,
   isPackageAvailable,
   resetInstallAttempts,

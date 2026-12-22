@@ -11,6 +11,7 @@ import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } fro
 import { join, dirname } from 'path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { createRequire } from 'module';
 import { createHash } from 'crypto';
 import { ownInstallAncestors } from '../plugins/own-install.js';
 import { checkNativeAddonHeaders } from './doctor-native-addon.js';
@@ -1664,11 +1665,10 @@ async function checkDiskSpace(): Promise<HealthCheck> {
 // Check TypeScript/build (async with proper env inheritance)
 async function checkBuildTools(): Promise<HealthCheck> {
   try {
-    const tscVersion = await runCommand('npx tsc --version', 10000); // tsc can be slow
-    if (!tscVersion || tscVersion.includes('not found')) {
-      return { name: 'TypeScript', status: 'warn', message: 'Not installed locally', fix: 'npm install -D typescript' };
-    }
-    return { name: 'TypeScript', status: 'pass', message: tscVersion.replace('Version ', 'v') };
+    // Read the version; running `npx tsc` would execute the project's own binary.
+    const pkg = createRequire(join(process.cwd(), 'package.json')).resolve('typescript/package.json');
+    const { version } = JSON.parse(readFileSync(pkg, 'utf-8')) as { version: string };
+    return { name: 'TypeScript', status: 'pass', message: `v${version}` };
   } catch {
     return { name: 'TypeScript', status: 'warn', message: 'Not installed locally', fix: 'npm install -D typescript' };
   }
@@ -2425,7 +2425,6 @@ async function checkTypesafeRouter(): Promise<HealthCheck> {
   const cfg = readTypesafeConfig();
   const gate = cfg.enabled ? `enabled (${cfg.embedder === 'hash' ? 'hash embedder, uncalibrated' : 'onnx embedder'})` : 'disabled (set CLAUDE_FLOW_ROUTER_TYPESAFE=1)';
   try {
-    const { createRequire } = await import('module');
     const pj = createRequire(import.meta.url)('@ruvector/typesafe/package.json') as { version?: string };
     return { name, status: 'pass', message: `v${pj.version ?? '?'} installed; ${gate}` };
   } catch {
