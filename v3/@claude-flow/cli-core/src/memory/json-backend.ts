@@ -32,13 +32,39 @@ const DEFAULT_PATH = '.swarm/memory.json';
 interface FileShape {
   version: 1;
   backend: 'json';
-  entries: Record<string, MemoryEntry>; // key: `${namespace}::${key}`
+  entries: Record<string, MemoryEntry>; // key: JSON.stringify([namespace, key])
   createdAt: string;
   updatedAt: string;
 }
 
+// Encode the (namespace, key) tuple the same way @claude-flow/memory does
+// (memory-key.ts): JSON.stringify cannot collide when a namespace or key
+// itself contains a delimiter such as '::'.
 function compositeKey(namespace: string, key: string): string {
-  return `${namespace}::${key}`;
+  return JSON.stringify([namespace, key]);
+}
+
+// Re-key entries loaded from disk by their stored namespace/key fields.
+// Files written before the tuple encoding used `${namespace}::${key}` keys;
+// rebuilding the index from the entry fields keeps those entries readable
+// (and rewrites them in the new format on the next save). Entries already
+// in the new format win over a legacy entry for the same tuple.
+function normalizeEntryKeys(entries: Record<string, MemoryEntry>): Record<string, MemoryEntry> {
+  const normalized: Record<string, MemoryEntry> = {};
+  const pairs = Object.entries(entries);
+  for (const pass of [0, 1]) {
+    for (const [storedKey, entry] of pairs) {
+      if (typeof entry?.namespace !== 'string' || typeof entry?.key !== 'string') {
+        if (pass === 0) normalized[storedKey] = entry;
+        continue;
+      }
+      const ck = compositeKey(entry.namespace, entry.key);
+      if ((storedKey === ck) === (pass === 1)) {
+        normalized[ck] = entry;
+      }
+    }
+  }
+  return normalized;
 }
 
 function nowIso(): string {
@@ -76,6 +102,7 @@ export class JsonMemoryBackend implements MemoryBackend {
       if (typeof parsed.entries !== 'object' || parsed.entries === null || Array.isArray(parsed.entries)) {
         throw new Error('Memory entries must be a JSON object');
       }
+      parsed.entries = normalizeEntryKeys(parsed.entries);
       this.cache = parsed;
       return structuredClone(parsed);
     } catch (err) {
