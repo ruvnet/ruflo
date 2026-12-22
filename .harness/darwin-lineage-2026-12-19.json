@@ -1,0 +1,46 @@
+{
+  "adr": "dream-cycle-2026-12-19",
+  "surface": "swarm",
+  "hypothesis": "ByzantineConsensus.viewChangeTimeoutMs tuning for liveness-detection speed vs. false-positive risk under a jittery-but-alive primary",
+  "scope_note": "Exploratory/disclosed tuning evidence only. Shipped candidate fix wires the EXISTING unused viewChangeTimeoutMs config/timer to actually fire; it does NOT change the shipped default (5000ms). This sweep tests small, wall-clock-scaled-down timeout values (40-400ms, ~15-100x smaller than the production default) purely so the real-timer harness runs in seconds instead of tens of seconds; it is NOT a direct recommendation for the production default.",
+  "methodology_caveat": "Jitter severity was defined as a FRACTION of the candidate timeout T under test (0.4*T, 0.8*T), not as a fixed absolute network-jitter distribution. This makes the false-positive-avoidance metric nearly scale-invariant across T (a primary whose delay exceeds T will always risk a false positive regardless of T's absolute magnitude), so this design mostly measures the qualitative jitter/timeout RATIO effect, not an informative absolute-T recommendation. A methodologically stronger follow-up would fix jitter in absolute ms (e.g. 50/150/400ms) and sweep T against that fixed distribution.",
+  "fitnessWeights": {
+    "falsePositiveAvoidance": 0.5,
+    "correctRecovery": 0.3,
+    "speedScore": 0.2
+  },
+  "corpus": {
+    "scenarios": ["alive-jittery-primary (severities 0.4T, 0.8T, 2 trials each)", "genuinely-dead-primary (1 trial, bounded wait 3T)"],
+    "taskCount": 5
+  },
+  "generations": [
+    {
+      "gen": 1,
+      "candidates": {
+        "40":  { "falsePositiveAvoidance": 0.5,  "correctRecovery": 1, "recoveryMs": 41,  "fitness": 0.75 },
+        "80":  { "falsePositiveAvoidance": 0.5,  "correctRecovery": 1, "recoveryMs": 79,  "fitness": 0.7214285714285715 },
+        "160": { "falsePositiveAvoidance": 0.5,  "correctRecovery": 1, "recoveryMs": 160, "fitness": 0.6642857142857144 },
+        "320": { "falsePositiveAvoidance": 0.75, "correctRecovery": 1, "recoveryMs": 321, "fitness": 0.675 }
+      },
+      "winner": "40"
+    },
+    {
+      "gen": 2,
+      "note": "Refined around the gen-1 winner (40ms) by sweeping a nearby+wider band to check stability, not by shrinking further (40ms is already the gen-1 minimum tested).",
+      "candidates": {
+        "160": { "falsePositiveAvoidance": 0.5, "correctRecovery": 1, "recoveryMs": 161, "fitness": 0.75 },
+        "240": { "falsePositiveAvoidance": 0.5, "correctRecovery": 1, "recoveryMs": 240, "fitness": 0.6833333333333333 },
+        "320": { "falsePositiveAvoidance": 0.5, "correctRecovery": 1, "recoveryMs": 320, "fitness": 0.6166666666666667 },
+        "400": { "falsePositiveAvoidance": 0.5, "correctRecovery": 1, "recoveryMs": 400, "fitness": 0.55 }
+      },
+      "winner": "160 (tied fitness 0.75 with gen-1's 40; both dominated by the speedScore term given the methodology caveat above)"
+    }
+  ],
+  "shippedDefault": {
+    "viewChangeTimeoutMs": 5000,
+    "applied": false,
+    "reason": "Darwin winner NOT applied — same precedent as 2026-11-18 (cache eviction weight) and 2026-12-07 (HNSW escalation params): this run is disclosed tuning evidence given the methodology caveat above (results are dominated by the speed term, not a validated absolute-jitter margin), not a validated production recommendation. The shipped candidate keeps the existing documented default of 5000ms unchanged."
+  },
+  "correctRecovery": "1/1 candidates across both generations correctly triggered exactly one view-change within [0.8T, 3T] when the primary was genuinely silent — the core liveness mechanism itself is robust across every tested timeout magnitude; only the false-positive margin under jitter varies.",
+  "rejectedMutations": "None rejected outright — all 8 candidate evaluations across 2 generations produced a working, correct view-change mechanism (correctRecovery=1 universally); the only axis of difference was the false-positive/speed tradeoff, which this run's design could not cleanly separate from scale (see methodology_caveat)."
+}
