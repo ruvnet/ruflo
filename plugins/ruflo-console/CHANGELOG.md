@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-console`.
 
+## 0.53.0 — 2026-12-20
+- feat: `/ruflo width <40-400|auto>` sets the dock width and keeps it for the folder (cognitum-one/ruflo-ui#1613). The width could only come from `RUFLO_CONSOLE_COLUMNS`, read once at session start, and nothing remembered it. It is now stored with the folder's other UI choices and comes back next session; `RUFLO_CONSOLE_COLUMNS` still wins for a session. A bare `/ruflo width` shows the current value. Dragging the divider is the host's, not the plugin's, and is unchanged.
+
 ## 0.52.1 — 2026-12-06
 - fix: recall keeps non-Latin words (#5192, from #5175 by @dskarasev). The ranked-memory tokenizer kept only `a-z0-9`, so a Russian, Hindi or Thai prompt reduced to nothing and recalled no lessons. Letters, numbers and combining marks in any script are now kept; entries stored before this change match once they are re-learned.
 

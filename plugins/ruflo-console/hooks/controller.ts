@@ -30,6 +30,7 @@ import { openLoaders } from './view-open'
 import { listSkills } from './skills'
 import { readDrillLogs } from './drill-logs'
 import { entryAge } from './menu-entry'
+import { setDock } from './dock-set'
 import { BOOT_MIN_MS, CLI_PREFIXES, isBooting, NAV_KEY, NAV_STYLES, PANE_ID, push, rowsOf, storeKeyOf, type State } from './state'
 import type { Actions } from './views/common'
 import { picturesOf } from './views/frames'
@@ -61,7 +62,7 @@ export type Controller = {
   /** The person closed the pane (Esc, its mark): auto-open stands down until /ruflo opens it again. */
   closedByPerson: () => void
   close: () => Promise<void>
-  setView: (view: State['view']) => void
+  setView: (view: State['view']) => void; setDockColumns: (arg: string) => Promise<boolean> // `/ruflo width`: false unless 40 to 400 or auto
   drill: (agentId: string) => void
   animate: () => void
   noteToolCall: (agentId: string | undefined, tool: string) => void
@@ -84,7 +85,7 @@ export function createController(state: State, host: Host): Controller {
   let sharedReadAt = -Infinity
   const lastAttempt = new Map<string, number>()
 
-  const persist = () => void host.storeSet(storeKeyOf(state.cwd), { view: state.view === 'agent' ? state.back : state.view, isClosedByPerson: state.pane.isClosedByPerson }).catch(() => undefined)
+  const persist = () => void host.storeSet(storeKeyOf(state.cwd), { view: state.view === 'agent' ? state.back : state.view, isClosedByPerson: state.pane.isClosedByPerson, ...(state.dockColumns > 0 && { dockColumns: state.dockColumns }) }).catch(() => undefined)
   const isVisible = () => state.pane.isOpen && state.pane.isShown
 
   function refresh(): Promise<void> {
@@ -495,5 +496,5 @@ export function createController(state: State, host: Host): Controller {
     persist()
   }
 
-  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, drill, animate, noteToolCall, actions, runner, markFrame, host }
+  return { refresh, freshRead, probe, start, resume, stop, open, autoOpen, closedByPerson, close, setView, setDockColumns: arg => setDock(state, host, persist, arg), drill, animate, noteToolCall, actions, runner, markFrame, host }
 }
