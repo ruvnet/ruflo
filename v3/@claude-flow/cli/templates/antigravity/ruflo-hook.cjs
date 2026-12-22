@@ -437,22 +437,25 @@ function invokeCli(hookSubcommand, hookArgs, stdinData) {
   }
 }
 
-/** Read all of stdin synchronously. Returns '' on any failure (best effort). */
-function readStdinRaw() {
+/**
+ * Read all of stdin synchronously. Returns '' on any failure (best effort).
+ * One streaming decoder for the whole event (#5473): decoding each read on
+ * its own turned a character split across reads into replacement characters
+ * that still parsed as JSON, so post-edit recorded a corrupted path. Fatal
+ * decoding makes malformed or truncated input return '' instead, and a read
+ * error discards the partial event rather than acting on it.
+ */
+function readStdinRaw(readSync = fs.readSync) {
   try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const chunk = Buffer.alloc(64 * 1024);
     let buf = '';
-    let bytesRead;
-    while (true) {
-      try {
-        bytesRead = fs.readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
-        if (bytesRead === 0) break;
-        buf += chunk.slice(0, bytesRead).toString('utf8');
-      } catch {
-        break;
-      }
+    for (;;) {
+      const bytesRead = readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      buf += decoder.decode(chunk.subarray(0, bytesRead), { stream: true });
     }
-    return buf;
+    return buf + decoder.decode();
   } catch {
     return '';
   }
@@ -713,4 +716,4 @@ if (process.env.RUFLO_HOOK_UNIT_TEST !== '1') {
   main();
 }
 
-module.exports = { acquireSlot, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, normalizeAntigravityEvent, projectCwd, invokeHook, npxPrefix, resolveCommandPath, resolveInvocation, resolveNpmShim };
+module.exports = { acquireSlot, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, normalizeAntigravityEvent, projectCwd, invokeHook, npxPrefix, resolveCommandPath, resolveInvocation, resolveNpmShim, readStdinRaw };
