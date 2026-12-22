@@ -992,7 +992,7 @@ const chunkCommand: Command = {
   name: 'chunk',
   description: 'Chunk text for embedding with overlap',
   options: [
-    { name: 'text', short: 't', type: 'string', description: 'Text to chunk', required: true },
+    { name: 'text', short: 't', type: 'string', description: 'Text to chunk' },
     { name: 'max-size', short: 's', type: 'number', description: 'Max chunk size in chars', default: '512' },
     { name: 'overlap', short: 'o', type: 'number', description: 'Overlap between chunks', default: '50' },
     { name: 'strategy', type: 'string', description: 'Strategy: character, sentence, paragraph, token', default: 'sentence' },
@@ -1004,7 +1004,21 @@ const chunkCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const embeddings = await getEmbeddings();
-    const text = ctx.flags.text as string || '';
+    let text = ctx.flags.text as string || '';
+    const file = ctx.flags.file as string | undefined;
+    if (file) {
+      try {
+        const fs = await import('fs');
+        text = fs.readFileSync(file, 'utf-8');
+      } catch (err) {
+        output.printError(`Failed to read ${file}: ${err instanceof Error ? err.message : String(err)}`);
+        return { success: false, exitCode: 1 };
+      }
+    }
+    if (!text) {
+      output.printError('Text is required. Use --text or --file');
+      return { success: false, exitCode: 1 };
+    }
     const maxSize = parseInt(ctx.flags.maxSize as string || '512', 10);
     const overlap = parseInt(ctx.flags.overlap as string || '50', 10);
     const strategy = ctx.flags.strategy as string || 'sentence';
