@@ -228,12 +228,14 @@ export class HNSWIndex extends EventEmitter {
     insertCount: number;
     totalInsertTime: number;
     buildStartTime: number;
+    lastBuildDuration: number;
   } = {
     searchCount: 0,
     totalSearchTime: 0,
     insertCount: 0,
     totalInsertTime: 0,
     buildStartTime: 0,
+    lastBuildDuration: 0,
   };
 
   // Quantization support
@@ -503,6 +505,7 @@ export class HNSWIndex extends EventEmitter {
     }
 
     const buildTime = performance.now() - this.stats.buildStartTime;
+    this.stats.lastBuildDuration = buildTime;
 
     this.emit('index:rebuilt', {
       vectorCount: this.nodes.size,
@@ -529,7 +532,7 @@ export class HNSWIndex extends EventEmitter {
       vectorCount,
       memoryUsage,
       avgSearchTime,
-      buildTime: performance.now() - this.stats.buildStartTime,
+      buildTime: this.stats.lastBuildDuration,
       compressionRatio: this.quantizer?.getCompressionRatio() || 1.0,
     };
   }
@@ -547,6 +550,7 @@ export class HNSWIndex extends EventEmitter {
       insertCount: 0,
       totalInsertTime: 0,
       buildStartTime: 0,
+      lastBuildDuration: 0,
     };
   }
 
