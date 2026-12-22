@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.19.2 — 2026-12-13
+- fix: the learning-loop verifier accepts valueless `npx` launcher flags, equals-form pnpm filters and quoted environment values while still refusing quoted runner options and non-running commands, and handles Go's long-form run and list selectors (#5067).
+
 ## 0.19.1 — 2026-12-11
 - fix: with `routeJudge` and `translatePrompts` both on, a non-Latin prompt costs one haiku call instead of two (#5360, @dskarasev). One no-tools completion returns `<label>…</label><en>…</en>`; each part passes the same parser as before and falls back on its own (the keyword route, or the original text). Latin-script prompts keep the single judge call, and either option alone keeps its own call. Trade-offs: on non-Latin prompts the label no longer comes from the exact text ADR-530 evaluated, and one timeout now loses both parts.
 
