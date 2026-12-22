@@ -605,7 +605,18 @@ const rollbackCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    const backupPath = migrationState.backupPath as string | null;
+    // --backup-id names one of the v2-<timestamp> folders under .claude-flow/backup.
+    // Without it, restore the backup the last migration recorded.
+    const backupId = (ctx.flags.backupId ?? ctx.flags['backup-id']) as string | undefined;
+    let backupPath = migrationState.backupPath as string | null;
+    if (backupId !== undefined) {
+      const backupRoot = path.join(v3Dir, 'backup');
+      if (typeof backupId !== 'string' || !backupId || backupId !== path.basename(backupId) || backupId === '.' || backupId === '..') {
+        output.printError(`Invalid backup ID: ${String(backupId)}`, `Use a folder name from ${backupRoot}.`);
+        return { success: false, exitCode: 1 };
+      }
+      backupPath = path.join(backupRoot, backupId);
+    }
     if (!backupPath) {
       output.printError('No backup path in migration state.', 'Migration was run with --no-backup. Cannot rollback.');
       return { success: false, exitCode: 1 };
