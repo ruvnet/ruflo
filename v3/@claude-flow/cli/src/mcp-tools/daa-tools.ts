@@ -221,13 +221,13 @@ export const daaTools: MCPTool[] = [
       if (performanceScore !== null) {
         try {
           const bridge = await import('../memory/memory-bridge.js');
-          await bridge.bridgeRecordFeedback({
+          const result = await bridge.bridgeRecordFeedback({
             taskId: `adapt-${agentId}-${agent.metrics.adaptations}`,
             success: performanceScore >= 0.5,
             quality: performanceScore,
             agent: agentId,
           });
-          _storedIn = 'agentdb';
+          if (result?.stored) _storedIn = 'agentdb';
         } catch { /* AgentDB not available */ }
       }
 
