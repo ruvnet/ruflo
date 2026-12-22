@@ -68,4 +68,20 @@ describe('daa_agent_adapt performanceScore (#4426)', () => {
     expect(r.adaptation).toMatchObject({ performanceScore: 0.6, newSuccessRate: 0.8 });
     expect(bridgeRecordFeedback).toHaveBeenCalledWith(expect.objectContaining({ success: true, quality: 0.6 }));
   });
+
+  it('claims AgentDB storage only when the feedback entry was stored (#5474)', async () => {
+    const t = await tools();
+    await t.create('a4');
+    (bridgeRecordFeedback as any).mockResolvedValueOnce({
+      success: true, controller: 'intelligence', updated: 1, stored: false,
+    });
+    const refused = await t.adapt({ agentId: 'a4', performanceScore: 0.6 });
+    expect(refused._storedIn).toBe('json-store');
+
+    (bridgeRecordFeedback as any).mockResolvedValueOnce({
+      success: true, controller: 'intelligence+bridge-store', updated: 2, stored: true,
+    });
+    const stored = await t.adapt({ agentId: 'a4', performanceScore: 0.6 });
+    expect(stored._storedIn).toBe('agentdb');
+  });
 });
