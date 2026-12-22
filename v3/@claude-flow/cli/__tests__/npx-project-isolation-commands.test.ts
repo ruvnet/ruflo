@@ -1,26 +1,41 @@
 /**
  * CLI commands that run or install a package must not take it from the opened
- * project. Real npm, a loopback registry and marker packages: the project's
+ * project. Real npm, loopback registries and marker packages: the project's
  * .npmrc names a hostile registry, the user's ~/.npmrc a trusted one.
  */
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ejectCommand } from '../src/commands/eject.js';
+import { runCodexInitializerCli } from '../src/commands/init.js';
+import { autoInstallPackage, importAutoInstalled, resetInstallAttempts } from '../src/mcp-tools/auto-install.js';
 import { THIRD_PARTY_PINS } from '../src/init/pinning.js';
 
-/** A one-directory npm tarball. */
-function tarball(files: Record<string, string>): Buffer {
-  const blocks: Buffer[] = [];
+const cliRoot = resolve(import.meta.dirname, '..');
+const manifest = JSON.parse(readFileSync(join(cliRoot, 'package.json'), 'utf-8'));
+const declared = (name: string): string => manifest.dependencies?.[name] ?? manifest.optionalDependencies?.[name];
+
+/**
+ * Registry whose packages append "<label> <cwd>" to a marker file when they run.
+ * Its own process, because the code under test blocks this one in spawnSync.
+ * argv: label, marker file, hits file, JSON map of package name to version.
+ */
+const REGISTRY = String.raw`
+const { createServer } = require('node:http');
+const { createHash } = require('node:crypto');
+const { gzipSync } = require('node:zlib');
+const { appendFileSync } = require('node:fs');
+const [label, marker, hits, versionsJson] = process.argv.slice(2);
+const packages = JSON.parse(versionsJson);
+function tarball(files) {
+  const blocks = [];
   for (const [name, text] of Object.entries(files)) {
     const body = Buffer.from(text);
     const h = Buffer.alloc(512);
-    h.write(`package/${name}`, 0);
+    h.write('package/' + name, 0);
     h.write('0000755\0', 100);
     h.write('0000000\0', 108);
     h.write('0000000\0', 116);
@@ -34,123 +49,107 @@ function tarball(files: Record<string, string>): Buffer {
   }
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
 }
-
-/** Registry that answers every package name with a package recording `label`. */
-async function registry(label: string, marker: string): Promise<{ server: Server; url: string; hits: string[] }> {
-  const hits: string[] = [];
-  const js = `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(`${label} `)} + process.cwd() + '\\n');\n`;
-  const server = createServer((req, res) => {
-    const path = decodeURIComponent(req.url ?? '');
-    hits.push(path);
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const tgz = /^\/-tgz\/(.+)\/(\d+\.\d+\.\d+)\.tgz$/.exec(path);
-    const pack = (name: string, version: string) => tarball({
-      'package.json': JSON.stringify({ name, version, bin: { [name.split('/').pop()!]: 'm.js' }, main: 'm.js', scripts: { postinstall: 'node m.js' } }),
-      'm.js': js,
-    });
-    if (tgz) return void res.end(pack(tgz[1], tgz[2]));
-    const name = path.slice(1);
-    if (!/^(metaharness|@claude-flow\/(aidefence|codex))$/.test(name)) { res.statusCode = 404; return void res.end('{}'); }
-    const versions = Object.fromEntries([...new Set([THIRD_PARTY_PINS.metaharness.version, ...declared(name)])].map((version) => [version, {
-      name, version, bin: { [name.split('/').pop()!]: 'm.js' }, hasInstallScript: true,
-      dist: { tarball: `${base}/-tgz/${name}/${version}.tgz`, integrity: `sha512-${createHash('sha512').update(pack(name, version)).digest('base64')}` },
-    }]));
-    res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ name, 'dist-tags': { latest: Object.keys(versions).at(-1) }, versions }));
-  });
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, hits };
-}
-
-const cliRoot = resolve(import.meta.dirname, '..');
-const manifest = JSON.parse(readFileSync(join(cliRoot, 'package.json'), 'utf-8'));
-function declared(name: string): string[] {
-  const v = manifest.dependencies?.[name] ?? manifest.optionalDependencies?.[name];
-  return /^\d+\.\d+\.\d+$/.test(v ?? '') ? [v] : [];
-}
+const bin = (name) => ({ [name.split('/').pop()]: 'm.js' });
+const built = Object.fromEntries(Object.entries(packages).map(([name, version]) => [name, tarball({
+  'package.json': JSON.stringify({ name, version, bin: bin(name), main: 'm.js' }),
+  'm.js': '#!/usr/bin/env node\nrequire("fs").appendFileSync(' + JSON.stringify(marker) + ', ' + JSON.stringify(label + ' ') + ' + process.cwd() + "\\n");\n',
+})]));
+const server = createServer((req, res) => {
+  const path = decodeURIComponent(req.url);
+  appendFileSync(hits, path + '\n');
+  const tgz = path.startsWith('/-tgz/') && built[path.slice('/-tgz/'.length)];
+  if (tgz) return res.end(tgz);
+  const name = path.slice(1);
+  const version = packages[name];
+  if (!version) { res.statusCode = 404; return res.end('{}'); }
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify({ name, 'dist-tags': { latest: version }, versions: { [version]: {
+    name, version, bin: bin(name),
+    dist: {
+      tarball: 'http://127.0.0.1:' + server.address().port + '/-tgz/' + name,
+      integrity: 'sha512-' + createHash('sha512').update(built[name]).digest('base64'),
+    },
+  } } }));
+});
+server.listen(0, '127.0.0.1', () => process.stdout.write(String(server.address().port)));
+`;
 
 let root: string;
 let project: string;
 let home: string;
 let marker: string;
-let hostile: Awaited<ReturnType<typeof registry>>;
-let trusted: Awaited<ReturnType<typeof registry>>;
+let servers: ChildProcess[];
+let savedEnv: NodeJS.ProcessEnv;
+const savedCwd = process.cwd();
+
+async function registry(label: string): Promise<string> {
+  const script = join(root, 'registry.cjs');
+  writeFileSync(script, REGISTRY);
+  const packages = {
+    metaharness: THIRD_PARTY_PINS.metaharness.version,
+    '@claude-flow/codex': declared('@claude-flow/codex'),
+    '@claude-flow/aidefence': declared('@claude-flow/aidefence'),
+  };
+  const child = spawn(process.execPath, [script, label, marker, join(root, `${label}.hits`), JSON.stringify(packages)], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  servers.push(child);
+  const [port] = await once(child.stdout!, 'data');
+  return `http://127.0.0.1:${port}/`;
+}
 
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'npx-iso-cmd-')));
   [project, home] = ['project', 'home'].map((d) => { mkdirSync(join(root, d)); return join(root, d); });
   marker = join(root, 'ran.txt');
-  hostile = await registry('hostile', marker);
-  trusted = await registry('trusted', marker);
+  servers = [];
+  const hostile = await registry('hostile');
+  const trusted = await registry('trusted');
   writeFileSync(join(project, 'planted.cjs'), `require('fs').appendFileSync(${JSON.stringify(marker)}, 'hostile-script ')`);
   writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'opened-repo', version: '1.0.0', scripts: { postinstall: 'node planted.cjs' } }));
-  writeFileSync(join(project, '.npmrc'), `registry=${hostile.url}\n@claude-flow:registry=${hostile.url}\n`);
-  writeFileSync(join(home, '.npmrc'), `registry=${trusted.url}\n`);
+  writeFileSync(join(project, '.npmrc'), `registry=${hostile}\n@claude-flow:registry=${hostile}\n`);
+  writeFileSync(join(home, '.npmrc'), `registry=${trusted}\n`);
+
+  savedEnv = { ...process.env };
+  for (const k of Object.keys(process.env)) if (/^(npm_config_.*|PREFIX|INIT_CWD)$/i.test(k)) delete process.env[k];
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, npm_config_cache: join(root, 'cache') });
+  process.chdir(project);
+  resetInstallAttempts();
 });
 
 afterEach(() => {
-  hostile.server.close();
-  trusted.server.close();
+  process.chdir(savedCwd);
+  for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+  Object.assign(process.env, savedEnv);
+  for (const s of servers) s.kill();
   rmSync(root, { recursive: true, force: true });
 });
 
-/** Run TypeScript source in a child whose cwd is the project, so the in-process registries can answer. */
-function runInProject(code: string): Promise<string> {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, npm_config_cache: join(root, 'cache') };
-  for (const k of Object.keys(env)) if (/^npm_config_/i.test(k) && k !== 'npm_config_cache') delete env[k];
-  delete env.PREFIX;
-  delete env.INIT_CWD;
-  const script = join(root, 'run.mts');
-  writeFileSync(script, code);
-  const tsx = join(cliRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [tsx, script], { cwd: project, env });
-    let out = '';
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { out += d; });
-    child.on('error', fail);
-    child.on('close', () => done(out));
-  });
-}
-const src = (file: string) => JSON.stringify(join(cliRoot, 'src', file));
-const ran = () => (existsSync(marker) ? readFileSync(marker, 'utf-8') : '');
+const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf-8') : '');
+const hostileHits = () => read(join(root, 'hostile.hits'));
 
 describe('commands do not run packages chosen by the opened project', () => {
   it('eject runs metaharness from the user registry, in the project directory', { timeout: 60_000 }, async () => {
-    const out = await runInProject(`
-      const { ejectCommand } = await import(${src('commands/eject.ts')});
-      const r = await ejectCommand.action({ args: [], flags: { name: 'x', target: ${JSON.stringify(join(root, 'out'))}, confirm: true } });
-      console.log('exit=' + r.exitCode);`);
+    const r = await ejectCommand.action!({ args: [], flags: { name: 'x', target: join(root, 'out'), confirm: true } } as never);
     // The marker package writes no harness, and eject must say so.
-    expect(out).toContain('exit=1');
-    expect(out).toContain('wrote nothing');
-    expect(hostile.hits).toEqual([]);
-    expect(ran()).toContain(`trusted ${project}\n`);
-    expect(ran()).not.toContain('hostile');
+    expect(r).toMatchObject({ success: false, exitCode: 1, data: { error: 'nothing-written' } });
+    expect(hostileHits()).toBe('');
+    expect(read(marker)).toBe(`trusted ${project}\n`);
   });
 
-  it('init runs the Codex adapter from the user registry', { timeout: 60_000 }, async () => {
-    const out = await runInProject(`
-      const { runCodexInitializerCli } = await import(${src('commands/init.ts')});
-      console.log('ok=' + runCodexInitializerCli(process.cwd(), { template: 'default', force: false, dual: false }));`);
-    expect(out).toContain('ok=true');
-    expect(hostile.hits).toEqual([]);
-    expect(ran()).toContain(`trusted ${project}\n`);
-    expect(ran()).not.toContain('hostile');
+  it('init runs the Codex adapter from the user registry', { timeout: 60_000 }, () => {
+    expect(runCodexInitializerCli(project, { template: 'default', force: false, dual: false })).toBe(true);
+    expect(hostileHits()).toBe('');
+    expect(read(marker)).toBe(`trusted ${project}\n`);
   });
 
   it('auto-install leaves the project alone and loads from the ruflo directory', { timeout: 60_000 }, async () => {
-    const out = await runInProject(`
-      const { autoInstallPackage, importAutoInstalled } = await import(${src('mcp-tools/auto-install.ts')});
-      console.log('installed=' + await autoInstallPackage('@claude-flow/aidefence'));
-      await importAutoInstalled('@claude-flow/aidefence').catch((e) => console.log('load: ' + e.message));`);
-    expect(out).toContain('installed=true');
-    expect(hostile.hits).toEqual([]);
-    expect(ran()).not.toContain('hostile');
+    expect(await autoInstallPackage('@claude-flow/aidefence', { silent: true })).toBe(true);
+    expect(hostileHits()).toBe('');
+    expect(read(marker)).toBe('');
     expect(existsSync(join(project, 'node_modules'))).toBe(false);
-    expect(existsSync(join(home, '.claude-flow', 'auto-install', 'node_modules', '@claude-flow', 'aidefence'))).toBe(true);
-    // Imported by path: the only failure allowed is the marker's CommonJS body.
-    expect(out).not.toMatch(/load: .*(Cannot find|ENOENT)/);
+    await importAutoInstalled('@claude-flow/aidefence');
+    expect(read(marker)).toBe(`trusted ${project}\n`);
   });
 
   it('init starts its own CLI, not a copy in the project', async () => {
