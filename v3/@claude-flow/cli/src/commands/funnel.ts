@@ -53,10 +53,40 @@ function addUnique(items: string[], item: string): void {
   if (!items.includes(item)) items.push(item);
 }
 
-function printOptOutError(unfinished: string[]): void {
+function printOptOutError(unfinished: string[], label = 'Funnel opt-out incomplete'): void {
   output.printError(
-    `Funnel opt-out incomplete: ${unfinished.join('; ')}. State directory: ${funnelStateDir()}`
+    `${label}: ${unfinished.join('; ')}. State directory: ${funnelStateDir()}`
   );
+}
+
+export async function disableFunnel(
+  successMessage: string,
+  options: { revokeTelemetry: boolean; label?: string },
+): Promise<CommandResult> {
+  const unfinished: string[] = [];
+  if (!setUserConfigEnabled(false)) unfinished.push('could not save the disabled setting');
+  if (!recordDisclosureDeclinedPersisted().persisted) {
+    unfinished.push('could not record the disclosure decline');
+  }
+  // "All surfaces" includes opt-in event telemetry: revoke it too.
+  if (options.revokeTelemetry && hasConsent('telemetry')) {
+    const decline = recordConsentPersisted('telemetry', false, 'cli-funnel-disable');
+    if (!decline.persisted && hasConsent('telemetry')) {
+      unfinished.push('could not record the telemetry decline; telemetry consent is still granted');
+    }
+  }
+  const failedDeletes = deleteFunnelData(); // opt-out deletes the pseudonymous ID + local event queue
+  for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
+
+  for (const name of remainingFunnelDataFiles()) {
+    addUnique(unfinished, `could not delete ${name}`);
+  }
+  if (unfinished.length > 0) {
+    printOptOutError(unfinished, options.label);
+    return { success: false, exitCode: 1, data: { partial: true, unfinished } };
+  }
+  output.printSuccess(successMessage);
+  return { success: true };
 }
 
 const statusSub: Command = {
@@ -96,32 +126,10 @@ const statusSub: Command = {
 const disableSub: Command = {
   name: 'disable',
   description: 'Disable all funnel surfaces (user-level, persists across projects)',
-  action: async (): Promise<CommandResult> => {
-    const unfinished: string[] = [];
-    if (!setUserConfigEnabled(false)) unfinished.push('could not save the disabled setting');
-    if (!recordDisclosureDeclinedPersisted().persisted) {
-      unfinished.push('could not record the disclosure decline');
-    }
-    // "All surfaces" includes opt-in event telemetry: revoke it too.
-    if (hasConsent('telemetry')) {
-      const decline = recordConsentPersisted('telemetry', false, 'cli-funnel-disable');
-      if (!decline.persisted && hasConsent('telemetry')) {
-        unfinished.push('could not record the telemetry decline; telemetry consent is still granted');
-      }
-    }
-    const failedDeletes = deleteFunnelData(); // opt-out deletes the pseudonymous ID + local event queue
-    for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
-
-    for (const name of remainingFunnelDataFiles()) {
-      addUnique(unfinished, `could not delete ${name}`);
-    }
-    if (unfinished.length > 0) {
-      printOptOutError(unfinished);
-      return { success: false, exitCode: 1, data: { partial: true, unfinished } };
-    }
-    output.printSuccess('Funnel disabled. All promotional surfaces are off, no funnel.ruv.io requests are made, and local funnel data is deleted.');
-    return { success: true };
-  },
+  action: async (): Promise<CommandResult> => disableFunnel(
+    'Funnel disabled. All promotional surfaces are off, no funnel.ruv.io requests are made, and local funnel data is deleted.',
+    { revokeTelemetry: true },
+  ),
 };
 
 // ADR-302 consent domain `telemetry` (ADR-305/309): explicit opt-in to the
@@ -384,8 +392,23 @@ const unenrollSub: Command = {
   action: async (): Promise<CommandResult> => {
     const hadEnrollment = !!getEnrollment();
     const hadConsent = hasConsent('rev-share-payout');
-    recordConsent('rev-share-payout', false, 'cli-funnel-unenroll');
-    deleteEnrollment();
+    const unfinished: string[] = [];
+    const decline = recordConsentPersisted('rev-share-payout', false, 'cli-funnel-unenroll');
+    if (!decline.persisted && hasConsent('rev-share-payout')) {
+      unfinished.push('could not record the rev-share consent decline; rev-share consent is still granted');
+    }
+    const enrollmentDeleted = deleteEnrollment();
+    if (!enrollmentDeleted && getEnrollment()) {
+      unfinished.push('could not delete funnel-payout.json');
+    }
+    if (unfinished.length > 0) {
+      printOptOutError(unfinished, 'Funnel unenroll incomplete');
+      return {
+        success: false,
+        exitCode: 1,
+        data: { previouslyEnrolled: hadEnrollment, previouslyConsented: hadConsent, partial: true, unfinished },
+      };
+    }
     if (hadEnrollment || hadConsent) {
       output.printSuccess('Unenrolled locally. Funnel messages still render; your install just no longer earns.');
       output.writeln('Note: server-side revocation happens on next contact with funnel.ruv.io — the backend endpoint is not yet live (ADR-317 Phase 1).');
