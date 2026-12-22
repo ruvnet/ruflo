@@ -32,6 +32,18 @@ export interface MCPRequest extends MCPMessage {
   id: RequestId;
   method: string;
   params?: Record<string, unknown>;
+  /**
+   * Non-secret identity of the credential that authenticated this request —
+   * `sha256(matchedToken).slice(0, 12)`, never the raw token. Set only by
+   * `transport/http.ts`'s plain HTTP request path (`POST /rpc`/`/mcp`) when
+   * auth is enabled and a configured token matched; `undefined` otherwise,
+   * including for every WebSocket/stdio request today (connection-level auth
+   * there has no per-request identity to carry yet — see ADR-336). Exists so
+   * a `ToolAuthorizer` (`tool-registry.ts`) can tell two distinct valid
+   * callers apart instead of only ever seeing "authenticated, identity
+   * unknown".
+   */
+  callerId?: string;
 }
 
 export interface MCPNotification extends MCPMessage {
@@ -220,6 +232,8 @@ export interface JSONSchema {
 export interface ToolContext {
   sessionId: string;
   requestId?: RequestId;
+  /** See `MCPRequest.callerId` — carried through unchanged, still optional. */
+  callerId?: string;
   orchestrator?: unknown;
   swarmCoordinator?: unknown;
   agentManager?: unknown;
