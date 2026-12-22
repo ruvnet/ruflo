@@ -203,7 +203,7 @@ export const ejectCommand: Command = {
       if (r.stderr) output.writeln(output.dim(r.stderr.slice(0, 400)));
       return { success: false, exitCode: r.exitCode, data: { ...plan, exitCode: r.exitCode } };
     }
-    // metaharness 0.4.x detects the project, exits 0 and writes nothing.
+    // metaharness before 0.4.28 detected the project, exited 0 and wrote nothing.
     if (!existsSync(target)) {
       output.writeln(output.error(`eject: metaharness exited 0 but wrote nothing to ${target}`));
       return { success: false, exitCode: 1, data: { ...plan, error: 'nothing-written' } };

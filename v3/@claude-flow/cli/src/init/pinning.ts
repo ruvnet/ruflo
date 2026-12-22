@@ -34,8 +34,8 @@ export const FLOATING_TAGS = ['latest', 'alpha', 'v3alpha', 'next', 'beta'] as c
 export const THIRD_PARTY_PINS = {
   'flow-nexus': { version: '0.1.128', floating: 'flow-nexus@latest' },
   'ruv-swarm': { version: '2.0.1', floating: 'ruv-swarm' },
-  // 2026-12-21. Keep inside the metaharness peer range in package.json.
-  'metaharness': { version: '0.4.27', floating: 'metaharness@latest' },
+  // 2026-12-22. Keep inside the metaharness peer range in package.json.
+  'metaharness': { version: '0.4.28', floating: 'metaharness@latest' },
   'agentic-jujutsu': { version: '2.3.6', floating: 'agentic-jujutsu@latest' },
 } as const;
 export type ThirdPartyPackage = keyof typeof THIRD_PARTY_PINS;
