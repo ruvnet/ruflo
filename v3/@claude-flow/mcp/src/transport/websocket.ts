@@ -348,7 +348,7 @@ export class WebSocketTransport extends EventEmitter implements ITransport {
         }
 
         const startTime = performance.now();
-        const response = await this.requestHandler(message as MCPRequest);
+        const response = await this.requestHandler(message as MCPRequest, client.id);
         const duration = performance.now() - startTime;
 
         this.logger.debug('Request processed', {

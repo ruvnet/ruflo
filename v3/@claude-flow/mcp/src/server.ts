@@ -85,6 +85,10 @@ export class MCPServer extends EventEmitter implements IMCPServer {
   private startTime?: Date;
   private startupDuration?: number;
   private currentSession?: MCPSession;
+  // connectionId -> session, for transports that can tell concurrent callers
+  // apart (WebSocket). Requests with no connectionId (stdio, plain HTTP
+  // request/response) keep using `currentSession` exactly as before.
+  private sessionsByConnection: Map<string, MCPSession> = new Map();
   private resourceSubscriptions: Map<string, Set<string>> = new Map(); // sessionId -> subscribed URIs
 
   private readonly serverInfo = {
@@ -236,7 +240,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
       } as any));
 
       for (const transport of transports) {
-        transport.onRequest(async (request) => await this.handleRequest(request));
+        transport.onRequest(async (request, connectionId) => await this.handleRequest(request, connectionId));
         transport.onNotification(async (notification) => {
           await this.handleNotification(notification);
         });
@@ -299,6 +303,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
 
       this.running = false;
       this.currentSession = undefined;
+      this.sessionsByConnection.clear();
 
       this.logger.info('MCP server stopped');
       this.emit('server:stopped');
@@ -406,10 +411,31 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     if (this.currentSession?.id === sessionId) {
       this.currentSession = undefined;
     }
+    for (const [connectionId, session] of this.sessionsByConnection) {
+      if (session.id === sessionId) {
+        this.sessionsByConnection.delete(connectionId);
+      }
+    }
     return result;
   }
 
-  private async handleRequest(request: MCPRequest): Promise<MCPResponse> {
+  // Resolves the session for a request. `connectionId`-keyed lookups are
+  // lazily garbage-collected: if the SessionManager has already reclaimed
+  // the session (TTL/capacity eviction), drop the stale map entry instead
+  // of returning a dead session.
+  private resolveSession(connectionId?: string): MCPSession | undefined {
+    if (!connectionId) {
+      return this.currentSession;
+    }
+    const session = this.sessionsByConnection.get(connectionId);
+    if (session && !this.sessionManager.getSession(session.id)) {
+      this.sessionsByConnection.delete(connectionId);
+      return undefined;
+    }
+    return session;
+  }
+
+  private async handleRequest(request: MCPRequest, connectionId?: string): Promise<MCPResponse> {
     const startTime = performance.now();
     this.requestStats.total++;
 
@@ -420,7 +446,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
 
     // Rate limiting check (skip for initialize)
     if (request.method !== 'initialize') {
-      const sessionId = this.currentSession?.id;
+      const sessionId = this.resolveSession(connectionId)?.id;
       const rateLimitResult = this.rateLimiter.check(sessionId);
       if (!rateLimitResult.allowed) {
         this.requestStats.failed++;
@@ -439,10 +465,10 @@ export class MCPServer extends EventEmitter implements IMCPServer {
 
     try {
       if (request.method === 'initialize') {
-        return await this.handleInitialize(request);
+        return await this.handleInitialize(request, connectionId);
       }
 
-      const session = this.getOrCreateSession();
+      const session = this.getOrCreateSession(connectionId);
 
       if (!session.isInitialized && request.method !== 'initialized') {
         return this.createErrorResponse(
@@ -454,7 +480,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
 
       this.sessionManager.updateActivity(session.id);
 
-      const response = await this.routeRequest(request);
+      const response = await this.routeRequest(request, connectionId);
 
       const duration = performance.now() - startTime;
       this.requestStats.successful++;
@@ -504,7 +530,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     }
   }
 
-  private async handleInitialize(request: MCPRequest): Promise<MCPResponse> {
+  private async handleInitialize(request: MCPRequest, connectionId?: string): Promise<MCPResponse> {
     const params = request.params as unknown as MCPInitializeParams | undefined;
 
     if (!params) {
@@ -519,10 +545,19 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     // session it has superseded is never addressed again; it only holds a slot
     // until expiry. Short-lived clients exhausted maxSessions that way. Retire
     // the least recently active superseded session instead of refusing.
-    this.sessionManager.reserveCapacity(this.currentSession?.id);
+    //
+    // A `connectionId` (WebSocket) gets its own slot in `sessionsByConnection`
+    // instead of overwriting `currentSession`, so a second concurrent client's
+    // `initialize` can no longer steal the session the first client's
+    // subsequent requests resolve to.
+    this.sessionManager.reserveCapacity(connectionId ? undefined : this.currentSession?.id);
     const session = this.sessionManager.createSession(this.config.transport);
     this.sessionManager.initializeSession(session.id, params);
-    this.currentSession = session;
+    if (connectionId) {
+      this.sessionsByConnection.set(connectionId, session);
+    } else {
+      this.currentSession = session;
+    }
 
     const result: MCPInitializeResult = {
       protocolVersion: this.protocolVersion,
@@ -543,13 +578,13 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     };
   }
 
-  private async routeRequest(request: MCPRequest): Promise<MCPResponse> {
+  private async routeRequest(request: MCPRequest, connectionId?: string): Promise<MCPResponse> {
     switch (request.method) {
       // Tool methods
       case 'tools/list':
         return this.handleToolsList(request);
       case 'tools/call':
-        return this.handleToolsCall(request);
+        return this.handleToolsCall(request, connectionId);
 
       // Resource methods (MCP 2025-11-25)
       case 'resources/list':
@@ -557,9 +592,9 @@ export class MCPServer extends EventEmitter implements IMCPServer {
       case 'resources/read':
         return this.handleResourcesRead(request);
       case 'resources/subscribe':
-        return this.handleResourcesSubscribe(request);
+        return this.handleResourcesSubscribe(request, connectionId);
       case 'resources/unsubscribe':
-        return this.handleResourcesUnsubscribe(request);
+        return this.handleResourcesUnsubscribe(request, connectionId);
 
       // Prompt methods (MCP 2025-11-25)
       case 'prompts/list':
@@ -583,7 +618,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
 
       // Sampling (MCP 2025-11-25)
       case 'sampling/createMessage':
-        return this.handleSamplingCreateMessage(request);
+        return this.handleSamplingCreateMessage(request, connectionId);
 
       // Utility
       case 'ping':
@@ -596,7 +631,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
       default:
         // Check if it's a direct tool call
         if (this.toolRegistry.hasTool(request.method)) {
-          return this.handleToolExecution(request);
+          return this.handleToolExecution(request, connectionId);
         }
 
         return this.createErrorResponse(
@@ -621,7 +656,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     };
   }
 
-  private async handleToolsCall(request: MCPRequest): Promise<MCPResponse> {
+  private async handleToolsCall(request: MCPRequest, connectionId?: string): Promise<MCPResponse> {
     const params = request.params as { name: string; arguments?: Record<string, unknown> };
 
     if (!params?.name) {
@@ -633,7 +668,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     }
 
     const context: ToolContext = {
-      sessionId: this.currentSession?.id || 'unknown',
+      sessionId: this.resolveSession(connectionId)?.id || 'unknown',
       requestId: request.id,
       orchestrator: this.orchestrator,
       swarmCoordinator: this.swarmCoordinator,
@@ -652,9 +687,9 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     };
   }
 
-  private async handleToolExecution(request: MCPRequest): Promise<MCPResponse> {
+  private async handleToolExecution(request: MCPRequest, connectionId?: string): Promise<MCPResponse> {
     const context: ToolContext = {
-      sessionId: this.currentSession?.id || 'unknown',
+      sessionId: this.resolveSession(connectionId)?.id || 'unknown',
       requestId: request.id,
       orchestrator: this.orchestrator,
       swarmCoordinator: this.swarmCoordinator,
@@ -715,9 +750,9 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     }
   }
 
-  private handleResourcesSubscribe(request: MCPRequest): MCPResponse {
+  private handleResourcesSubscribe(request: MCPRequest, connectionId?: string): MCPResponse {
     const params = request.params as { uri: string } | undefined;
-    const sessionId = this.currentSession?.id;
+    const sessionId = this.resolveSession(connectionId)?.id;
 
     if (!params?.uri) {
       return this.createErrorResponse(
@@ -764,9 +799,9 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     }
   }
 
-  private handleResourcesUnsubscribe(request: MCPRequest): MCPResponse {
+  private handleResourcesUnsubscribe(request: MCPRequest, connectionId?: string): MCPResponse {
     const params = request.params as { uri: string } | undefined;
-    const sessionId = this.currentSession?.id;
+    const sessionId = this.resolveSession(connectionId)?.id;
 
     if (!params?.uri) {
       return this.createErrorResponse(
@@ -968,7 +1003,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
   // Sampling Handler (MCP 2025-11-25)
   // ============================================================================
 
-  private async handleSamplingCreateMessage(request: MCPRequest): Promise<MCPResponse> {
+  private async handleSamplingCreateMessage(request: MCPRequest, connectionId?: string): Promise<MCPResponse> {
     const params = request.params as {
       messages: Array<{ role: string; content: { type: string; text?: string } }>;
       maxTokens: number;
@@ -1014,7 +1049,7 @@ export class MCPServer extends EventEmitter implements IMCPServer {
           metadata: params.metadata,
         },
         {
-          sessionId: this.currentSession?.id || 'unknown',
+          sessionId: this.resolveSession(connectionId)?.id || 'unknown',
           serverId: this.serverInfo.name,
         }
       );
@@ -1045,14 +1080,19 @@ export class MCPServer extends EventEmitter implements IMCPServer {
     }));
   }
 
-  private getOrCreateSession(): MCPSession {
-    if (this.currentSession) {
-      return this.currentSession;
+  private getOrCreateSession(connectionId?: string): MCPSession {
+    const existing = this.resolveSession(connectionId);
+    if (existing) {
+      return existing;
     }
 
-    this.sessionManager.reserveCapacity();
+    this.sessionManager.reserveCapacity(connectionId ? undefined : this.currentSession?.id);
     const session = this.sessionManager.createSession(this.config.transport);
-    this.currentSession = session;
+    if (connectionId) {
+      this.sessionsByConnection.set(connectionId, session);
+    } else {
+      this.currentSession = session;
+    }
     return session;
   }
 
