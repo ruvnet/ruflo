@@ -1,0 +1,58 @@
+{
+  "corpus_path": ".harness/bench-reasoningbank-mmr-diversify-2026-12-22.json",
+  "created_by_date": "2026-12-22",
+  "created_by_hypothesis": "opt-in MMR diversity re-ranking for LocalReasoningBank.findSimilar() so a cluster of near-duplicate top-k matches doesn't crowd out a less-similar but genuinely distinct pattern, with default (unset) behavior byte-identical to the pre-existing plain top-k path",
+  "task_count": 8,
+  "task_categories": [
+    "default-diversify-unset-unchanged-top-k",
+    "lambda-1-degenerates-to-plain-top-k",
+    "lambda-0.3-surfaces-distinct-pattern-over-redundant-cluster-member",
+    "highest-relevance-pattern-always-picked-first",
+    "similarity-field-reflects-true-query-cosine-not-mmr-score",
+    "k-zero-edge-case",
+    "no-candidates-above-threshold-edge-case",
+    "public-wrapper-passthrough-regression-guard"
+  ],
+  "gold_data_source": "hand-authored discriminating unit tests, v3/@claude-flow/cli/__tests__/intelligence-reasoningbank-mmr-diversify.test.ts, this session, using 4 deterministic 2D synthetic embeddings with hand-computed cosine similarities (query=[1,0]; A/B/C clustered at query-cosine 0.99/0.95/0.90 and mutual cosine >=0.95; D distinct at query-cosine 0.30, mutual cosine <=0.69 to A/B/C) and the same direct-bank.findSimilar()/scratch-dir harness as the pre-existing __tests__/intelligence-confidence-similarity-conflation.test.ts",
+  "random_seed": null,
+  "evaluator": "vitest run (real, v3/@claude-flow/cli package, scoped to intelligence/memory-adjacent test files) + tsc --noEmit",
+  "environment_setup_required": [
+    "no node_modules existed in this checkout; ran `pnpm install --filter @claude-flow/cli... --prefer-offline` from v3/ to make vitest/tsc runnable at all",
+    "that install rewrote unrelated lines in v3/pnpm-lock.yaml as a side effect; reverted with `git checkout -- v3/pnpm-lock.yaml` before any test run, per the 2026-12-07 ledger lesson",
+    "@claude-flow/cli-core and @claude-flow/neural are non-bundled sibling packages with no checked-in dist/ in this checkout; built both locally (`npx tsc` in each package dir) so intelligence.ts's and hooks-tools.ts's imports resolve at all -- same recurring environmental gap disclosed 2026-12-03/12-07/12-17, not introduced by this candidate",
+    "mid-session, .claude/helpers/{.helpers-version,memory.cjs,session.cjs} under v3/@claude-flow/cli/ were observed transiently modified by a concurrent process (the documented 'concurrent-session helper corruption' hazard in CLAUDE.md) and reverted with `git checkout HEAD --` before any commit; not part of this candidate's diff"
+  ],
+  "baseline": {
+    "method": "git stash push -- v3/@claude-flow/cli/src/memory/intelligence.ts (isolates the fix, keeps the new test file untracked)",
+    "new_corpus_result": "6/8 pass vacuously (don't exercise diversify); 2/8 fail exactly as predicted (plain top-k returns [A,B,C] regardless of the now-ignored diversify/lambda options; similarity-field test throws since D is absent from the result entirely)",
+    "scoped_suite_result": "65/67 pass across 16 pre-existing intelligence/memory-adjacent test files + this new file, the 2 failures being the predicted ones above"
+  },
+  "candidate": {
+    "new_corpus_result": "8/8 pass",
+    "scoped_suite_result": "67/67 pass across 16 test files (59 pre-existing + 8 new), 0 regressions",
+    "tsc_noEmit": "19 pre-existing errors, byte-identical baseline vs candidate (diffed directly: `diff /tmp/tsc-baseline.txt /tmp/tsc-candidate.txt` -> IDENTICAL), 0 in changed files, all pre-existing @claude-flow/memory|shared|neural|swarm unbuilt-sibling / unrelated hooks-tools.ts errors"
+  },
+  "reward_hack_check": {
+    "tool": "node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high",
+    "result": "2 medium (risky-bash-allow x2, repo-wide .claude/settings.json, unrelated) / 1 low (13 unpinned dependency ranges, repo-wide package.json, unrelated), 0 high -- same class as every recent night",
+    "manual_review": "no existing test file modified; no gold data touched; no cherry-picked tasks; no hidden preprocessing; no error suppression; default code path (diversify unset) is textually identical to the pre-existing plain top-k logic, not merely behaviorally equivalent"
+  },
+  "independent_critique_disclosure": "This fork could not spawn an independent fresh-context sub-agent (a hard tool restriction placed on this execution fork this session, unlike every other recorded night). The verification above is a second, explicitly separate pass by the same session -- re-deriving the MMR hand-calculations from the synthetic embeddings independently of the implementation, and re-running stash/pop from a clean state -- not a genuinely independent critique. Disclosed plainly rather than mislabeled.",
+  "production_reachability": {
+    "file": "v3/@claude-flow/cli/src/memory/intelligence.ts (LocalReasoningBank.findSimilar())",
+    "live_callers": [
+      "findSimilarPatterns() (exported wrapper) -> v3/@claude-flow/cli/src/commands/neural.ts (`neural predict`, `neural patterns --related` CLI commands)",
+      "v3/@claude-flow/cli/src/memory/memory-bridge.ts:2903 bridgeSearchPatterns() -- the live MCP memory_search path",
+      "intelligence.ts:279,353 -- recordStep()/distillLearning()'s own internal RL confidence-update loop"
+    ],
+    "confirmed_by": "repo-wide grep for findSimilar( call sites, read of each call site's surrounding function and its own callers"
+  },
+  "darwin": {
+    "ran": false,
+    "reason": "lambda is a genuinely tunable numeric parameter, but no production corpus of near-duplicate-pattern retrieval exists yet to score it against -- bounding a Darwin search with only this synthetic unit test as fitness would not produce evidence better than reporting LangChain's own default (lambda=0.5) and disclosing this as a future-night opportunity once real usage data exists"
+  },
+  "disclosed_not_fixed": [
+    "diversify is not wired into any live caller's default -- bridgeSearchPatterns()/findSimilarPatterns() still call findSimilar() without diversify, so no production behavior changes tonight; this is a primitive, not a default-behavior change",
+    "@claude-flow/neural's same-named ReasoningBank.detectContradictions()/deduplicateMemories() O(n^2) pairwise-cosine gap (different class, different file, confirmed still open on main) is untouched -- correctly out of scope, flagged for a future memory-DEEP night per 2026-12-17's own note"
+  ]
+}
