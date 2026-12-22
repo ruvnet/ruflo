@@ -12,7 +12,7 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { resolveNpxLaunch } from './browser-command.js';
+import { resolveNpmLaunch, resolveNpxLaunch } from './browser-command.js';
 
 export function npxPrefixDir(home: string = homedir()): string {
   return join(home, '.claude-flow', 'npx-prefix');
@@ -50,9 +50,14 @@ export function isolatedNpx(args: string[]): { command: string; args: string[] }
   return npx && { command: npx.command, args: [...npx.argsPrefix, ...npxIsolationArgs(), ...args] };
 }
 
-/** Same isolation for `npm install <spec>`, into {@link autoInstallDir}. */
-export function isolatedInstallArgs(spec: string, home: string = homedir()): string[] {
+/** Same isolation for `npm install <spec>`, into {@link autoInstallDir}. Null when npm cannot be found. */
+export function isolatedInstall(spec: string, home: string = homedir()): { command: string; args: string[] } | null {
+  const npm = resolveNpmLaunch();
+  if (!npm) return null;
   const dir = autoInstallDir(home);
   mkdirSync(dir, { recursive: true });
-  return ['install', '--prefix', dir, '--globalconfig', npmGlobalConfigPath(), spec, '--no-save'];
+  return {
+    command: npm.command,
+    args: [...npm.argsPrefix, 'install', '--prefix', dir, '--globalconfig', npmGlobalConfigPath(), spec, '--no-save'],
+  };
 }

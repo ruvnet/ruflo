@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { UpdateCheckResult } from './checker.js';
 import { validateUpdate, ValidationResult } from './validator.js';
+import { npmInvocation } from '../runtime/npm-invocation.js';
 
 /**
  * audit_1776853149979: package name and version come from npm-view output and
@@ -127,10 +128,12 @@ export async function executeUpdate(
   try {
     // audit_1776853149979: switched to execFileSync('npm', argv) — no shell,
     // so even if validation regressed, metas in update.package would stay
-    // literal in the argv slot.
+    // literal in the argv slot. On Windows npm only runs through cmd.exe, which
+    // is why the isSafePackageSpec gate above must stay.
+    const [command, args] = npmInvocation(['install', `${update.package}@${update.latestVersion}`, '--save-exact']);
     execFileSync(
-      'npm',
-      ['install', `${update.package}@${update.latestVersion}`, '--save-exact'],
+      command,
+      args,
       {
         encoding: 'utf-8',
         stdio: 'pipe',
@@ -240,10 +243,11 @@ export async function rollbackUpdate(
   }
 
   try {
-    // execFileSync, no shell.
+    // execFileSync with array args (through cmd.exe on Windows, see npmInvocation).
+    const [command, args] = npmInvocation(['install', `${lastUpdate.package}@${lastUpdate.fromVersion}`, '--save-exact']);
     execFileSync(
-      'npm',
-      ['install', `${lastUpdate.package}@${lastUpdate.fromVersion}`, '--save-exact'],
+      command,
+      args,
       {
         encoding: 'utf-8',
         stdio: 'pipe',
