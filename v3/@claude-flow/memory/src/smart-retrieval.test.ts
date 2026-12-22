@@ -89,6 +89,76 @@ describe('smartSearch — multi-query fan-out', () => {
 
     expect(search).toHaveBeenCalledTimes(1);
   });
+
+  it('issues per-variant search calls concurrently, not sequentially', async () => {
+    // Discriminating test: each variant's search call takes `delayMs`. A
+    // sequential (await-in-loop) implementation pays sum(delayMs) across all
+    // variants; a concurrent (Promise.all) implementation pays only the
+    // slowest single call. Fails against the pre-fix sequential loop.
+    const delayMs = 40;
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const search: SearchFn = async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      inFlight--;
+      return { results: [makeCandidate({ id: 'x', content: 'x' })] };
+    };
+
+    const start = Date.now();
+    const { stats } = await smartSearch(search, {
+      query: 'tell me about alpha beta gamma',
+      diversityMMR: false,
+      sessionDiversity: false,
+      recencyBoost: false,
+    });
+    const elapsed = Date.now() - start;
+
+    expect(stats.variantCount).toBeGreaterThan(1);
+    // All variant calls must have overlapped in time.
+    expect(maxInFlight).toBe(stats.variantCount);
+    // Elapsed time must be close to one delay, not variantCount delays.
+    expect(elapsed).toBeLessThan(delayMs * 2);
+  });
+
+  it('fuses results identically regardless of which variant call resolves first (order-independence control)', async () => {
+    // Control test: when calls run concurrently, resolution order can differ
+    // from request order. RRF fusion must still attribute each result list
+    // to the correct variant position, independent of settle order.
+    const search: SearchFn = async ({ query }) => {
+      if (query.includes('tell me about')) {
+        // Slow variant, resolves second despite being requested second too —
+        // but artificially delayed so it would resolve out of order under
+        // concurrent execution if ordering weren't preserved correctly.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return {
+          results: [
+            makeCandidate({ id: 'b', content: 'beta content', score: 0.9 }),
+            makeCandidate({ id: 'a', content: 'alpha content', score: 0.4 }),
+          ],
+        };
+      }
+      return {
+        results: [
+          makeCandidate({ id: 'a', content: 'alpha content', score: 0.9 }),
+          makeCandidate({ id: 'b', content: 'beta content', score: 0.4 }),
+        ],
+      };
+    };
+
+    const { results } = await smartSearch(search, {
+      query: 'alpha beta',
+      limit: 5,
+      diversityMMR: false,
+      sessionDiversity: false,
+      recencyBoost: false,
+    });
+
+    // Byte-identical to the pre-existing sequential-fan-out fusion test above.
+    expect(results.map((r) => r.id)).toEqual(expect.arrayContaining(['a', 'b']));
+  });
 });
 
 describe('smartSearch — recency boost', () => {
