@@ -257,7 +257,13 @@ const postEditCommand: Command = {
         success: boolean;
         recorded: boolean;
         patternId?: string;
-        learningUpdates: {
+        feedback?: {
+          recorded: boolean;
+          controller?: string;
+          updates?: number;
+        };
+        error?: string;
+        learningUpdates?: {
           patternsUpdated: number;
           confidenceAdjusted: number;
           newPatterns: number;
@@ -275,8 +281,19 @@ const postEditCommand: Command = {
       // Surface that explicitly instead of always printing the success line —
       // Windows users were seeing `[OK]` while nothing reached the learning
       // pipeline because absolute paths were rejected upstream.
-      const mcpFailed = result && (result as { success?: boolean }).success === false;
-      const mcpError = (result as { error?: string } | undefined)?.error;
+      //
+      // #5470: `result.success` is the edit outcome being recorded, not
+      // whether recording worked. A recorded negative outcome used to exit 1
+      // (and print "unknown error" in text mode), so exit-status consumers
+      // could mistake a stored result for a failed invocation and retry the
+      // write. Exit 0 only when recording is confirmed — both the top-level
+      // and feedback receipts say recorded, with no error — whatever the
+      // edit outcome was. Validation errors and unconfirmed recording
+      // (including unavailable feedback) still exit 1.
+      const mcpError = result?.error;
+      const recordingConfirmed =
+        result?.recorded === true && result?.feedback?.recorded === true && !mcpError;
+      const mcpFailed = !recordingConfirmed;
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
@@ -284,7 +301,9 @@ const postEditCommand: Command = {
       }
 
       if (mcpFailed) {
-        output.printError(`Post-edit hook failed: ${mcpError || 'unknown error'}`);
+        output.printError(
+          `Post-edit hook failed: ${mcpError || 'edit feedback recording was not confirmed'}`,
+        );
         return { success: false, exitCode: 1 };
       }
 
