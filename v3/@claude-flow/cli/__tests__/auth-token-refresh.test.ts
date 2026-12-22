@@ -16,6 +16,9 @@ const setSecretMock = vi.fn(async (_service: string, account: string, value: str
   events.push('persist-refresh-token');
   secrets.set(account, value);
 });
+const deleteSecretMock = vi.fn(async (_service: string, account: string) => {
+  secrets.delete(account);
+});
 
 class MockOAuthError extends Error {
   constructor(message: string, public readonly code: 'network' | 'protocol' | 'unexpected_shape') {
@@ -30,19 +33,25 @@ vi.mock('../src/auth/security-bridge.js', () => ({
       isAvailable: async () => true,
       getSecret: async (_service: string, account: string) => secrets.get(account) ?? null,
       setSecret: setSecretMock,
-      deleteSecret: async () => {},
+      deleteSecret: deleteSecretMock,
     }),
     OAuthError: MockOAuthError,
   }),
 }));
 
-import { setProfile, getProfile } from '../src/auth/state.js';
+import { setProfile, getProfile, InvalidProfileNameError } from '../src/auth/state.js';
+import { withRefreshLock, RefreshLockTimeoutError } from '../src/auth/refresh-lock.js';
+import { grantedScopes, scopesWithoutConsent } from '../src/auth/scopes.js';
+import { Readable } from 'node:stream';
+import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { getSessionToken, setSessionToken, clearSessionToken } from '../src/auth/session.js';
 import {
   ACCESS_TOKEN_REFRESH_WINDOW_MS,
   getValidAccessToken,
   NotLoggedInError,
+  ScopeConsentMismatchError,
   SessionOnlyExpiredError,
+  tokenStdinLogin,
 } from '../src/auth/client.js';
 import { recordConsent } from '../src/funnel/index.js';
 import type { CommandContext } from '../src/types.js';
@@ -55,10 +64,10 @@ function profileName(label: string): string {
   return `${label}-${serial}`;
 }
 
-function writeProfile(name: string, keychainRef: string | null): void {
+function writeProfile(name: string, keychainRef: string | null, scopes: string[] = ['account.create']): void {
   setProfile(name, {
     accountId: 'before@example.test',
-    scopes: ['account.create'],
+    scopes,
     accessTokenExpiresAt: new Date(Date.now() - 1_000).toISOString(),
     keychainRef,
     profile: name,
@@ -75,6 +84,7 @@ beforeEach(() => {
   events.length = 0;
   refreshTokenMock.mockReset();
   setSecretMock.mockClear();
+  deleteSecretMock.mockClear();
 });
 
 afterEach(() => {
@@ -213,5 +223,150 @@ describe('auth status --check consumer', () => {
     expect(profiles[0]?.credentialStatus).toBe('valid');
     expect(JSON.stringify(result?.data)).not.toContain('never-return-this-token');
     clearSessionToken(name);
+  });
+});
+
+describe('scope-to-consent gate', () => {
+  it('maps the granted inference scope to account consent and fails closed on unknown scopes', () => {
+    const consented = (domain: string) => domain === 'account';
+    expect(scopesWithoutConsent(['inference', 'account.create'], consented)).toEqual([]);
+    expect(scopesWithoutConsent(['made.up', 'telemetry.write'], consented)).toEqual(['made.up', 'telemetry.write']);
+    expect(scopesWithoutConsent(['toString', '__proto__'], () => true)).toEqual(['toString', '__proto__']);
+  });
+
+  it('records the scopes the server granted, falling back to the requested scope', () => {
+    expect(grantedScopes(undefined)).toEqual(['inference']);
+    expect(grantedScopes('')).toEqual(['inference']);
+    expect(grantedScopes(' inference  telemetry.write inference ')).toEqual(['inference', 'telemetry.write']);
+  });
+
+  it('denies a cached token for a profile holding a scope with no consent domain', async () => {
+    const name = profileName('unknown-scope');
+    writeProfile(name, name, ['inference', 'made.up']);
+    setSessionToken(name, 'cached', Date.now() + ACCESS_TOKEN_REFRESH_WINDOW_MS + 10_000);
+    await expect(getValidAccessToken(name)).rejects.toBeInstanceOf(ScopeConsentMismatchError);
+    clearSessionToken(name);
+  });
+
+  it('stores scopes from a refresh and withholds the token when a new scope lacks consent', async () => {
+    const name = profileName('scope-widened');
+    writeProfile(name, name, ['inference']);
+    secrets.set(name, 'old-refresh');
+    refreshTokenMock.mockResolvedValue({
+      access_token: 'widened-access',
+      refresh_token: 'new-refresh',
+      expires_in: 900,
+      scope: 'inference telemetry.write',
+    });
+    await expect(getValidAccessToken(name)).rejects.toBeInstanceOf(ScopeConsentMismatchError);
+    expect(secrets.get(name)).toBe('new-refresh'); // rotated token still committed
+    expect(getProfile(name)?.scopes).toEqual(['inference', 'telemetry.write']);
+    expect(getSessionToken(name)).toBeNull();
+  });
+});
+
+describe('cross-process refresh lock', () => {
+  it('runs holders one at a time and removes the lock afterwards', async () => {
+    const order: string[] = [];
+    const hold = (id: string) =>
+      withRefreshLock('lock-profile', async () => {
+        order.push(`${id}:start`);
+        await new Promise((r) => setTimeout(r, 30));
+        order.push(`${id}:end`);
+      });
+    await Promise.all([hold('a'), hold('b')]);
+    expect(order).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
+    expect(readdirSync(stateDir).filter((f) => f.includes('.lock'))).toEqual([]);
+  });
+
+  it('times out while another holder keeps a fresh lock, and breaks a stale one', async () => {
+    let release!: () => void;
+    const held = withRefreshLock('busy', () => new Promise<void>((r) => { release = r; }));
+    await new Promise((r) => setTimeout(r, 10));
+    await expect(withRefreshLock('busy', async () => 'x', 250)).rejects.toBeInstanceOf(RefreshLockTimeoutError);
+    release();
+    await held;
+
+    // A lock file left by a crashed process (old mtime) does not block forever.
+    await withRefreshLock('stale', async () => {
+      const lock = readdirSync(stateDir).find((f) => f.endsWith('.lock'))!;
+      writeFileSync(join(stateDir, `${lock}.copy`), 'x');
+    });
+    const lockName = readdirSync(stateDir).find((f) => f.endsWith('.lock.copy'))!.replace('.copy', '');
+    writeFileSync(join(stateDir, lockName), 'dead-process');
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(join(stateDir, lockName), old, old);
+    await expect(withRefreshLock('stale', async () => 'ran', 1_000)).resolves.toBe('ran');
+    expect(existsSync(join(stateDir, lockName))).toBe(false);
+  });
+});
+
+describe('profile names', () => {
+  it('rejects names that collide with built-ins or are malformed', () => {
+    const state = {
+      accountId: 'x', scopes: ['inference'], accessTokenExpiresAt: new Date().toISOString(),
+      keychainRef: null, profile: 'x', loginMethod: 'pkce' as const, linkedAt: new Date().toISOString(),
+    };
+    for (const bad of ['__proto__', 'constructor', '', 'a b', '../x', 'x'.repeat(65)]) {
+      expect(() => setProfile(bad, state)).toThrow(InvalidProfileNameError);
+    }
+    expect(getProfile('constructor')).toBeNull();
+    expect(getProfile('toString')).toBeNull();
+  });
+
+  it('keeps updating a profile whose legacy name predates validation', () => {
+    writeFileSync(
+      join(stateDir, 'auth.json'),
+      JSON.stringify({ schemaVersion: 1, defaultProfile: 'work.email', profiles: { 'work.email': { scopes: [] } } }),
+    );
+    const state = {
+      accountId: 'y', scopes: ['inference'], accessTokenExpiresAt: new Date().toISOString(),
+      keychainRef: null, profile: 'work.email', loginMethod: 'pkce' as const, linkedAt: new Date().toISOString(),
+    };
+    expect(() => setProfile('work.email', state)).not.toThrow();
+    expect(getProfile('work.email')?.accountId).toBe('y');
+  });
+});
+
+describe('--token-stdin input', () => {
+  const run = (text: string) => tokenStdinLogin(Readable.from([Buffer.from(text)]));
+
+  it('accepts a well-formed object and keeps its scope', async () => {
+    const { tokens } = await run('{"access_token":"a","refresh_token":"r","expires_in":900,"scope":"inference"}');
+    expect(tokens).toMatchObject({ access_token: 'a', refresh_token: 'r', expires_in: 900, scope: 'inference' });
+  });
+
+  it.each([
+    ['[]', /single JSON object/],
+    ['{"access_token":42,"expires_in":900}', /access_token/],
+    ['{"access_token":"a"}', /expires_in/],
+    ['{"access_token":"a","expires_in":"900"}', /expires_in/],
+    ['{"access_token":"a","expires_in":-5}', /expires_in/],
+    ['{"access_token":"a","expires_in":900,"refresh_token":1}', /refresh_token/],
+    ['{"access_token":"a","expires_in":900,"scope":["inference"]}', /scope/],
+  ])('rejects %s', async (text, message) => {
+    await expect(run(text)).rejects.toThrow(message);
+  });
+
+  it('rejects oversized input', async () => {
+    await expect(run(`{"access_token":"${'a'.repeat(70_000)}","expires_in":900}`)).rejects.toThrow(/larger than/);
+  });
+});
+
+describe('auth logout keychain cleanup', () => {
+  it('reports a refresh token it could not remove instead of claiming a clean logout', async () => {
+    const name = profileName('logout-left');
+    writeProfile(name, name);
+    secrets.set(name, 'refresh');
+    deleteSecretMock.mockRejectedValueOnce(new Error('keychain locked'));
+    const { authCommand } = await import('../src/commands/auth.js');
+    const logout = authCommand.subcommands?.find((command) => command.name === 'logout');
+    if (!logout?.action) throw new Error('auth logout subcommand not found');
+    const result = await logout.action({
+      args: [], flags: { _: [], profile: name }, cwd: process.cwd(), interactive: false,
+    } as CommandContext);
+    expect(result?.success).toBe(false);
+    expect(result?.exitCode).toBe(1);
+    expect(getProfile(name)).toBeNull(); // local copy still forgotten
   });
 });
