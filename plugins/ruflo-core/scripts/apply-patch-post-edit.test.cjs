@@ -17,7 +17,16 @@ process.env.RUFLO_HOOK_UNIT_TEST = '1';
 const { applyPatchFiles } = require('./ruflo-hook.cjs');
 
 const SHIM = path.join(__dirname, 'ruflo-hook.cjs');
+const ANTIGRAVITY_SHIM = path.join(
+  __dirname, '..', '..', '..', 'v3', '@claude-flow', 'cli', 'templates', 'antigravity', 'ruflo-hook.cjs',
+);
 const patch = (...lines) => ['*** Begin Patch', ...lines, '*** End Patch', ''].join('\n');
+
+test('the Antigravity template shim is the same file, fix included', () => {
+  // The two copies ship to different hosts; if they drift, one host keeps
+  // the #5469 bug. Byte equality is the invariant both copies started from.
+  assert.deepEqual(fs.readFileSync(ANTIGRAVITY_SHIM), fs.readFileSync(SHIM));
+});
 
 test('add, update, delete and move headers name the affected files', () => {
   assert.deepEqual(applyPatchFiles(patch('*** Add File: a.txt', '+first')), ['a.txt']);
