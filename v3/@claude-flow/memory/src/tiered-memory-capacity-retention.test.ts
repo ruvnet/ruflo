@@ -95,7 +95,11 @@ describe('TieredMemoryStore.hydrate() — restart must keep the newest MAX_PER_T
     // Fixed-width, zero-padded keys: no key is a substring/prefix of another,
     // so recall()'s substring matching can't false-positive across rows.
     const keyFor = (i: number) => `key_${String(i).padStart(5, '0')}`;
-    for (let i = 0; i < TOTAL; i++) insert.run(`row_${i}`, keyFor(i), `val_${i}`, i);
+    // One transaction, not 5005 auto-committed inserts — the latter is slow
+    // enough on some CI runners to blow past vitest's default test timeout.
+    db.transaction(() => {
+      for (let i = 0; i < TOTAL; i++) insert.run(`row_${i}`, keyFor(i), `val_${i}`, i);
+    })();
 
     const rehydrated = new TieredMemoryStore({ db: open(dbPath) });
 
@@ -115,10 +119,12 @@ describe('TieredMemoryStore.hydrate() — restart must keep the newest MAX_PER_T
     const insert = db.prepare(
       `INSERT INTO tiered_memory (id, key, value, tier, ts, archived) VALUES (?, ?, ?, 'working', ?, 0)`,
     );
-    for (let i = 0; i < 5000; i++) insert.run(`row_${i}`, keyFor(i), `val_${i}`, i);
-    // A second, newer row for an ALREADY-PRESENT key (same key, different
-    // id) — the tier does not grow, so this must not evict anything.
-    insert.run('row_dup', keyFor(2500), 'val_2500_updated', 10000);
+    db.transaction(() => {
+      for (let i = 0; i < 5000; i++) insert.run(`row_${i}`, keyFor(i), `val_${i}`, i);
+      // A second, newer row for an ALREADY-PRESENT key (same key, different
+      // id) — the tier does not grow, so this must not evict anything.
+      insert.run('row_dup', keyFor(2500), 'val_2500_updated', 10000);
+    })();
 
     const rehydrated = new TieredMemoryStore({ db: open(dbPath) });
 
