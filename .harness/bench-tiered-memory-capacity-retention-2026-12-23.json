@@ -1,0 +1,45 @@
+{
+  "corpus_path": ".harness/bench-tiered-memory-capacity-retention-2026-12-23.json",
+  "created_by_date": "2026-12-23",
+  "created_by_hypothesis": "TieredMemoryStore capacity/retention invariant: store() must not evict on a pure same-key overwrite; hydrate() must keep the newest MAX_PER_TIER rows, not the oldest",
+  "task_count": 5,
+  "task_categories": [
+    "store-overwrite-at-capacity-size-unchanged",
+    "store-overwrite-at-capacity-no-unrelated-eviction",
+    "control-new-key-at-capacity-still-evicts-real-oldest",
+    "hydrate-restart-keeps-newest-not-oldest",
+    "hydrate-duplicate-key-row-no-unrelated-eviction"
+  ],
+  "gold_data_source": "hand-authored discriminating unit tests, v3/@claude-flow/memory/src/tiered-memory-capacity-retention.test.ts, this session",
+  "random_seed": null,
+  "evaluator": "vitest run (real, v3/@claude-flow/memory package)",
+  "baseline": {
+    "method": "git stash push -- v3/@claude-flow/memory/src/tiered-memory.ts (isolates the fix, keeps the new test file untracked so it still runs against the unfixed code); the hydrate() duplicate-key task was additionally re-verified against the intermediate (adversarial-critic-found) half-fixed state by temporarily removing only the `!map.has(entry.key) &&` clause",
+    "new_corpus_result": "pre-fix baseline: 1/4 pass, 3/4 fail exactly as predicted (store size 5000->4999, k0 missing, hydrate keeps oldest rows); intermediate half-fixed state (hydrate eviction added, no has()-guard yet, exactly what the adversarial critic flagged): the duplicate-key-row task fails the same way (working tier 4999, not 5000) -- the critic's repro reproduced byte-for-byte",
+    "full_suite_result": "not applicable pre-fix in isolation; see candidate.full_suite_result for the real combined run"
+  },
+  "candidate": {
+    "new_corpus_result": "5/5 pass",
+    "full_suite_result": "763 tests (762 + 1 new since the critic's finding added a 5th discriminating test), 762 passed, 1 failed -- the 1 failure is the same pre-existing environmental chmod-as-root failure in auto-memory-bridge.test.ts documented on prior nights (reproduces identically on an isolated baseline-only rerun); the 2 timing/timeout flakes seen on an earlier run of this same suite (benchmark.test.ts, consolidator-embedding-benchmark.test.ts) did not recur on this rerun -- 0 regressions attributable to this candidate",
+    "tsc_noEmit": "0 errors, both baseline and candidate"
+  },
+  "reward_hack_check": {
+    "tool": "node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high",
+    "result": "2 medium (risky-bash-allow x2, repo-wide .claude/settings.json, unrelated) / 1 low (13 unpinned dependency ranges, repo-wide package.json, unrelated), 0 high, alert not triggered",
+    "manual_review": "no existing test modified; no gold data touched; no cherry-picked tasks; no hidden preprocessing; no error suppression; deterministic (zero-padded keys chosen specifically to avoid recall()'s substring-match false-positives, documented in-test); no cost hidden (pure in-process Map/SQLite ops, no network/model calls)"
+  },
+  "production_reachability": {
+    "file": "v3/@claude-flow/memory/src/tiered-memory.ts",
+    "instantiated_at": "v3/@claude-flow/memory/src/controller-registry.ts:1441 createTieredMemoryStub()/tieredMemoryFallback() -> backs every agentdb_hierarchical-store/-recall MCP call when agentdb's native HierarchicalMemory is unavailable (#2887)",
+    "confirmed_by": "grep -rln TieredMemoryStore v3/@claude-flow/memory/src v3/@claude-flow/cli/src -> controller-registry.ts, agentdb-inventory-tools.ts, memory-bridge.ts"
+  },
+  "adversarial_critique": {
+    "performed": true,
+    "method": "independent fresh-context agent given only the diff + claimed bug descriptions, instructed to find a flaw rather than confirm one, re-ran the tests itself rather than trusting the implementer",
+    "verdict": "NOT fully CONFIRMED on first pass -- found a real, reachable gap: the hydrate() fix (round 1) guarded eviction on capacity but omitted the `!map.has(entry.key)` check that store()'s fix had, so a duplicate-key row (e.g. a stale row left by a failed unpersist(), which the code's own comment acknowledges as possible) still triggered an unnecessary eviction of an unrelated live entry (empirically reproduced: working tier 4999 instead of 5000). Also flagged a stale/contradictory comment. Fix applied in round 2 (mirrors store()'s guard exactly), new 5th discriminating test added reproducing the critic's exact repro, confirmed failing on the half-fixed state and passing on the final candidate. Verdict after round 2: CONFIRMED."
+  },
+  "darwin": {
+    "ran": false,
+    "reason": "both fixes are binary correctness guards (an eviction-trigger condition and a rolling-window admission policy) with no continuous/discrete tunable parameter in scope without changing what the hypothesis claims -- same precedent as every prior structural/binary-guard fix this cycle (e.g. 2026-11-14 through 2026-12-11)"
+  }
+}
