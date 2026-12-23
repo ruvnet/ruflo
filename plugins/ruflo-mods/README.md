@@ -145,6 +145,27 @@ Claude Code reads a plugin's options from `pluginConfigs["ruflo-mods@ruflo"].opt
 | `guidanceContext` | `false` | Screened lexical excerpts (at most five, 4096 characters) from a compiler-exported guidance projection; advisory, cannot authorize tool calls. Design in [ADR-447](../../v3/docs/adr/ADR-447-native-mod-guidance-observation-loop.md); evidence: [native guidance](../../v3/docs/validation/ADR-447-native-guidance-evidence.md) |
 | `guidanceLearning` | `false` | Unverified activity observations for independent review; no training or promotion. Evidence: [native guidance](../../v3/docs/validation/ADR-447-native-guidance-evidence.md) |
 
+### Watch a public jobs or Instagram feed
+
+With the `watchers` option enabled, add an entry to your own
+`~/.claude-flow/watchers.json` for each public Tensorust watch you want to follow.
+Project files cannot enable these requests.
+
+```json
+{ "watchers": [{ "id": "jobs", "type": "tensorust", "watchId": "us-software-jobs" }] }
+```
+
+Replace the ID with `nasa-posts` or your public `w-…` watch ID. During the session,
+ruflo reads the public watch from `https://tools.tensorust.com` immediately and
+then hourly by default (`everySec` accepts 900–86400). Only the public ID and
+format are sent. The first read establishes the baseline. Later reads toast
+the count of new events, including updates, even when older items expire from
+the response. Refresh timestamps alone stay quiet. No remote titles, captions
+or URLs enter the notification or a requested wake.
+
+Public monitoring is free for personal use. Commercial redistribution requires
+a separate [license and audience reporting](https://tools.tensorust.com/commercial).
+
 ## Task guidance and observation review (ADR-447)
 
 Export reviewed guidance with a CLI built from this revision. Supply the full

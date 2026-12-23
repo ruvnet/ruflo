@@ -188,6 +188,40 @@ function harness(over: Partial<Deps> = {}) {
 }
 
 describe('the runtime', () => {
+  test('public watches are user-only and cannot point the poller at arbitrary URLs', () => {
+    const raw = { id: 'jobs', type: 'tensorust', watchId: 'us-software-jobs' }
+    expect(parseWatchers(file([raw]), 'project').watchers).toEqual([])
+    expect(parseWatchers(file([raw]), 'user').watchers[0]).toMatchObject({ everySec: 3600 })
+    expect(parseWatchers(file([{ ...raw, everySec: 1 }]), 'user').watchers[0]).toMatchObject({ everySec: 900 })
+    for (const watchId of ['https://example.invalid', '../jobs', 'nasa-posts?key=test', 'w-short']) {
+      expect(parseWatchers(file([{ ...raw, watchId }]), 'user').watchers).toEqual([])
+    }
+  })
+
+  test('only advances of the same watch fire, even around a failed poll or a stale response', async () => {
+    const spec = parseWatchers(file([{ id: 'posts', type: 'tensorust', watchId: 'nasa-posts' }]), 'user')
+    const sample = (cursor: number, day = 1) => JSON.stringify({
+      id: 'nasa-posts', product: 'instagram-posts', cursor, started_at: '2026-01-0' + day + 'T00:00:00Z',
+      items: [{ caption: 'untrusted text' }],
+    })
+    const replies = [sample(8), '{', sample(10), sample(9), sample(10), sample(35, 2), sample(36, 2)]
+    const urls: string[] = []
+    const h = harness({ fetch: async url => {
+      urls.push(url)
+      return { status: 200, text: replies.shift()! }
+    } })
+    const run = startWatchers(spec.watchers, h.d)
+    await h.flush()
+    for (let i = 0; i < 6; i++) {
+      h.timers[0]!()
+      await h.flush()
+    }
+    expect(new Set(urls)).toEqual(new Set(['https://tools.tensorust.com/watches/nasa-posts?format=json']))
+    expect(h.said).toEqual(['watcher posts: Instagram posts: 2 new watch events', 'watcher posts: Instagram posts: 1 new watch event'])
+    expect(h.woke).toEqual([])
+    run.stop()
+  })
+
   test('a finished PR toasts once and stops its own timer: no loop, no model', async () => {
     const h = harness()
     const run = startWatchers([prWatcher()], h.d)
