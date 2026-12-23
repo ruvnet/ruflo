@@ -333,7 +333,20 @@ export class TieredMemoryStore {
         continue;
       }
       const map = this.tiers[entry.tier] ?? this.tiers.working;
-      if (map.size >= MAX_PER_TIER) continue;
+      // `!map.has(entry.key)` mirrors store()'s own guard just below: a
+      // duplicate-key row (e.g. a stale row a failed unpersist() left
+      // behind, per the comment on that method) must update the map in
+      // place, not count as growth — otherwise it would trigger an
+      // eviction that destroys an unrelated, live entry for no reason.
+      if (!map.has(entry.key) && map.size >= MAX_PER_TIER) {
+        // Rows are processed oldest-first (`ORDER BY ts ASC`); once a tier
+        // is at capacity, evict its current oldest entry — the same policy
+        // store()'s live eviction uses just below — so hydration keeps the
+        // newest MAX_PER_TIER rows instead of the first MAX_PER_TIER it
+        // happens to encounter (disclosed but not fixed 2026-11-23).
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) map.delete(oldestKey);
+      }
       map.set(entry.key, entry);
     }
   }
@@ -390,8 +403,13 @@ export class TieredMemoryStore {
       superseded = this.supersede(options.supersedes, id);
     }
 
-    // Evict oldest if at capacity
-    if (t.size >= MAX_PER_TIER) {
+    // Evict oldest if at capacity — but only when this call actually grows
+    // the tier. Map.set() on a key that already exists does not move it in
+    // iteration order and does not change `t.size`, so without the
+    // `!t.has(key)` guard a same-key overwrite at capacity would still
+    // destroy one unrelated, live entry on every call, forever, even though
+    // the tier never needed to shrink.
+    if (!t.has(key) && t.size >= MAX_PER_TIER) {
       const oldestKey = t.keys().next().value;
       if (oldestKey !== undefined) {
         const evicted = t.get(oldestKey);
