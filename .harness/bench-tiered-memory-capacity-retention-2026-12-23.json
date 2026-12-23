@@ -41,5 +41,10 @@
   "darwin": {
     "ran": false,
     "reason": "both fixes are binary correctness guards (an eviction-trigger condition and a rolling-window admission policy) with no continuous/discrete tunable parameter in scope without changing what the hypothesis claims -- same precedent as every prior structural/binary-guard fix this cycle (e.g. 2026-11-14 through 2026-12-11)"
+  },
+  "post_push_ci": {
+    "leaf_package_publish_audit": "@claude-flow/memory is a non-bundled leaf; package.json bumped 3.4.3->3.4.4 and the CLI's two pins updated to match (commit 009dbc2), per CLAUDE.md Publishing Rules -- actual npm publish remains a separate, human-gated release step, reported as a blocker on the PR rather than attempted autonomously",
+    "test_suite_timeout": "the new hydrate() discriminating tests inserted 5000+ rows via individual auto-committed SQLite statements, which took 8-17s under the repo-root `vitest run --maxWorkers=2` config (scripts/ci-test-ratchet.mjs) -- long enough to exceed the default 5000ms test timeout and report as a failure (opaque `STACK_TRACE_ERROR` in the JSON reporter). Not a logic bug: fixed by wrapping the inserts in a single db.transaction() (commit 2aa83ba), confirmed 629ms under the repo-root config and 223ms package-locally (both previously >13s)",
+    "unrelated_flake_checked": "doctor-memory-driver-3321.test.ts also appeared in the same CI ratchet failure list; reproduced in isolation (passes cleanly) -- consistent with the #4307-class intermittent crash/flake ci-test-ratchet.mjs's own comments document for this exact 9500-test suite, not caused by this PR"
   }
 }
