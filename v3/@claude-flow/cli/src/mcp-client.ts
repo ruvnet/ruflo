@@ -87,6 +87,7 @@ import { missionTools } from './mcp-tools/mission-tools.js';
 import { teamTools } from './mcp-tools/team-tools.js';
 // Phone pairing via the opt-in @claude-flow/phone-host package (loaded lazily from ~/.ruflo/phone-host)
 import { phoneTools } from './mcp-tools/phone-tools.js';
+import { truthTools } from './mcp-tools/truth-tools.js';
 // #1916: coverage-aware routing tools — defined in ruvector/coverage-tools.ts
 // but were never registered, so the `ruflo hooks coverage-*` CLI subcommands
 // failed with `Tool not found: hooks_coverage-route`.
@@ -208,6 +209,8 @@ registerTools([
   ...teamTools,
   // Phone pairing (6 tools; report not-installed until `ruflo phone setup`)
   ...phoneTools,
+  // #640 — truth scoring, verification policy and audit reports
+  ...truthTools,
 ]);
 
 // The capability brain consumes the completed live registry. This is injected

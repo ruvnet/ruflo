@@ -1,7 +1,7 @@
 ---
 name: verification-quality
 description: |
-  Check code quality and change risk with ruflo's shipped analysis commands (analyze diff, analyze complexity, analyze code), and run or extend ruflo's own CI regression guards. Use when assessing a change's risk, finding complexity hot spots, or adding a regression guard to ruflo. The truth-scoring and auto-rollback commands described later in this file are design notes, not shipped CLI commands.
+  Check code quality and change risk with ruflo's shipped analysis commands (analyze diff, analyze complexity, analyze code), enforce evidence-backed truth scores (ruflo truth, ruflo verify check), and run or extend ruflo's own CI regression guards. Use when assessing a change's risk, finding complexity hot spots, or adding a regression guard to ruflo.
 ---
 
 # Verification & Quality Assurance Skill
@@ -10,14 +10,13 @@ description: |
 
 This skill provides a comprehensive verification and quality assurance system that ensures code quality and correctness through:
 
-- **Truth Scoring**: Real-time reliability metrics (0.0-1.0 scale) for code, agents, and tasks
-- **Verification Checks**: Automated code correctness, security, and best practices validation
-- **Automatic Rollback**: Instant reversion of changes that fail verification (default threshold: 0.95)
-- **Quality Metrics**: Statistical analysis with trends, confidence intervals, and improvement tracking
-- **CI/CD Integration**: Export capabilities for continuous integration pipelines
-- **Real-time Monitoring**: Live dashboards and watch modes for ongoing verification
+- **Truth Scoring**: Evidence-backed reliability metrics (0.0-1.0 scale) for agent claims and tasks
+- **Verification Checks**: Enforce a minimum score from real test, lint, type and build output
+- **Quality Metrics**: Historical reliability, pass rate and trend analysis per agent
+- **CI/CD Integration**: `--json`, markdown, CSV and HTML report exports
+- **Pair Programming**: `ruflo pair` records driver/navigator session state for independent review
 
-> **Shipped vs. aspirational.** The *concrete, in-CI* verification stack — the 6 regression-guard jobs + the witness manifest + the tool-discoverability audit — is real and runs on every push. The truth-scoring / auto-rollback / WebSocket-dashboard surface described later in this doc is partly shipped (`ruflo verify` runs the witness checks) and partly design — treat the "CI Guards" section below as the authoritative current state.
+> **Shipped vs. aspirational.** The *concrete, in-CI* verification stack — the 6 regression-guard jobs + the witness manifest + the tool-discoverability audit — is real and runs on every push. Truth scoring, `ruflo verify init/check/report`, and score persistence are shipped. Auto-rollback, watch mode and the WebSocket dashboard remain design notes; use `git restore`/`git revert` for rollback today. Treat the "CI Guards" section below as the authoritative current state.
 
 ## CI Guards — what's actually shipped (current state)
 
@@ -63,8 +62,8 @@ node plugins/ruflo-core/scripts/witness/history.mjs --history verification/macos
 ## Prerequisites
 
 - Ruflo installed (`npx ruflo@latest`)
-- Git repository (for rollback features)
-- Node.js 18+ (for dashboard features)
+- Git repository (for manual rollback with `git restore` / `git revert`)
+- Node.js 20+
 - `@noble/ed25519` (for the witness verifier — a single runtime dep, `npm i @noble/ed25519`)
 
 ## Quick Start
@@ -80,15 +79,27 @@ npx ruflo@latest analyze complexity src/ --threshold 15
 
 # Size, functions and TODOs per file
 npx ruflo@latest analyze code -p ./src
+
+# Initialize the verification policy and score store
+npx ruflo@latest verify init --mode strict --threshold 0.95
+
+# Enforce an evidence-backed claim (exits 1 below the threshold)
+npx ruflo@latest verify check --agent coder-1 \
+  --evidence '{"test_results":{"passed":95,"total":100},"lint_results":{"errors":0},"type_results":{"errors":0},"build_results":{"success":true}}'
+
+# Score, report and reliability
+npx ruflo@latest truth score --agent coder-1 --evidence-file evidence.json --store
+npx ruflo@latest truth report --period 7d --format json
+npx ruflo@latest truth reliability --agent coder-1
 ```
 
-There is no truth-scoring, `verify check` or `verify rollback` command (`ruflo verify` only checks an installed ruflo package against its signed witness manifest). To verify agent output, run the project's own tests, linters and type checks, and roll back with git (`git restore <file>`, `git revert <commit>`). Inside the ruflo repo, run the guards in [Run the guards locally](#run-the-guards-locally).
+To roll back a change, use git (`git restore <file>`, `git revert <commit>`). Inside the ruflo repo, run the guards in [Run the guards locally](#run-the-guards-locally).
 
 ---
 
 ## Complete Guide
 
-> **Design notes, not shipped.** Everything below describes a planned truth-scoring, verification and rollback surface. `ruflo truth`, `ruflo verify check` and `ruflo verify rollback` are not commands in the current CLI, so do not run the examples below; use the commands in [Quick Start](#quick-start) instead.
+> **Shipped and design.** The truth scoring, report, history and reliability examples below are shipped (`ruflo truth`, `ruflo verify init/check/report`). Auto-rollback, watch mode and the WebSocket dashboard are still design notes; use `git restore` / `git revert` and the CI guards in [Quick Start](#quick-start) for those.
 
 ### Truth Scoring System
 
