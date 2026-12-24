@@ -117,6 +117,13 @@ describe('resolveAutoMemoryDir', () => {
     expect(path.basename(path.dirname(result))).toBe('-3303-not-a-repo-drive-d-v3-26');
   });
 
+  it('should normalize spaces, dots and non-ASCII letters to dashes (issue #2423)', () => {
+    // Claude Code keys `C:\Users\me\Desktop\ios App` as
+    // `C--Users-me-Desktop-ios-App`: every character outside [A-Za-z0-9] is a dash.
+    const result = resolveAutoMemoryDir('/2423-not-a-repo/my app/v1.2/Geliştirme');
+    expect(path.basename(path.dirname(result))).toBe('-2423-not-a-repo-my-app-v1-2-Geli-tirme');
+  });
+
   it('should produce consistent paths for same input', () => {
     const a = resolveAutoMemoryDir('/workspaces/my-project');
     const b = resolveAutoMemoryDir('/workspaces/my-project');
