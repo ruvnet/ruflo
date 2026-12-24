@@ -2,7 +2,7 @@
 
 `corpus.jsonl` is the labelled, frozen evaluation set that ADR-391 uses to
 compare agent-routing candidates (A current, B MiniLM, C typesafe-hash,
-D typesafe-onnx, E centroid per ADR-527). It contains 197 prompts, each labelled with the one agent a
+D typesafe-onnx, E centroid per ADR-527, F hash with lexical evidence). It contains 197 prompts, each labelled with the one agent a
 competent engineering lead would assign.
 
 **Frozen at sha256 `b0c1923b2813b61907304dff56c53d199b709797bfb9600a7c1f496cf0c0bf04`.**
@@ -122,3 +122,5 @@ It prints the counts table above and the file's sha256.
 when the committed artifact no longer matches a rebuild. Since ADR-527 the
 **test** split has been looked at and is a regression set; the next routing
 decision needs fresh tasks.
+
+Candidate F is experimental. Set `CLAUDE_FLOW_ROUTER_HASH_EVIDENCE=1` to require a whole keyword from the same static pattern before accepting a hash match. Learned and MiniLM matches keep their existing eligibility rules. Run `node benchmarks/router/run-bench.mjs --only A,F` after building the CLI. Inspect confident errors and per-label recall alongside the aggregate promotion gate.
