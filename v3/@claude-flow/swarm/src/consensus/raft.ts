@@ -135,10 +135,52 @@ export class RaftConsensus extends EventEmitter {
       this.node.state = 'follower';
       this.resetElectionTimeout();
       const entries = Array.isArray(p.entries) ? (p.entries as RaftLogEntry[]) : [];
-      // (Simplified log matching: append entries not already present by index.
-      // Full prevLogIndex/prevLogTerm conflict resolution is the next refinement.)
+
+      if (entries.length === 0) {
+        // Heartbeat: nothing to append, nothing that can conflict — mirrors
+        // the legacy in-process appendEntries()'s identical early return
+        // below, safe only because callers never use a heartbeat's success
+        // value to infer log agreement.
+        const leaderCommitHb = typeof p.leaderCommit === 'number' ? p.leaderCommit : this.node.commitIndex;
+        if (leaderCommitHb > this.node.commitIndex) {
+          this.node.commitIndex = Math.min(leaderCommitHb, this.lastLogInfo().index);
+        }
+        return { type: 'append-entries-response', from: this.node.id, to: msg.from, payload: { term: this.node.currentTerm, success: true }, term: this.node.currentTerm };
+      }
+
+      // §5.3 Log Matching Property (Figure 2's AppendEntries receiver rule) —
+      // mirrors the legacy in-process appendEntries() below (fixed
+      // 2026-12-04, #5248/#5249). Previously this branch did a bare
+      // `if (!log.some(x => x.index === e.index)) push(e)`: no
+      // prevLogIndex/prevLogTerm consistency check, so an already-present
+      // index was silently left untouched (stale entries never got
+      // repaired) while a genuinely diverged follower still reported
+      // success — no rejection ever told the leader to back off and fix
+      // the divergence. Disclosed 2026-12-06, confirmed unchanged
+      // 2026-12-10/2026-12-11. Reachability caveat: no production call site
+      // in v3/ wires a ConsensusTransport yet (ADR-095 G2), so this hardens
+      // the receiver rule for any direct consumer, not today's shipped path.
+      const prevIndex = typeof p.prevLogIndex === 'number' ? p.prevLogIndex : entries[0].index - 1;
+      const prevTerm = typeof p.prevLogTerm === 'number' ? p.prevLogTerm : 0;
+      if (prevIndex > 0) {
+        const myPrev = this.node.log.find(x => x.index === prevIndex);
+        if (!myPrev || myPrev.term !== prevTerm) {
+          return { type: 'append-entries-response', from: this.node.id, to: msg.from, payload: { term: this.node.currentTerm, success: false }, term: this.node.currentTerm };
+        }
+      }
       for (const e of entries) {
-        if (!this.node.log.some(x => x.index === e.index)) this.node.log.push(e);
+        const existingIdx = this.node.log.findIndex(x => x.index === e.index);
+        if (existingIdx === -1) {
+          this.node.log.push(e);
+        } else if (this.node.log[existingIdx].term !== e.term) {
+          // Conflicting entry at this index (a stale leftover from a
+          // different term): delete it and everything after, then append
+          // the leader's entry — Figure 2's delete-conflicting-suffix rule.
+          this.node.log.splice(existingIdx);
+          this.node.log.push(e);
+        }
+        // else: identical entry already present at this index — idempotent
+        // no-op, guards against duplication if appendEntries is ever retried.
       }
       const leaderCommit = typeof p.leaderCommit === 'number' ? p.leaderCommit : this.node.commitIndex;
       if (leaderCommit > this.node.commitIndex) {
@@ -427,9 +469,18 @@ export class RaftConsensus extends EventEmitter {
     // ADR-095 G2 — over the transport when wired: real AppendEntries RPC.
     if (this.transport) {
       try {
+        // §5.3 Log Matching Property: tell the receiver what it must already
+        // have at prevLogIndex before accepting these entries — the same
+        // prevLogIndex/prevLogTerm pair the legacy in-process path below
+        // derives from this leader's own log. Previously omitted entirely,
+        // so handleInboundRaftMessage()'s receiver had nothing to check
+        // against (see its own comment for the full history).
+        const prevIndex = entries.length > 0 ? entries[0].index - 1 : 0;
+        const prevEntry = prevIndex > 0 ? this.node.log.find(e => e.index === prevIndex) : undefined;
+        const prevLogTerm = prevEntry ? prevEntry.term : 0;
         const reply = await this.transport.send(peerId, {
           type: 'append-entries',
-          payload: { term: this.node.currentTerm, leaderId: this.node.id, entries, leaderCommit: this.node.commitIndex },
+          payload: { term: this.node.currentTerm, leaderId: this.node.id, entries, leaderCommit: this.node.commitIndex, prevLogIndex: prevIndex, prevLogTerm },
           term: this.node.currentTerm,
         });
         const rp = (reply?.payload ?? {}) as Record<string, unknown>;
