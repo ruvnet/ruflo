@@ -6,10 +6,12 @@ argument-hint: ""
 ---
 Show the current state of the federation.
 
+Tested with `@claude-flow/plugin-agent-federation@1.0.8`. Before running it, check the package source and tarball with `npm view @claude-flow/plugin-agent-federation@1.0.8 repository.url dist.tarball dist.integrity`.
+
 Steps:
-1. `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation status` -- overall health
-2. `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation peers` -- list peers with trust levels and scores
-3. Summarize: active sessions, messages exchanged, PII redactions, threat detections
+1. `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation status` -- overall health
+2. `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation peers` -- list peers with trust levels
+3. Summarize the reported health, active sessions, and known peers. Include message or redaction counts only if available.
 
 Search memory for federation history:
 `mcp__plugin_ruflo-core_ruflo__memory_search({ query: "federation peer trust", namespace: "federation" })`
