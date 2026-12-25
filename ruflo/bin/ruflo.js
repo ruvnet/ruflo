@@ -67,7 +67,8 @@ const cliArgs = process.argv.slice(2);
 const isExplicitMCP = cliArgs.length >= 1 && cliArgs[0] === 'mcp' && (cliArgs.length === 1 || cliArgs[1] === 'start');
 const isMCPMode = !process.stdin.isTTY && (process.argv.length === 2 || isExplicitMCP);
 
-if (isMCPMode) {
+// The ai-auth entry point must not load project settings, plugins or daemons.
+if (isMCPMode || cliArgs[0] === 'ai-auth') {
   await import(toImportURL(join(cliBase, 'bin', 'cli.js')));
 } else {
   // CLI mode: use ruflo branding
