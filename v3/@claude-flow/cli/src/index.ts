@@ -390,6 +390,7 @@ export class CLI {
 
     // Primary Commands
     this.output.writeln(this.output.bold('PRIMARY COMMANDS:'));
+    this.output.writeln(`  ${this.output.highlight('ai-auth'.padEnd(12))} ChatGPT plan, linked Claude billing or local inference`);
     for (const cmd of categories.primary) {
       if (cmd.hidden) continue;
       const name = cmd.name.padEnd(12);
