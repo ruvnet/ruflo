@@ -6,9 +6,9 @@ vi.mock('fs', () => ({
   readFileSync: vi.fn(() => '{}'), unlinkSync: vi.fn(), writeFileSync: vi.fn(),
 }));
 
-const { searchEntries } = vi.hoisted(() => ({ searchEntries: vi.fn() }));
+const { searchEntries, getHNSWStatus } = vi.hoisted(() => ({ searchEntries: vi.fn(), getHNSWStatus: vi.fn() }));
 vi.mock('../src/memory/memory-initializer.js', () => ({
-  searchEntries,
+  searchEntries, getHNSWStatus,
   storeEntry: vi.fn(), listEntries: vi.fn(), getEntry: vi.fn(), deleteEntry: vi.fn(),
   initializeMemoryDatabase: vi.fn(),
   checkMemoryInitialization: vi.fn(async () => ({ initialized: true })),
@@ -37,6 +37,8 @@ async function search(input: Record<string, unknown>): Promise<SearchResponse> {
 beforeEach(() => {
   vi.resetModules();
   searchEntries.mockReset();
+  getHNSWStatus.mockReset();
+  getHNSWStatus.mockReturnValue({ algorithm: 'brute-force-cosine' });
   // Run the actual pipeline from this checkout. Only the store/initialization
   // are faked; this exercises the real MCP handler and its response whitelist.
   // The CLI's externalize-optional-deps plugin rewrites this dynamic import
@@ -122,8 +124,24 @@ describe('memory_search score contract (#3327 Finding B)', () => {
       key: 'a', namespace: 'test', value: { note: 'a' }, similarity: 0.49, provenanceType: 'tool_result',
     }]);
     expect(result.smartFallback).toContain(reason === 'import failure' ? 'failed to load' : 'not exported');
-    expect(result.backend).toBe('HNSW + sql.js');
+    expect(result.backend).toBe('sqlite (bridge, brute-force cosine)');
     expect(searchEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the brute-force bridge as the standard search backend, not HNSW (#2922)', async () => {
+    searchEntries.mockResolvedValue({ success: true, results: [entry('a', 0.49)] });
+    const result = await search({ query: 'alpha', smart: false });
+    // Baseline fails here: the response said 'HNSW + sql.js' whatever was searched.
+    expect(result.backend).toBe('sqlite (bridge, brute-force cosine)');
+    expect(result.results.map(r => r.key)).toEqual(['a']);
+  });
+
+  it('reports HNSW as the standard search backend only when an HNSW index is searched (#2922)', async () => {
+    getHNSWStatus.mockReturnValue({ algorithm: 'hnsw' });
+    searchEntries.mockResolvedValue({ success: true, results: [entry('a', 0.49)] });
+    const result = await search({ query: 'alpha', smart: false });
+    // Same label the other memory tools report; a gated native bridge adds a suffix (#3228).
+    expect(result.backend).toMatch(/^sql\.js \+ HNSW( \(native bridge disabled.*\))?$/);
   });
 
   it('keeps distinct entries whose truncated searchEntries ids collide (#2271)', async () => {
