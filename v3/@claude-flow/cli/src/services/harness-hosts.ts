@@ -42,7 +42,8 @@ export function commandExists(bin: string): boolean {
 export function defaultHostRegistry(): HostRegistry {
   return new HostRegistry()
     .register({ id: 'claude-code', label: 'Claude Code', detect: () => commandExists('claude') })
-    .register({ id: 'codex', label: 'OpenAI Codex', detect: () => commandExists('codex') });
+    .register({ id: 'codex', label: 'OpenAI Codex', detect: () => commandExists('codex') })
+    .register({ id: 'atomcode', label: 'AtomCode', detect: () => commandExists('atomcode') });
 }
 
 /** Run `fn` for each host (sequentially, isolated), collecting per-host results. */
