@@ -999,7 +999,7 @@ export const memoryTools: MCPTool[] = [
           ...scopeInfo,
           ...(scopeInfo.scope ? { namespace } : {}),
           searchTime: `${duration.toFixed(2)}ms`,
-          backend: 'HNSW + sql.js',
+          backend: await describeBackend(),
           ...(smartFallbackReason ? { smartFallback: smartFallbackReason } : {}),
         };
       } catch (error) {
