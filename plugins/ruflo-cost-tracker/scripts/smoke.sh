@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Structural smoke test for ruflo-cost-tracker v0.31.6.
+# Structural smoke test for ruflo-cost-tracker v0.31.7.
 set -u
 # `pwd -W` (Git Bash on Windows) gives C:/Users/...; plain pwd gives /c/Users/..., which a Windows node cannot open. Elsewhere -W fails and pwd answers.
 ROOT="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
@@ -9,10 +9,10 @@ step() { printf "→ %s ... " "$1"; }
 ok()   { printf "PASS\n"; PASS=$((PASS+1)); }
 bad()  { printf "FAIL: %s\n" "$1"; FAIL=$((FAIL+1)); }
 
-step "1. plugin.json declares 0.31.6 with new keywords"
+step "1. plugin.json declares 0.31.7 with new keywords"
 v=$(grep -E '"version"' "$ROOT/.claude-plugin/plugin.json" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-if [[ "$v" != "0.31.6" ]]; then
-  bad "expected 0.31.6, got '$v'"
+if [[ "$v" != "0.31.7" ]]; then
+  bad "expected 0.31.7, got '$v'"
 else
   miss=""
   for k in namespace-routing mcp agentic-flow agent-booster tier1-routing model-routing benchmarking verified telemetry budget projection forecast counterfactual drift-detection trend-alert anomaly-detection outlier-detection health-check composite-gate auto-track stop-hook snapshot-diff pr-regression git-context traceability drill-down per-message; do
@@ -698,6 +698,10 @@ node "$ROOT/scripts/test-fable-pricing-5121.mjs" >/dev/null 2>&1 \
 step "50. #5169 each Claude version has its own price-book row at list rates"
 node "$ROOT/scripts/test-price-book-5169.mjs" >/dev/null 2>&1 \
   && ok || bad "test-price-book-5169-failed"
+
+step "51. totals and the budget lookup read every row, not the newest 20"
+node "$ROOT/scripts/test-list-all-rows.mjs" >/dev/null 2>&1 \
+  && ok || bad "test-list-all-rows-failed"
 
 printf "\n%s passed, %s failed\n" "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]] || exit 1

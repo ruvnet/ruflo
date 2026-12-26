@@ -14,9 +14,8 @@
 
 import { spawnNpxSync } from './_npx.mjs';
 // iter 73 — shared session-loader (was duplicated across 6 scripts).
-// Only the session-list path consolidates; budget-config reads stay local
-// because they have their own "latest stamp" upsert resolution logic.
-import { cliFailure, loadSessions } from './_sessions.mjs';
+// The budget-config read keeps its own "latest stamp" upsert resolution logic.
+import { loadSessions, memoryListAllKeys } from './_sessions.mjs';
 
 // ADR-100 / #1748 Issue 3 — opt into cli-core's lite path with CLI_CORE=1.
 // Cold-cache wall-time drops from ~25s to ~2s. JSON backend instead of
@@ -66,18 +65,8 @@ function memoryRetrieveOne(key) {
 function memoryRetrieve(key) {
   // For budget-config: pick the latest budget-config-<timestamp> entry.
   if (key === KEY) {
-    const list = spawnNpxSync([
-      CLI_PKG, 'memory', 'list',
-      '--namespace', NS, '--format', 'json',
-    ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
-    if (list.status !== 0) throw new Error(cliFailure('memory list', list));
-    const m = /\[[\s\S]*\]/.exec(list.stdout || '');
-    if (!m) return null;
-    let entries;
-    try { entries = JSON.parse(m[0]); } catch { return null; }
-    const stamped = entries
-      .map((e) => e.key)
-      .filter((k) => typeof k === 'string' && /^budget-config-\d+$/.test(k))
+    const stamped = memoryListAllKeys(NS)
+      .filter((k) => /^budget-config-\d+$/.test(k))
       .sort();
     const latest = stamped[stamped.length - 1];
     if (!latest) {

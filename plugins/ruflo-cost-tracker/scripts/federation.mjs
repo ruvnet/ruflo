@@ -18,6 +18,7 @@
 //   FED_NAMESPACE=federation-spend (default)
 
 import { spawnNpxSync } from './_npx.mjs';
+import { memoryListAllKeys } from './_sessions.mjs';
 
 // ADR-100 / #1748 Issue 3 — CLI_CORE=1 routes to lite cli-core (~2s cold-cache).
 // Federation aggregation is list+retrieve only on the federation-spend namespace.
@@ -28,14 +29,7 @@ const CLI_PKG = process.env.CLI_CORE === '1'
 const NS = process.env.FED_NAMESPACE || 'federation-spend';
 
 function memoryList() {
-  const r = spawnNpxSync([
-    CLI_PKG, 'memory', 'list',
-    '--namespace', NS, '--format', 'json',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
-  if (r.status !== 0) return [];
-  const m = /\[[\s\S]*\]/.exec(r.stdout || '');
-  if (!m) return [];
-  try { return JSON.parse(m[0]).map((e) => e.key).filter(Boolean); } catch { return []; }
+  try { return memoryListAllKeys(NS); } catch { return []; }
 }
 function memoryRetrieve(key) {
   const r = spawnNpxSync([
