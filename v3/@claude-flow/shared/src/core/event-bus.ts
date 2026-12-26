@@ -146,26 +146,33 @@ export class EventBus implements IEventBus {
     };
   }
 
-  private dispatchEvent<T>(event: IEvent<T>): void {
-    // Get handlers for specific type
-    const typeHandlers = this.handlers.get(event.type);
-
-    // Get wildcard handlers
+  private getActiveHandlers(eventType: string): Set<IEventHandler> {
+    const typeHandlers = this.handlers.get(eventType);
     const wildcardHandlers = this.handlers.get('*');
+    const activeHandlers = new Set<IEventHandler>();
 
-    const allHandlers = new Set<IEventHandler>();
+    if (!typeHandlers && !wildcardHandlers) {
+      return activeHandlers;
+    }
 
-    if (typeHandlers) {
-      for (const handler of typeHandlers) {
-        allHandlers.add(handler);
+    for (const sub of this.subscriptions.values()) {
+      if (!sub.subscription.isActive()) {
+        continue;
+      }
+      const types = sub.filter.types ?? ['*'];
+      const isRegisteredForEvent =
+        (types.includes(eventType) && (typeHandlers?.has(sub.handler) ?? false)) ||
+        (types.includes('*') && (wildcardHandlers?.has(sub.handler) ?? false));
+      if (isRegisteredForEvent) {
+        activeHandlers.add(sub.handler);
       }
     }
 
-    if (wildcardHandlers) {
-      for (const handler of wildcardHandlers) {
-        allHandlers.add(handler);
-      }
-    }
+    return activeHandlers;
+  }
+
+  private dispatchEvent<T>(event: IEvent<T>): void {
+    const allHandlers = this.getActiveHandlers(event.type);
 
     for (const handler of allHandlers) {
       try {
@@ -182,22 +189,7 @@ export class EventBus implements IEventBus {
   }
 
   private async dispatchEventAsync<T>(event: IEvent<T>): Promise<void> {
-    const typeHandlers = this.handlers.get(event.type);
-    const wildcardHandlers = this.handlers.get('*');
-
-    const allHandlers = new Set<IEventHandler>();
-
-    if (typeHandlers) {
-      for (const handler of typeHandlers) {
-        allHandlers.add(handler);
-      }
-    }
-
-    if (wildcardHandlers) {
-      for (const handler of wildcardHandlers) {
-        allHandlers.add(handler);
-      }
-    }
+    const allHandlers = this.getActiveHandlers(event.type);
 
     const promises = Array.from(allHandlers).map(async (handler) => {
       try {
