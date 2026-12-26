@@ -302,6 +302,53 @@ describe('checkCapabilityAllowed — allowShell/allowNetwork/allowFileWrite (dre
   });
 });
 
+describe('checkCapabilityAllowed — defaultDeny fallback (dream-cycle 2026-12-26)', () => {
+  it('denies a known tool whose capability flag is unset when defaultDeny is true (the discriminator: this is what was silently ALLOW before tonight)', () => {
+    const result = checkCapabilityAllowed({ defaultDeny: true }, 'terminal_execute');
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('defaultDeny');
+    expect(result.reason).toContain('allowShell');
+    expect(result.reason).toContain('terminal_execute');
+  });
+
+  it.each(Object.entries(MCP_TOOL_CAPABILITY))(
+    'denies %s under defaultDeny:true with its capability flag left unset',
+    (toolName) => {
+      expect(checkCapabilityAllowed({ defaultDeny: true }, toolName).allowed).toBe(false);
+    },
+  );
+
+  it('leaves a tool outside MCP_TOOL_CAPABILITY unaffected by defaultDeny (control: does not invent a repo-wide default-deny posture)', () => {
+    expect(checkCapabilityAllowed({ defaultDeny: true }, 'memory_store').allowed).toBe(true);
+  });
+
+  it('an explicit true on the capability flag still wins over defaultDeny:true (control)', () => {
+    expect(checkCapabilityAllowed({ defaultDeny: true, allowShell: true }, 'terminal_execute').allowed).toBe(true);
+  });
+
+  it('an explicit false on the capability flag behaves identically with defaultDeny true or false/unset (control: same reason text either way)', () => {
+    const withDefaultDeny = checkCapabilityAllowed({ defaultDeny: true, allowShell: false }, 'terminal_execute');
+    const withoutDefaultDeny = checkCapabilityAllowed({ allowShell: false }, 'terminal_execute');
+    expect(withDefaultDeny.allowed).toBe(false);
+    expect(withoutDefaultDeny.allowed).toBe(false);
+    expect(withDefaultDeny.reason).toBe(withoutDefaultDeny.reason);
+  });
+
+  it('defaultDeny false or unset behaves exactly as before this change (control: unset capability flag still allows)', () => {
+    expect(checkCapabilityAllowed({ defaultDeny: false }, 'terminal_execute').allowed).toBe(true);
+    expect(checkCapabilityAllowed({}, 'terminal_execute').allowed).toBe(true);
+  });
+
+  it('the live shipped .harness/mcp-policy.json (defaultDeny:true, all three capability flags already explicit false) is byte-for-byte unaffected', () => {
+    const livePolicy: McpPolicy = { defaultDeny: true, allowShell: false, allowNetwork: false, allowFileWrite: false };
+    for (const toolName of Object.keys(MCP_TOOL_CAPABILITY)) {
+      const result = checkCapabilityAllowed(livePolicy, toolName);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).not.toContain('defaultDeny');
+    }
+  });
+});
+
 describe('checkCapabilityAllowed — github_* tools (dream-cycle 2026-12-01)', () => {
   // github-tools.ts's 5 handlers all route through its own run()/runArgv()
   // helpers (execSync/execFileSync on `gh`/`git`) — the same traced shell
