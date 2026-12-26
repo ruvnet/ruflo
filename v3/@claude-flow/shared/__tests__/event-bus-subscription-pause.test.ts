@@ -97,4 +97,26 @@ describe('EventBus subscription pause/resume', () => {
     expect(unsubSeen).toEqual(['a']);
     expect(offSeen).toEqual(['a']);
   });
+
+  it('prunes removed subscriptions on off() so re-subscribing the same handler respects pause()', () => {
+    const bus = new EventBus();
+    const seen: string[] = [];
+    const handler = (event: { payload: string }) => {
+      seen.push(event.payload);
+    };
+
+    const firstSub = bus.on<string>('x', handler);
+    bus.off('x', handler);
+
+    const secondSub = bus.on<string>('x', handler);
+    secondSub.pause();
+    firstSub.resume();
+    bus.emit('x', 'while-paused');
+
+    expect(seen).toEqual([]);
+
+    secondSub.resume();
+    bus.emit('x', 'after-resume');
+    expect(seen).toEqual(['after-resume']);
+  });
 });

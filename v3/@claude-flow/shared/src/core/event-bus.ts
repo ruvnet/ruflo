@@ -130,6 +130,17 @@ export class EventBus implements IEventBus {
         this.handlers.delete(type);
       }
     }
+    const typeSubs = this.subscriptionsByType.get(type);
+    if (typeSubs) {
+      for (const sub of typeSubs) {
+        if (sub.handler === handler) {
+          typeSubs.delete(sub);
+        }
+      }
+      if (typeSubs.size === 0) {
+        this.subscriptionsByType.delete(type);
+      }
+    }
   }
 
   removeAllListeners(type?: string): void {
