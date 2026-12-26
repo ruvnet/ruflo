@@ -26,11 +26,17 @@ export function cliFailure(what, r) {
   return `${what} failed (exit ${r.status ?? 'none'})${detail ? `: ${detail}` : ''}`;
 }
 
+// Without --limit, `memory list` returns only the newest 20 rows (cli-core: 100),
+// so totals stopped at 20 sessions and an older budget row was not found.
+// maxBuffer: Node's 1 MB default is too small for a few thousand rows.
+const LIST_LIMIT = '1000000';
+const LIST_MAX_BUFFER = 256 * 1024 * 1024;
+
 export function memoryListAllKeys(namespace) {
   const r = spawnNpxSync([
     CLI_PKG, 'memory', 'list',
-    '--namespace', namespace, '--format', 'json',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+    '--namespace', namespace, '--limit', LIST_LIMIT, '--format', 'json',
+  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', maxBuffer: LIST_MAX_BUFFER, shell: process.platform === 'win32' });
   // A fresh namespace lists [] with exit 0, so a non-zero exit is a real
   // failure (e.g. a broken npx install, #4711). Reporting it as "no data"
   // made a budget check say "no budget set".
@@ -38,7 +44,8 @@ export function memoryListAllKeys(namespace) {
   const m = /\[[\s\S]*\]/.exec(r.stdout || '');
   if (!m) return [];
   let entries;
-  try { entries = JSON.parse(m[0]); } catch { return []; }
+  // A list that was cut off is a failed read, not an empty namespace.
+  try { entries = JSON.parse(m[0]); } catch { throw new Error('memory list returned unreadable JSON'); }
   return entries
     .map((e) => e.key)
     .filter((k) => typeof k === 'string');
