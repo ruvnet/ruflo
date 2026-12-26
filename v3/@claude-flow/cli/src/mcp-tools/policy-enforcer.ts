@@ -81,6 +81,42 @@
  * tune detection patterns, and does not touch the memory-read (P3) or
  * swarm-payload (P4) paths named in ADR-131 — those remain open.
  *
+ * `defaultDeny` (dream-cycle 2026-12-26): declared on `McpPolicy` and named
+ * in the shipped `.harness/mcp-policy.json`'s own `rationale` ("ADR-022
+ * default-deny posture") since this module's creation, but never read by
+ * `checkCapabilityAllowed`/`evaluateToolCall` until now — an operator who
+ * set `defaultDeny: true` while leaving `allowShell`/`allowNetwork`/
+ * `allowFileWrite` unset got ALLOW by default for that capability, the
+ * opposite of the field's documented intent. `checkCapabilityAllowed` now
+ * denies an unset capability flag when `defaultDeny` is explicitly `true`;
+ * an explicit `true`/`false` on the capability flag itself still always
+ * wins. Purely additive: every existing policy (including the live
+ * `.harness/mcp-policy.json`, where all three flags are already explicit
+ * `false`) is byte-for-byte unaffected.
+ *
+ * Deliberately NOT wired here, same night (scope boundary, not an
+ * oversight): `requireApprovalForDangerous`, `dangerousPatterns`, and
+ * `approvedServers` are also declared on `McpPolicy` and equally unread by
+ * live dispatch, but this call site has neither the data nor the design
+ * decision needed to wire them honestly rather than cosmetically.
+ * `dangerousPatterns`' shipped values (`"Bash\\(rm\\b"`, `"Bash\\(sudo\\b"`,
+ * ...) are shaped to match Claude Code's own native tool-permission-pattern
+ * syntax (`Bash(cmd)`); an MCP `toolName` here is never shaped like that
+ * (it's `terminal_execute`, `github_pr_manage`, etc.) and `evaluateToolCall`
+ * is never passed the raw tool-call arguments to match a pattern against —
+ * matching `dangerousPatterns` against `toolName` would compile, pass tests,
+ * and never fire, which is worse than leaving it disclosed. `approvedServers`
+ * has no corresponding "which MCP server" value at either stdio call site
+ * (`mcp-server.ts` lines ~1001/~1165) — this server dispatches its own
+ * tools directly, it does not proxy to or select among multiple named
+ * upstream servers in this path, so there is nothing in scope to compare
+ * `approvedServers` against yet. `requireApprovalForDangerous` depends on
+ * `dangerousPatterns` resolving first and inherits the same blocker. Wiring
+ * any of the three for real needs a scoped design decision (what does
+ * "dangerous" mean for an MCP tool call, and where does the raw argument
+ * string come from) that is out of scope for tonight's single-conceptual-
+ * change patch — flagged for a future night, not implied safe by omission.
+ *
  * `maxToolCallsPerTurn` reset semantics (dream-cycle 2026-09-01, follow-up
  * to 2026-08-31 review round 1): despite the field's name, the original
  * implementation enforced a *session-lifetime cumulative* cap that never
@@ -111,6 +147,14 @@ export interface McpPolicy {
   schema?: number;
   policyVersion?: number;
   harnessId?: string;
+  /**
+   * When explicitly `true`, an unset `allowShell`/`allowNetwork`/
+   * `allowFileWrite` flag denies a tool in `MCP_TOOL_CAPABILITY` instead of
+   * allowing it (see `checkCapabilityAllowed`, dream-cycle 2026-12-26). An
+   * explicit `true`/`false` on the capability flag itself always wins either
+   * way. Default `false`/undefined: unchanged from before this field was
+   * wired — an unset capability flag allows, exactly as today.
+   */
   defaultDeny?: boolean;
   auditLog?: boolean;
   /** Explicit destination; takes precedence over the environment and project default. */
@@ -281,21 +325,39 @@ const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' |
   });
 
 /**
- * Denies a call only when `toolName` is in `MCP_TOOL_CAPABILITY` AND the
- * matching `allow*` flag is explicitly `false`. A tool outside the table,
- * or a flag left `undefined`, is unaffected — this closes the gap for the
- * specific tools proven to need it; it does not invent a new default-deny
- * posture for the rest of the ~300-tool surface.
+ * Denies a call when `toolName` is in `MCP_TOOL_CAPABILITY` AND either the
+ * matching `allow*` flag is explicitly `false`, or the flag is left
+ * `undefined` while `policy.defaultDeny` is explicitly `true` (dream-cycle
+ * 2026-12-26 — `defaultDeny` was declared on `McpPolicy` and documented as
+ * "ADR-022 default-deny posture" since this module's creation but never
+ * read anywhere: an operator who set `defaultDeny: true` while leaving one
+ * of the three capability flags unset silently got ALLOW for that
+ * capability, the opposite of what the field's own name and the shipped
+ * `.harness/mcp-policy.json`'s own `rationale` promise). An explicit
+ * `true` on the capability flag always allows regardless of `defaultDeny`.
+ * A tool outside the table is unaffected either way — this still does not
+ * invent a new default-deny posture for the rest of the ~300-tool surface,
+ * only for the named subset `MCP_TOOL_CAPABILITY` already tracks.
  */
 export function checkCapabilityAllowed(policy: McpPolicy, toolName: string): PolicyCheckResult {
   const capability = MCP_TOOL_CAPABILITY[toolName];
   if (!capability) return { allowed: true };
   const field = CAPABILITY_POLICY_FIELD[capability];
-  if (policy[field] !== false) return { allowed: true };
-  return {
-    allowed: false,
-    reason: `policy.${field} is false and '${toolName}' performs direct ${capability} access`,
-  };
+  const flag = policy[field];
+  if (flag === true) return { allowed: true };
+  if (flag === false) {
+    return {
+      allowed: false,
+      reason: `policy.${field} is false and '${toolName}' performs direct ${capability} access`,
+    };
+  }
+  if (policy.defaultDeny === true) {
+    return {
+      allowed: false,
+      reason: `policy.defaultDeny is true and policy.${field} is unset, and '${toolName}' performs direct ${capability} access`,
+    };
+  }
+  return { allowed: true };
 }
 
 export interface OutputScanResult {
