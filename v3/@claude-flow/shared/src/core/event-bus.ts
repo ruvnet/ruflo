@@ -51,12 +51,19 @@ class EventSubscription implements IEventSubscription {
   }
 }
 
+type SubscriptionEntry = {
+  filter: IEventFilter;
+  handler: IEventHandler;
+  subscription: EventSubscription;
+};
+
 /**
  * Event bus implementation
  */
 export class EventBus implements IEventBus {
   private handlers = new Map<string, Set<IEventHandler>>();
-  private subscriptions = new Map<string, { filter: IEventFilter; handler: IEventHandler; subscription: EventSubscription }>();
+  private subscriptions = new Map<string, SubscriptionEntry>();
+  private subscriptionsByType = new Map<string, Set<SubscriptionEntry>>();
   private subscriptionId = 0;
 
   emit<T = unknown>(type: string, payload: T, options?: Partial<IEventCreate<T>>): void {
@@ -91,7 +98,16 @@ export class EventBus implements IEventBus {
       this.removeSubscription(id);
     });
 
-    this.subscriptions.set(id, { filter, handler: handler as IEventHandler, subscription });
+    const entry: SubscriptionEntry = { filter, handler: handler as IEventHandler, subscription };
+    this.subscriptions.set(id, entry);
+    for (const type of types) {
+      let typeSubs = this.subscriptionsByType.get(type);
+      if (!typeSubs) {
+        typeSubs = new Set();
+        this.subscriptionsByType.set(type, typeSubs);
+      }
+      typeSubs.add(entry);
+    }
 
     return subscription;
   }
@@ -119,8 +135,10 @@ export class EventBus implements IEventBus {
   removeAllListeners(type?: string): void {
     if (type) {
       this.handlers.delete(type);
+      this.subscriptionsByType.delete(type);
     } else {
       this.handlers.clear();
+      this.subscriptionsByType.clear();
     }
   }
 
@@ -147,25 +165,24 @@ export class EventBus implements IEventBus {
   }
 
   private getActiveHandlers(eventType: string): Set<IEventHandler> {
-    const typeHandlers = this.handlers.get(eventType);
-    const wildcardHandlers = this.handlers.get('*');
     const activeHandlers = new Set<IEventHandler>();
 
-    if (!typeHandlers && !wildcardHandlers) {
-      return activeHandlers;
-    }
+    const collectActive = (type: string): void => {
+      const registeredHandlers = this.handlers.get(type);
+      const typeSubs = this.subscriptionsByType.get(type);
+      if (!registeredHandlers || !typeSubs) {
+        return;
+      }
+      for (const sub of typeSubs) {
+        if (sub.subscription.isActive() && registeredHandlers.has(sub.handler)) {
+          activeHandlers.add(sub.handler);
+        }
+      }
+    };
 
-    for (const sub of this.subscriptions.values()) {
-      if (!sub.subscription.isActive()) {
-        continue;
-      }
-      const types = sub.filter.types ?? ['*'];
-      const isRegisteredForEvent =
-        (types.includes(eventType) && (typeHandlers?.has(sub.handler) ?? false)) ||
-        (types.includes('*') && (wildcardHandlers?.has(sub.handler) ?? false));
-      if (isRegisteredForEvent) {
-        activeHandlers.add(sub.handler);
-      }
+    collectActive(eventType);
+    if (eventType !== '*') {
+      collectActive('*');
     }
 
     return activeHandlers;
@@ -212,6 +229,13 @@ export class EventBus implements IEventBus {
           handlers.delete(sub.handler);
           if (handlers.size === 0) {
             this.handlers.delete(type);
+          }
+        }
+        const typeSubs = this.subscriptionsByType.get(type);
+        if (typeSubs) {
+          typeSubs.delete(sub);
+          if (typeSubs.size === 0) {
+            this.subscriptionsByType.delete(type);
           }
         }
       }
