@@ -51,7 +51,7 @@ import { hostname, userInfo } from 'node:os';
 import { syncPolicyProjection } from '../mods/policy-projection.js';
 import { ATOMIC_JSON_WRITER, type AtomicJsonSource } from './policy-anchor-log.js';
 import { captureArchiveSnapshot, verifyFullPolicyLedger, type ArchiveSnapshot } from './policy-ledger-audit.js';
-import { ANCHOR_LOG_FILE, ANCHOR_MIRROR_FILE, assessAnchors, policyTrustRoot, recordAnchor, type AnchorEvent, type AnchorEntry } from './policy-ledger-anchor.js';
+import { ANCHOR_LOG_FILE, ANCHOR_MIRROR_FILE, assessAnchors, policyTrustRoot, recordAnchor, resetOrphanedAnchorMirror, type AnchorEvent, type AnchorEntry } from './policy-ledger-anchor.js';
 
 const POLICY_DIR = join('.claude-flow', 'policy');
 const POLICY_FILE = 'state.json';
@@ -833,6 +833,12 @@ export async function verifyPolicyLedger(
   const release = await acquireLock(target.lock);
   try {
     reapOrphanedPolicyTemps(projectRoot);
+    if (options.establishAnchor) {
+      // #5399: an explicit interactive --establish-anchor on a brand-new /
+      // re-created project with no state.json and no anchor log archives the
+      // leftover mirror and logs the reset with the old ledger length.
+      resetOrphanedAnchorMirror(projectRoot, target.dir);
+    }
     const engine = AgenticPolicyEngine.fromState(loadPolicyState(projectRoot), engineOptions);
     const outcome = reconcileLedger(projectRoot, engine, options);
     if (outcome.persist) {
