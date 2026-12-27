@@ -16,6 +16,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import * as semver from 'semver';
@@ -62,6 +63,28 @@ const DEFAULT_LOCK_WAIT_MS = 2_000;
 const DEFAULT_LOCK_RETRY_MS = 10;
 const DEFAULT_MALFORMED_LOCK_STALE_MS = 5 * 60_000;
 let tempFileCounter = 0;
+type HelpersRefreshMode = 'untracked' | 'always' | 'off';
+
+function getHelpersRefreshMode(): HelpersRefreshMode {
+  const value = (process.env.RUFLO_HELPERS_REFRESH ?? '').trim().toLowerCase();
+  if (value === 'always' || value === 'off' || value === 'untracked') return value;
+  return 'untracked';
+}
+
+function gitTracksHelpers(cwd: string, helpersDir: string): boolean | null {
+  const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8' });
+  if (probe.error) return null;
+  if (probe.status !== 0) {
+    // Outside a git work tree the refresh keeps its previous behaviour.
+    return /not a git repository/i.test(probe.stderr ?? '') ? false : null;
+  }
+  if ((probe.stdout ?? '').trim() !== 'true') return false;
+
+  const relative = path.relative(cwd, helpersDir).split(path.sep).join('/');
+  const listed = spawnSync('git', ['ls-files', '-z', '--', relative], { cwd, encoding: 'utf-8' });
+  if (listed.error || listed.status !== 0) return null;
+  return (listed.stdout ?? '').length > 0;
+}
 interface RefreshOptions {
   sourceDirOverride?: string;
   pubkeyPemOverride?: string;
@@ -78,6 +101,9 @@ interface RefreshResult {
   from?: string;
   to?: string;
   blocked?: string;
+  /** Set when an automatic project-helper refresh was skipped without changing
+   *  files (for example because git tracks the helpers or the mode is off). */
+  skipped?: string;
   /** Set when `refreshed` was caused by #3565 healing, not a version bump —
    *  the stamp already matched but one or more critical helpers failed
    *  on-disk integrity verification and were re-copied from the verified
@@ -556,7 +582,23 @@ export async function autoRefreshHelpersIfStale(
   try {
     const version = opts.versionOverride ?? getInstalledCliVersion();
     const projectDir = path.join(cwd, '.claude', 'helpers');
-    const projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+
+    const mode = getHelpersRefreshMode();
+    if (mode === 'off') {
+      return { refreshed: false, skipped: 'helper refresh disabled by RUFLO_HELPERS_REFRESH=off' };
+    }
+    const trackedByGit = mode === 'untracked' ? gitTracksHelpers(cwd, projectDir) : false;
+    let projectResult: RefreshResult;
+    if (trackedByGit === null) {
+      projectResult = { refreshed: false, skipped: 'git could not report whether the project helpers are tracked' };
+    } else if (trackedByGit) {
+      projectResult = {
+        refreshed: false,
+        skipped: 'project helpers are tracked by git (set RUFLO_HELPERS_REFRESH=always to refresh)',
+      };
+    } else {
+      projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+    }
 
     // Global pass — opt-in only; test callers omit alsoRefreshGlobal to avoid
     // touching the developer's real ~/.claude/helpers.
