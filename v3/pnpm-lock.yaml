@@ -205,8 +205,8 @@ importers:
         specifier: ^0.4.20
         version: 0.4.20
       semver:
-        specifier: 7.7.3
-        version: 7.7.3
+        specifier: 7.8.6
+        version: 7.8.6
       sql.js:
         specifier: ^1.13.0
         version: 1.14.1
@@ -4372,7 +4372,7 @@ packages:
       read-pkg: 10.0.0
       registry-auth-token: 5.1.0
       semantic-release: 25.0.2(typescript@5.9.3)
-      semver: 7.7.3
+      semver: 7.8.6
       tempy: 3.1.0
 
   /@semantic-release/release-notes-generator@14.1.0(semantic-release@25.0.2):
@@ -4926,7 +4926,7 @@ packages:
       commander: 12.1.0
       ruv-fann: 0.1.2
       ruv-fann-wsp: 0.1.0
-      semver: 7.7.3
+      semver: 7.8.6
       sql.js: 1.14.1
     optionalDependencies:
       '@huggingface/transformers': 4.2.0
@@ -4980,7 +4980,7 @@ packages:
       commander: 12.1.0
       ruv-fann: 0.1.2
       ruv-fann-wsp: 0.1.0
-      semver: 7.7.3
+      semver: 7.8.6
       sql.js: 1.14.1
     optionalDependencies:
       '@huggingface/transformers': 4.2.0
@@ -5031,7 +5031,7 @@ packages:
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       '@opentelemetry/api': 1.9.1
       ajv: 8.20.0
-      semver: 7.7.3
+      semver: 7.8.6
       sql.js: 1.14.1
     optionalDependencies:
       '@huggingface/transformers': 4.2.0
@@ -5838,7 +5838,7 @@ packages:
       conventional-commits-filter: 5.0.0
       handlebars: 4.7.10
       meow: 13.2.0
-      semver: 7.7.3
+      semver: 7.8.6
 
   /conventional-commits-filter@5.0.0:
     resolution: {integrity: sha512-tQMagCOC59EVgNZcC5zl7XqO30Wki9i9J3acbUvkaosCT6JX3EeFwJD7Qqp4MCikRnzS18WXV3BLIQ66ytu6+Q==}
@@ -6879,7 +6879,7 @@ packages:
       es6-error: 4.1.1
       matcher: 3.0.0
       roarr: 2.15.4
-      semver: 7.7.3
+      semver: 7.8.6
       serialize-error: 7.0.1
 
   /globals@13.24.0:
@@ -7638,7 +7638,7 @@ packages:
     resolution: {integrity: sha512-hXdUTZYIVOt1Ex//jAQi+wTZZpUpwBj/0QsOzqegb3rGMMeJiSEu5xLHnYfBrRV4RH2+OCSOO95Is/7x1WJ4bw==}
     engines: {node: '>=10'}
     dependencies:
-      semver: 7.7.3
+      semver: 7.8.6
     dev: true
 
   /marked-terminal@7.3.0(marked@15.0.12):
@@ -7900,7 +7900,7 @@ packages:
     engines: {node: '>=10'}
     requiresBuild: true
     dependencies:
-      semver: 7.7.3
+      semver: 7.8.6
 
   /node-addon-api@6.1.0:
     resolution: {integrity: sha512-+eawOlIgy680F0kBzPUNFhMZGtJ1YmqM6l4+Crf4IkImjYrO/mqPwRMh352g23uIaQKFItcQ64I7KMaJxHgAVA==}
@@ -7945,7 +7945,7 @@ packages:
     engines: {node: ^16.14.0 || >=18.0.0}
     dependencies:
       hosted-git-info: 7.0.2
-      semver: 7.7.3
+      semver: 7.8.6
       validate-npm-package-license: 3.0.4
 
   /normalize-package-data@8.0.0:
@@ -7953,7 +7953,7 @@ packages:
     engines: {node: ^20.17.0 || >=22.9.0}
     dependencies:
       hosted-git-info: 9.0.2
-      semver: 7.7.3
+      semver: 7.8.6
       validate-npm-package-license: 3.0.4
 
   /normalize-url@8.1.1:
@@ -9297,7 +9297,7 @@ packages:
       p-reduce: 3.0.0
       read-package-up: 12.0.0
       resolve-from: 5.0.0
-      semver: 7.7.3
+      semver: 7.8.6
       semver-diff: 5.0.0
       signale: 1.4.0
       yargs: 18.0.0
@@ -9314,24 +9314,16 @@ packages:
     engines: {node: '>=12'}
     deprecated: Deprecated as the semver package now supports this built-in.
     dependencies:
-      semver: 7.7.3
+      semver: 7.8.6
 
   /semver-regex@4.0.5:
     resolution: {integrity: sha512-hunMQrEy1T6Jr2uEVjrAIqjwWcQTgOAcIM52C8MY1EZSD3DDNft04XzvYKPqjED65bNVVko0YI38nYeEHCX3yw==}
     engines: {node: '>=12'}
 
-  /semver@7.7.3:
-    resolution: {integrity: sha512-SdsKMrI9TdgjdweUSR9MweHA4EJ8YxHn8DFaDisvhVlUOe4BF1tLD7GAj0lIqWVl+dPb/rExr0Btby5loQm20Q==}
+  /semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
-
-  /semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
-    engines: {node: '>=10'}
-    hasBin: true
-    requiresBuild: true
-    dev: false
-    optional: true
 
   /send@1.2.1:
     resolution: {integrity: sha512-1gnZf7DFcoIcajTjTwjwuDjzuz4PPcY2StKPlsGAQ1+YH20IRVrBaXSWmdjowTJ6u8Rc01PoYOGHXfP1mYcZNQ==}
@@ -9380,7 +9372,7 @@ packages:
       detect-libc: 2.1.2
       node-addon-api: 6.1.0
       prebuild-install: 7.1.3
-      semver: 7.7.3
+      semver: 7.8.6
       simple-get: 4.0.1
       tar-fs: 3.1.1
       tunnel-agent: 0.6.0
@@ -9395,7 +9387,7 @@ packages:
     dependencies:
       '@img/colour': 1.1.0
       detect-libc: 2.1.2
-      semver: 7.7.3
+      semver: 7.8.6
     optionalDependencies:
       '@img/sharp-darwin-arm64': 0.34.5
       '@img/sharp-darwin-x64': 0.34.5
@@ -9434,7 +9426,7 @@ packages:
       '@img/colour': 1.1.0
       '@types/node': 20.19.27
       detect-libc: 2.1.2
-      semver: 7.8.5
+      semver: 7.8.6
     optionalDependencies:
       '@img/sharp-darwin-arm64': 0.35.5
       '@img/sharp-darwin-x64': 0.35.5

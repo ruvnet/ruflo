@@ -691,6 +691,8 @@ export const memoryTools: MCPTool[] = [
           backend: await describeBackend(),
           storeTime: `${duration.toFixed(2)}ms`,
           error: result.error,
+          // #2968: acknowledge a write without hiding a backend durability warning.
+          ...(result.persistWarning ? { persistWarning: result.persistWarning } : {}),
           // #3325: why hasEmbedding is false, when the bridge could not embed.
           ...(result.embeddingError ? { embeddingError: result.embeddingError } : {}),
         };
