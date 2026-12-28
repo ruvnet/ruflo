@@ -100,6 +100,7 @@ export class MemoryGraph extends EventEmitter {
     }
     for (const entry of entries) {
       for (const refId of entry.references) {
+        if (refId === entry.id) continue;
         this.addEdge(entry.id, refId, 'reference');
       }
     }

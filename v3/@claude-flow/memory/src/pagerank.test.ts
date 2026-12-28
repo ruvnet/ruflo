@@ -8,7 +8,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { computePageRankScores, _setSublinearCoreForTests } from './pagerank.js';
 import { MemoryGraph } from './memory-graph.js';
-import type { MemoryEntry } from './types.js';
+import type { IMemoryBackend, MemoryEntry } from './types.js';
 
 /** Deterministic LCG so the graphs are reproducible. */
 function rng(seed: number): () => number {
@@ -97,6 +97,29 @@ describe.each(BACKENDS)('computePageRankScores (%s)', (backend, hook) => {
     const bogus = computePageRankScores(4, edges, { teleport: new Map([[99, 1], [1, -5]]) });
     expect(maxErr(bogus.scores, Array.from(uniform.scores))).toBeLessThan(1e-12);
   });
+
+  // Regression: sanitize() is documented ("Drop self-references...") but had
+  // no s===t check, so a self-loop let a node recirculate its own mass and
+  // inflated its score relative to an otherwise-identical node without one.
+  it('drops self-loop edges so they do not inflate a node\'s score', () => {
+    _setSublinearCoreForTests(hook);
+    const edgesNoLoop: Array<[number, number]> = [[0, 1], [1, 2], [2, 0], [2, 3]];
+    const edgesWithLoop: Array<[number, number]> = [...edgesNoLoop, [0, 0]];
+    const withoutLoop = computePageRankScores(4, edgesNoLoop);
+    const withLoop = computePageRankScores(4, edgesWithLoop);
+    expect(maxErr(withLoop.scores, Array.from(withoutLoop.scores))).toBeLessThan(1e-9);
+  });
+
+  it('a self-loop with other dropped edges still sums to 1 and matches the no-self-loop reference', () => {
+    _setSublinearCoreForTests(hook);
+    const n = 500;
+    const edges = randomGraph(n, 3, 7);
+    // Inject self-loops onto a subset of nodes, mixed in with valid edges.
+    const withLoops: Array<[number, number]> = [...edges, [0, 0], [10, 10], [250, 250]];
+    const run = computePageRankScores(n, withLoops);
+    expect(sum(run.scores)).toBeCloseTo(1, 9);
+    expect(maxErr(run.scores, reference(n, edges, 0.85))).toBeLessThan(1e-9);
+  });
 });
 
 describe('MemoryGraph.computePageRank', () => {
@@ -125,5 +148,31 @@ describe('MemoryGraph.computePageRank', () => {
     const got = Array.from({ length: n }, (_, i) => ranks.get(`n${i}`)!);
     expect(sum(got)).toBeCloseTo(1, 12);
     expect(maxErr(got, ref)).toBeLessThan(1e-9);
+  });
+
+  // Regression: buildFromBackend()'s reference-edge loop had no self-id guard
+  // (unlike addSimilarityEdges()'s `if (result.entry.id === entryId) continue;`),
+  // so an entry whose own id appeared in its `references` array produced a
+  // live self-loop edge reaching PageRank unfiltered.
+  it('does not create a self-loop when an entry references its own id', async () => {
+    const n = 20;
+    const entries = Array.from({ length: n }, (_, i) => entry(`n${i}`, i === 0 ? ['n0', 'n1'] : i === 1 ? ['n2'] : []));
+    const backend = { query: async () => entries } as unknown as IMemoryBackend;
+
+    const withSelfRef = new MemoryGraph({ maxNodes: n });
+    await withSelfRef.buildFromBackend(backend);
+    const ranksWithSelfRef = withSelfRef.computePageRank();
+
+    // Same graph, but with the self-reference already removed from the input,
+    // matching what buildFromBackend should produce once the self-loop is dropped.
+    const sanitizedEntries = entries.map((e) => ({ ...e, references: e.references.filter((r) => r !== e.id) }));
+    const backendSanitized = { query: async () => sanitizedEntries } as unknown as IMemoryBackend;
+    const withoutSelfRef = new MemoryGraph({ maxNodes: n });
+    await withoutSelfRef.buildFromBackend(backendSanitized);
+    const ranksWithoutSelfRef = withoutSelfRef.computePageRank();
+
+    for (let i = 0; i < n; i++) {
+      expect(ranksWithSelfRef.get(`n${i}`)).toBeCloseTo(ranksWithoutSelfRef.get(`n${i}`)!, 9);
+    }
   });
 });

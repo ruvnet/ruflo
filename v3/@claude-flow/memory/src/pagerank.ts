@@ -76,6 +76,7 @@ function sanitize(n: number, edges: Iterable<IndexEdge>): Array<[number, number,
     const w = rawW ?? 1;
     if (!Number.isInteger(s) || !Number.isInteger(t) || s < 0 || t < 0 || s >= n || t >= n) continue;
     if (!Number.isFinite(w) || w <= 0) continue;
+    if (s === t) continue;
     clean.push([s, t, w]);
   }
   return clean;
