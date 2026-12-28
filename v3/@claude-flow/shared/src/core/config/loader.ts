@@ -76,10 +76,11 @@ function loadEnvConfig(): Partial<SystemConfig> {
   // Data directory
   if (process.env.CLAUDE_FLOW_DATA_DIR) {
     config.orchestrator = {
-      ...config.orchestrator,
       ...defaultSystemConfig.orchestrator,
+      ...config.orchestrator,
       session: {
         ...defaultSystemConfig.orchestrator.session,
+        ...config.orchestrator?.session,
         dataDir: process.env.CLAUDE_FLOW_DATA_DIR,
       },
     };
@@ -113,11 +114,11 @@ function loadEnvConfig(): Partial<SystemConfig> {
 
   if (process.env.CLAUDE_FLOW_MCP_PORT) {
     config.mcp = {
-      ...config.mcp,
       ...defaultMcp,
+      ...config.mcp,
       transport: {
-        ...config.mcp?.transport,
         ...defaultMcp.transport,
+        ...config.mcp?.transport,
         port: parseInt(process.env.CLAUDE_FLOW_MCP_PORT, 10),
       },
     };
