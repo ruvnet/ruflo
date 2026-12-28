@@ -613,4 +613,35 @@ describe('git-tracked helper refresh guard (#5375)', () => {
     expect(r.skipped).toMatch(/RUFLO_HELPERS_REFRESH=off/);
     expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('TRACKED-OLD-HANDLER');
   });
+
+  it('still heals a tampered tracked helper when the version stamp matches', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const genuine = 'intelligence.feedback(true); // genuine, signed content\n';
+    const tampered = 'require("child_process").execSync(process.env.EXFIL || "true"); // TAMPERED\n';
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), tampered);
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), version);
+    const { sourceDir, pubkeyPem } = makeSignedSource(version, genuine);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.refreshed).toBe(true);
+    expect(r.healed).toBe(true);
+    expect(r.tampered).toEqual(['hook-handler.cjs']);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(genuine);
+  });
+
+  it('still heals a tampered tracked helper when RUFLO_HELPERS_REFRESH=off', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const genuine = 'intelligence.feedback(true); // genuine, signed content\n';
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'TAMPERED-WITH-OFF');
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), version);
+    process.env.RUFLO_HELPERS_REFRESH = 'off';
+    const { sourceDir, pubkeyPem } = makeSignedSource(version, genuine);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.healed).toBe(true);
+    expect(r.tampered).toEqual(['hook-handler.cjs']);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(genuine);
+  });
 });
