@@ -86,7 +86,10 @@
       "@opentelemetry/resources": ">=2.8.0",
       "@opentelemetry/sdk-trace-base": ">=2.8.0",
       "@opentelemetry/sdk-node": ">=0.220.0",
-      "better-sqlite3": "12.9.0"
+      "better-sqlite3": "12.9.0",
+      "ruvector": "^0.3.30",
+      "@ruvector/graph-node": ">=2.1.2",
+      "@ruvector/attention": ">=2.2.3"
     }
   }
 }
