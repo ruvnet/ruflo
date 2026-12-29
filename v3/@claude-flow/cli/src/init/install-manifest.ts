@@ -16,6 +16,7 @@
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isProjectWritePathSafe } from './project-write-guard.js';
 
 export const INSTALL_MANIFEST_PATH = '.claude-flow/install-manifest.json';
 export const INSTALL_MANIFEST_VERSION = 1;
@@ -102,6 +103,8 @@ export class InstallManifestRecorder {
     };
     const target = path.join(this.root, ...INSTALL_MANIFEST_PATH.split('/'));
     try {
+      // The manifest is written even after a failed run; never through a link out of the project.
+      if (!isProjectWritePathSafe(this.root, target)) return;
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
     } catch { /* best-effort: a missing manifest only makes cleanup more conservative */ }

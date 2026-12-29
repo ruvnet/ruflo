@@ -23,6 +23,7 @@ import {
   verifyHelpersManifest, sha256Hex, HELPERS_MANIFEST_FILE, type HelpersManifest,
 } from './helper-signing.js';
 import { ensureCommonJsCompanions } from './helper-companions.js';
+import { isProjectWritePathSafe } from './project-write-guard.js';
 import { verifyInstalledCriticalHelpers } from './helper-integrity.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -556,7 +557,12 @@ export async function autoRefreshHelpersIfStale(
   try {
     const version = opts.versionOverride ?? getInstalledCliVersion();
     const projectDir = path.join(cwd, '.claude', 'helpers');
-    const projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+    // The project may be a cloned repo: refuse a .claude or .claude/helpers
+    // that links out of it, or the lock, temp files and helpers land outside.
+    // (The global ~/.claude/helpers below may legitimately be a link.)
+    const projectResult = isProjectWritePathSafe(cwd, projectDir)
+      ? await refreshOneHelpersDir(projectDir, version, opts)
+      : { refreshed: false, blocked: '.claude/helpers links outside the project — refresh skipped' };
 
     // Global pass — opt-in only; test callers omit alsoRefreshGlobal to avoid
     // touching the developer's real ~/.claude/helpers.

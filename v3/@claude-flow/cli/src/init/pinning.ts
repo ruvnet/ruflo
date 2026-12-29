@@ -13,6 +13,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { projectFs } from './project-write-guard.js';
 import { fileURLToPath } from 'url';
 
 /** `pinned` (default): exact version. `latest`: the floating tag, as before ADR-545. */
@@ -246,16 +247,16 @@ export function renderPinnedBytes(raw: Buffer, channel: ReleaseChannel = 'pinned
 export function copyFilePinned(src: string, dest: string, channel: ReleaseChannel = 'pinned', script = false): void {
   const version = pinnedVersion();
   if (channel !== 'pinned' || !version) {
-    fs.copyFileSync(src, dest);
+    projectFs.copyFileSync(src, dest);
     return;
   }
   const raw = fs.readFileSync(src);
   if (raw.includes(0)) {
-    fs.copyFileSync(src, dest);
+    projectFs.copyFileSync(src, dest);
     return;
   }
   // Package docs name old releases in prose; only floating tags are pinned.
   const { text, changes } = rewriteOurRefs(raw.toString('utf-8'), version, undefined, 'none', script);
-  if (changes.length === 0) fs.copyFileSync(src, dest);
-  else fs.writeFileSync(dest, text, 'utf-8');
+  if (changes.length === 0) projectFs.copyFileSync(src, dest);
+  else projectFs.writeFileSync(dest, text, 'utf-8');
 }
