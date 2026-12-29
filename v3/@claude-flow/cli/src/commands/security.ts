@@ -1119,6 +1119,10 @@ const defendCommand: Command = {
     // Show stats mode
     if (showStats) {
       const stats = await defender.getStats();
+      if (jsonOutput) {
+        output.printJson(stats);
+        return { success: true };
+      }
       output.writeln();
       output.printBox([
         `Detection Count: ${stats.detectionCount}`,
@@ -1144,6 +1148,12 @@ const defendCommand: Command = {
     }
 
     if (!textToScan) {
+      // In JSON mode nothing was scanned, so do not exit 0: a gate that reads
+      // the exit code would otherwise pass input it never saw.
+      if (jsonOutput) {
+        output.printJson({ error: 'no input to scan: pass -i "<text>" or -f <file>' });
+        return { success: false, exitCode: 2, message: 'No input to scan' };
+      }
       output.writeln('Usage: claude-flow security defend -i "<text>" or -f <file>');
       output.writeln();
       output.writeln('Options:');

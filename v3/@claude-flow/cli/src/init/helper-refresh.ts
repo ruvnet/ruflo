@@ -72,11 +72,36 @@ function getHelpersRefreshMode(): HelpersRefreshMode {
   return 'untracked';
 }
 
+/**
+ * The git binary the startup probe runs. On Windows, a bare program name is
+ * looked up in the child's working directory before PATH, and this probe runs
+ * inside whatever project the CLI was started in. Resolve git.exe from
+ * absolute PATH entries instead, so a file in the project is never chosen.
+ * Returns null when no git.exe is found (treated like a missing git).
+ */
+export function resolveGitForProbe(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } },
+): string | null {
+  if (platform !== 'win32') return 'git';
+  const pathValue = env.PATH ?? env.Path ?? Object.entries(env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '';
+  for (const raw of pathValue.split(';')) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir || !path.win32.isAbsolute(dir)) continue;
+    const candidate = path.win32.join(dir, 'git.exe');
+    if (exists(candidate)) return candidate;
+  }
+  return null;
+}
+
 function gitTracksHelpers(cwd: string, helpersDir: string): boolean | null {
   // LC_ALL=C keeps git's "not a git repository" message in English. Treat a
   // missing git binary as "not tracked" so those installs keep refreshing.
-  const env = { ...process.env, LC_ALL: 'C' };
-  const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8', env });
+  const git = resolveGitForProbe();
+  if (git === null) return false;
+  const env = { ...process.env, LC_ALL: 'C', NoDefaultCurrentDirectoryInExePath: '1' };
+  const probe = spawnSync(git, ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8', env });
   if (probe.error) {
     // Missing git binary → not tracked (same as outside a work tree).
     return (probe.error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
@@ -88,7 +113,7 @@ function gitTracksHelpers(cwd: string, helpersDir: string): boolean | null {
   if ((probe.stdout ?? '').trim() !== 'true') return false;
 
   const relative = path.relative(cwd, helpersDir).split(path.sep).join('/');
-  const listed = spawnSync('git', ['ls-files', '-z', '--', relative], { cwd, encoding: 'utf-8', env });
+  const listed = spawnSync(git, ['ls-files', '-z', '--', relative], { cwd, encoding: 'utf-8', env });
   if (listed.error || listed.status !== 0) return null;
   return (listed.stdout ?? '').length > 0;
 }

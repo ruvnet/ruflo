@@ -36,7 +36,11 @@ if (args.includes('list')) {
   const limit = Number(flag('--limit') ?? byDefault);
   const out = JSON.stringify(rows.reverse().slice(0, limit).map(({ value, ...row }) => row), null, 2);
   process.stdout.write(process.env.CUT ? out.slice(0, out.lastIndexOf('}') - 5) + ']' : out);
+} else if (args.includes('export') && process.env.EXPORT) {
+  const entries = rows.reverse().map((r) => ({ key: r.key, namespace: r.namespace, value: JSON.stringify(r.value) }));
+  require('fs').writeFileSync(flag('--output'), JSON.stringify({ schema: 'ruflo-memory-export/v1.1', count: entries.length, entries }));
 } else if (args.includes('retrieve')) {
+  if (process.env.CALLS) require('fs').appendFileSync(process.env.CALLS, flag('--key') + '\\n');
   const row = rows.find((r) => r.key === flag('--key'));
   if (row) process.stdout.write(JSON.stringify(row.value)); else process.exitCode = 1;
 } else process.exitCode = 1;
@@ -119,6 +123,22 @@ console.log('a list of more than 1 MB (6000 rows)');
   const other = Array.from({ length: 6000 }, (_, i) => row('cost-tracking', `note-${i}`, {}));
   const { status, json, stderr } = budgetCheck([budget(1700000000001, 10), ...sessions(1, 5), ...other]);
   check(status === 0 && json?.spent_usd === 5, `read in full (exit ${status}, got $${json?.spent_usd}) ${stderr.trim()}`);
+}
+
+console.log('one memory export instead of a retrieve per session');
+{
+  const calls = join(dir, 'calls.log');
+  writeFileSync(calls, '');
+  const viaExport = budgetCheck(spent125, { EXPORT: '1', CALLS: calls });
+  check(viaExport.json?.spent_usd === 125 && viaExport.json?.sessionCount === 25 && viaExport.status === 1,
+    `export: $125 in 25 sessions, exit 1 (got $${viaExport.json?.spent_usd}, exit ${viaExport.status}) ${viaExport.stderr.trim()}`);
+  const { readFileSync } = await import('node:fs');
+  const sessionReads = () => readFileSync(calls, 'utf8').split('\n').filter((k) => k.startsWith('session-')).length;
+  check(sessionReads() === 0, `no per-session retrieve calls (got ${sessionReads()})`);
+  writeFileSync(calls, '');
+  const fallback = budgetCheck(spent125, { CALLS: calls });
+  check(fallback.json?.spent_usd === 125 && sessionReads() === 25,
+    `without export: falls back to 25 retrieves, same $125 (got $${fallback.json?.spent_usd}, ${sessionReads()})`);
 }
 
 console.log('a list whose JSON is cut off');

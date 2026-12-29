@@ -660,3 +660,20 @@ describe('git-tracked helper refresh guard (#5375)', () => {
     }
   });
 });
+
+describe('resolveGitForProbe', () => {
+  it('uses plain git outside Windows', async () => {
+    const { resolveGitForProbe } = await import('../src/init/helper-refresh.js');
+    expect(resolveGitForProbe('linux', { PATH: '/usr/bin' }, () => false)).toBe('git');
+  });
+
+  it('on Windows, takes git.exe only from absolute PATH entries, never the project', async () => {
+    const { resolveGitForProbe } = await import('../src/init/helper-refresh.js');
+    const seen: string[] = [];
+    const exists = (p: string) => { seen.push(p); return p === 'C:\\Program Files\\Git\\cmd\\git.exe'; };
+    const env = { Path: '.;tools;"C:\\Program Files\\Git\\cmd";C:\\Windows' };
+    expect(resolveGitForProbe('win32', env, exists)).toBe('C:\\Program Files\\Git\\cmd\\git.exe');
+    expect(seen).toEqual(['C:\\Program Files\\Git\\cmd\\git.exe']);
+    expect(resolveGitForProbe('win32', { PATH: '.;relative\\bin' }, () => true)).toBeNull();
+  });
+});
