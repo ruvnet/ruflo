@@ -5,7 +5,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -182,7 +182,10 @@ it('the metaharness pin is an exact version inside the declared peer range', asy
 
 it('no command spawns a bare npx', () => {
   // Call sites go through isolatedNpx() / npxIsolationArgs().
-  for (const file of ['commands/eject.ts', 'commands/init.ts', 'commands/doctor.ts', 'init/own-cli.ts']) {
+  const checks = readdirSync(join(cliRoot, 'src/commands/doctor-checks'))
+    .filter(file => file.endsWith('.ts'))
+    .map(file => `commands/doctor-checks/${file}`);
+  for (const file of ['commands/eject.ts', 'commands/init.ts', 'commands/doctor.ts', ...checks, 'init/own-cli.ts']) {
     const text = readFileSync(join(cliRoot, 'src', file), 'utf-8');
     expect(text, file).not.toMatch(/(?:spawn|exec|runCommand)\w*\(\s*['"`]npx\b/);
   }
