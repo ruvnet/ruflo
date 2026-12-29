@@ -66,6 +66,25 @@ export function assertProjectWritePath(root: string, target: string): void {
   }
 }
 
+/**
+ * {@link assertProjectWritePath} for `dir` and every link already inside it,
+ * for a recursive copy that may land on files planted under `dir`.
+ */
+export function assertProjectTreeWritable(root: string, dir: string): void {
+  assertProjectWritePath(root, dir);
+  const walk = (current: string): void => {
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const child = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) assertProjectWritePath(root, child);
+      else if (entry.isDirectory()) walk(child);
+    }
+  };
+  const stat = lstatOrNull(dir);
+  if (stat?.isDirectory()) walk(dir);
+}
+
 /** Non-throwing form of {@link assertProjectWritePath}. */
 export function isProjectWritePathSafe(root: string, target: string): boolean {
   try { assertProjectWritePath(root, target); return true; } catch { return false; }
@@ -101,7 +120,7 @@ export async function withProjectWriteRoot<T>(
   }
 }
 
-function guard(target: fs.PathLike): void {
+function guard(target: fs.PathLike, tree = false): void {
   const abs = path.resolve(String(target));
   let best: string | null = null;
   for (const root of activeRoots.keys()) {
@@ -109,7 +128,7 @@ function guard(target: fs.PathLike): void {
   }
   if (!best) return;
   try {
-    assertProjectWritePath(best, abs);
+    if (tree) assertProjectTreeWritable(best, abs); else assertProjectWritePath(best, abs);
   } catch (error) {
     activeRoots.get(best)?.refusals.push((error as Error).message);
     throw error;
@@ -139,7 +158,7 @@ export const projectFs = {
     fs.chmodSync(file, mode);
   },
   cpSync(src: string, dest: string, options?: fs.CopySyncOptions): void {
-    guard(dest);
+    guard(dest, true);
     fs.cpSync(src, dest, options);
   },
 };

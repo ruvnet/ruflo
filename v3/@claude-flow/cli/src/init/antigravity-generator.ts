@@ -21,7 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rufloMcpLaunch, type GrokMcpLaunch } from './grok-generator.js';
 import { SKILLS_MAP } from './executor.js';
-import { assertProjectWritePath } from './project-write-guard.js';
+import { assertProjectTreeWritable, assertProjectWritePath } from './project-write-guard.js';
 
 /** Skills copied to .agents/skills/ (agy reads the same SKILL.md format). */
 export const ANTIGRAVITY_SKILLS: readonly string[] = [...SKILLS_MAP.core, ...SKILLS_MAP.ecosystem];
@@ -190,7 +190,7 @@ export function executeAntigravityInit(options: AntigravityInitOptions): Antigra
         const from = path.join(source, name);
         if (!fs.existsSync(path.join(from, 'SKILL.md'))) continue;
         const to = path.join(targetDir, '.agents', 'skills', name);
-        assertProjectWritePath(targetDir, to);
+        assertProjectTreeWritable(targetDir, to);
         if (fs.existsSync(to) && !force) { result.filesSkipped.push(to); continue; }
         result.filesCreated.push(to);
         if (!dryRun) fs.cpSync(from, to, { recursive: true, force: true });

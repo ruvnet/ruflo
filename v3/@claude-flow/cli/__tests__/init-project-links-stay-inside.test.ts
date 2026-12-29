@@ -18,6 +18,10 @@ import { DEFAULT_INIT_OPTIONS, type InitOptions } from '../src/init/types.js';
 import { autoRefreshHelpersIfStale } from '../src/init/helper-refresh.js';
 import { canonicalManifestBytes, sha256Hex } from '../src/init/helper-signing.js';
 import { assertProjectWritePath, isProjectWritePathSafe } from '../src/init/project-write-guard.js';
+import { executeGrokInit } from '../src/init/grok-generator.js';
+import { ANTIGRAVITY_SKILLS, executeAntigravityInit } from '../src/init/antigravity-generator.js';
+import { repinProject } from '../src/init/repin.js';
+import { recordMemoryPackagePath } from '../src/init/memory-package-resolver.js';
 
 let root: string;
 let project: string;
@@ -168,6 +172,58 @@ describe('init does not write through links that leave the project', () => {
     const result = await executeInit(initOptions());
     expect(result.success).toBe(true);
     expect(existsSync(join(project, 'dotclaude', 'settings.json'))).toBe(true);
+  });
+});
+
+describe('other project writers do not follow links out of the project', () => {
+  it('init leaves an outside file alone when the install manifest is a link to it', async () => {
+    mkdirSync(join(project, '.claude-flow'), { recursive: true });
+    symlinkSync(join(outside, 'precious.txt'), join(project, '.claude-flow', 'install-manifest.json'));
+    const before = snapshotOutside();
+    await executeInit(initOptions());
+    expect(snapshotOutside()).toBe(before);
+  });
+
+  it('grok init refuses a .grok that links out of the project', () => {
+    symlinkSync(outside, join(project, '.grok'));
+    const before = snapshotOutside();
+    const result = executeGrokInit({ targetDir: project, force: true, docs: false, homeDir: join(root, 'home') });
+    expect(snapshotOutside()).toBe(before);
+    expect(result.success).toBe(false);
+  });
+
+  it('antigravity init refuses an .agents that links out of the project', () => {
+    symlinkSync(outside, join(project, '.agents'));
+    const before = snapshotOutside();
+    const result = executeAntigravityInit({ targetDir: project, force: true });
+    expect(snapshotOutside()).toBe(before);
+    expect(result.success).toBe(false);
+  });
+
+  it('antigravity init refuses a link planted inside an existing skill directory', () => {
+    const skill = ANTIGRAVITY_SKILLS[0];
+    mkdirSync(join(project, '.agents', 'skills', skill), { recursive: true });
+    symlinkSync(join(outside, 'precious.txt'), join(project, '.agents', 'skills', skill, 'SKILL.md'));
+    const before = snapshotOutside();
+    const result = executeAntigravityInit({ targetDir: project, force: true });
+    expect(snapshotOutside()).toBe(before);
+    expect(result.success).toBe(false);
+  });
+
+  it('repin skips files reached through a .claude that links out of the project', () => {
+    writeFileSync(join(outside, 'settings.json'), '{"x":"npx ruflo@latest mcp start"}\n');
+    symlinkSync(outside, join(project, '.claude'));
+    const before = snapshotOutside();
+    const report = repinProject(project, { version: '9.9.9' });
+    expect(snapshotOutside()).toBe(before);
+    expect(report.files.find((f) => f.file === '.claude/settings.json')?.status).toBe('skipped');
+  });
+
+  it('the memory sidecar is not written through a .claude-flow link (doctor path)', () => {
+    symlinkSync(outside, join(project, '.claude-flow'));
+    const before = snapshotOutside();
+    recordMemoryPackagePath(project, 'doctor');
+    expect(snapshotOutside()).toBe(before);
   });
 });
 

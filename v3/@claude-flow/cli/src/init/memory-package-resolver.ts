@@ -20,7 +20,7 @@
 import { createRequire } from 'module';
 import * as fs from 'fs';
 import * as path from 'path';
-import { projectFs } from './project-write-guard.js';
+import { assertProjectWritePath, projectFs } from './project-write-guard.js';
 
 export const MEMORY_PACKAGE = '@claude-flow/memory';
 /** Project-relative path of the resolver sidecar written by init / doctor --fix. */
@@ -125,6 +125,8 @@ export function recordMemoryPackagePath(
   };
 
   try {
+    // Also reached from `doctor`, outside an init run: check the path explicitly.
+    assertProjectWritePath(targetDir, path.join(targetDir, MEMORY_SIDECAR_REL));
     projectFs.mkdirSync(path.join(targetDir, '.claude-flow'), { recursive: true });
     projectFs.writeFileSync(
       path.join(targetDir, MEMORY_SIDECAR_REL),
