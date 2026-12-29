@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: main
+      allow_unmerged:
+        description: Build a pushed commit that is not on main yet (a leaf must be on npm before the CLI can pin it)
+        required: false
+        type: boolean
+        default: false
       dry_run:
         description: Build, verify and pack only; publish nothing
         required: false
@@ -67,11 +72,16 @@ jobs:
 
       - name: Require a commit that is on main
         shell: bash
+        env:
+          ALLOW_UNMERGED: ${{ inputs.allow_unmerged }}
         run: |
           git fetch --no-tags --quiet origin main
           if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::$(git rev-parse HEAD) is not on main; leaf packages publish only merged code"
-            exit 1
+            if [[ "$ALLOW_UNMERGED" != true ]]; then
+              echo "::error::$(git rev-parse HEAD) is not on main; leaf packages publish only merged code unless allow_unmerged is set"
+              exit 1
+            fi
+            echo "::warning::building $(git rev-parse HEAD), which is not on main (allow_unmerged)"
           fi
           echo "Building $(git rev-parse HEAD)"
 
