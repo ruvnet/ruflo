@@ -51,12 +51,19 @@ class EventSubscription implements IEventSubscription {
   }
 }
 
+type SubscriptionEntry = {
+  filter: IEventFilter;
+  handler: IEventHandler;
+  subscription: EventSubscription;
+};
+
 /**
  * Event bus implementation
  */
 export class EventBus implements IEventBus {
   private handlers = new Map<string, Set<IEventHandler>>();
-  private subscriptions = new Map<string, { filter: IEventFilter; handler: IEventHandler; subscription: EventSubscription }>();
+  private subscriptions = new Map<string, SubscriptionEntry>();
+  private subscriptionsByType = new Map<string, Set<SubscriptionEntry>>();
   private subscriptionId = 0;
 
   emit<T = unknown>(type: string, payload: T, options?: Partial<IEventCreate<T>>): void {
@@ -91,7 +98,16 @@ export class EventBus implements IEventBus {
       this.removeSubscription(id);
     });
 
-    this.subscriptions.set(id, { filter, handler: handler as IEventHandler, subscription });
+    const entry: SubscriptionEntry = { filter, handler: handler as IEventHandler, subscription };
+    this.subscriptions.set(id, entry);
+    for (const type of types) {
+      let typeSubs = this.subscriptionsByType.get(type);
+      if (!typeSubs) {
+        typeSubs = new Set();
+        this.subscriptionsByType.set(type, typeSubs);
+      }
+      typeSubs.add(entry);
+    }
 
     return subscription;
   }
@@ -114,13 +130,26 @@ export class EventBus implements IEventBus {
         this.handlers.delete(type);
       }
     }
+    const typeSubs = this.subscriptionsByType.get(type);
+    if (typeSubs) {
+      for (const sub of typeSubs) {
+        if (sub.handler === handler) {
+          typeSubs.delete(sub);
+        }
+      }
+      if (typeSubs.size === 0) {
+        this.subscriptionsByType.delete(type);
+      }
+    }
   }
 
   removeAllListeners(type?: string): void {
     if (type) {
       this.handlers.delete(type);
+      this.subscriptionsByType.delete(type);
     } else {
       this.handlers.clear();
+      this.subscriptionsByType.clear();
     }
   }
 
@@ -146,26 +175,32 @@ export class EventBus implements IEventBus {
     };
   }
 
+  private getActiveHandlers(eventType: string): Set<IEventHandler> {
+    const activeHandlers = new Set<IEventHandler>();
+
+    const collectActive = (type: string): void => {
+      const registeredHandlers = this.handlers.get(type);
+      const typeSubs = this.subscriptionsByType.get(type);
+      if (!registeredHandlers || !typeSubs) {
+        return;
+      }
+      for (const sub of typeSubs) {
+        if (sub.subscription.isActive() && registeredHandlers.has(sub.handler)) {
+          activeHandlers.add(sub.handler);
+        }
+      }
+    };
+
+    collectActive(eventType);
+    if (eventType !== '*') {
+      collectActive('*');
+    }
+
+    return activeHandlers;
+  }
+
   private dispatchEvent<T>(event: IEvent<T>): void {
-    // Get handlers for specific type
-    const typeHandlers = this.handlers.get(event.type);
-
-    // Get wildcard handlers
-    const wildcardHandlers = this.handlers.get('*');
-
-    const allHandlers = new Set<IEventHandler>();
-
-    if (typeHandlers) {
-      for (const handler of typeHandlers) {
-        allHandlers.add(handler);
-      }
-    }
-
-    if (wildcardHandlers) {
-      for (const handler of wildcardHandlers) {
-        allHandlers.add(handler);
-      }
-    }
+    const allHandlers = this.getActiveHandlers(event.type);
 
     for (const handler of allHandlers) {
       try {
@@ -182,22 +217,7 @@ export class EventBus implements IEventBus {
   }
 
   private async dispatchEventAsync<T>(event: IEvent<T>): Promise<void> {
-    const typeHandlers = this.handlers.get(event.type);
-    const wildcardHandlers = this.handlers.get('*');
-
-    const allHandlers = new Set<IEventHandler>();
-
-    if (typeHandlers) {
-      for (const handler of typeHandlers) {
-        allHandlers.add(handler);
-      }
-    }
-
-    if (wildcardHandlers) {
-      for (const handler of wildcardHandlers) {
-        allHandlers.add(handler);
-      }
-    }
+    const allHandlers = this.getActiveHandlers(event.type);
 
     const promises = Array.from(allHandlers).map(async (handler) => {
       try {
@@ -220,6 +240,13 @@ export class EventBus implements IEventBus {
           handlers.delete(sub.handler);
           if (handlers.size === 0) {
             this.handlers.delete(type);
+          }
+        }
+        const typeSubs = this.subscriptionsByType.get(type);
+        if (typeSubs) {
+          typeSubs.delete(sub);
+          if (typeSubs.size === 0) {
+            this.subscriptionsByType.delete(type);
           }
         }
       }
