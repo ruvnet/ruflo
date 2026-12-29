@@ -2,6 +2,13 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.3 — 2026-12-29
+- fix: hook stdin is decoded as one UTF-8 stream, so a character split across reads no longer corrupts a post-edit path (#5475, closes #5473).
+- fix: post-edit records Codex apply_patch edits that carry the patch in tool_input.command (#5472, closes #5469).
+
+## 0.3.2 — 2026-12-29
+- fix: the MCP launcher uses a project-local CLI copy only when RUFLO_MCP_TRUST_PROJECT_CLI=1; otherwise it runs the published CLI from an isolated directory.
+
 ## 0.3.0 — 2026-12-07
 - feat: Google Antigravity CLI (agy) host — ruflo init --antigravity (#5295).
 

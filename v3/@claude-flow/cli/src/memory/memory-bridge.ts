@@ -2980,7 +2980,7 @@ export async function bridgeRecordFeedback(options: {
   // root lead session (0 = lead, 1+ = subagent). Both undefined for top-level work.
   parentAgentId?: string;
   depth?: number;
-}): Promise<{ success: boolean; controller: string; updated: number } | null> {
+}): Promise<{ success: boolean; controller: string; updated: number; stored: boolean } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeRecordFeedback(options));
   const patterns = validateFeedbackPatterns(options.patterns);
   const registry = await getRegistry(options.dbPath);
@@ -3083,19 +3083,29 @@ export async function bridgeRecordFeedback(options: {
     }
 
     // Always store feedback as a memory entry for retrieval (ensures it persists)
-    const storeResult = await bridgeStoreEntry({
-      key: `feedback-${options.taskId}`,
-      value: JSON.stringify(options),
-      namespace: 'feedback',
-      tags: [options.success ? 'success' : 'failure', options.agent || 'unknown'],
-      dbPath: options.dbPath,
-    });
-    if (storeResult?.success) {
+    let stored = false;
+    try {
+      const storeResult = await bridgeStoreEntry({
+        key: `feedback-${options.taskId}`,
+        value: JSON.stringify(options),
+        namespace: 'feedback',
+        tags: [options.success ? 'success' : 'failure', options.agent || 'unknown'],
+        dbPath: options.dbPath,
+      });
+      stored = storeResult?.success === true;
+    } catch {
+      // A thrown store is a refused store. It must not erase controllers
+      // that already accepted the feedback above.
+    }
+    if (stored) {
       controller = controller === 'none' ? 'bridge-store' : `${controller}+bridge-store`;
       updated++;
     }
 
-    return { success: true, controller, updated };
+    // #5474: success means a controller actually accepted the feedback.
+    // `stored` is separate so a caller that needs the feedback entry itself
+    // can tell a trajectory-only recording from a persisted one.
+    return { success: updated > 0, controller, updated, stored };
   } catch {
     return null;
   }

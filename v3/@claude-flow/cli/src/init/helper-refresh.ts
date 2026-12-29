@@ -24,6 +24,7 @@ import {
   verifyHelpersManifest, sha256Hex, HELPERS_MANIFEST_FILE, type HelpersManifest,
 } from './helper-signing.js';
 import { ensureCommonJsCompanions } from './helper-companions.js';
+import { isProjectWritePathSafe } from './project-write-guard.js';
 import { verifyInstalledCriticalHelpers } from './helper-integrity.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,8 +73,14 @@ function getHelpersRefreshMode(): HelpersRefreshMode {
 }
 
 function gitTracksHelpers(cwd: string, helpersDir: string): boolean | null {
-  const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8' });
-  if (probe.error) return null;
+  // LC_ALL=C keeps git's "not a git repository" message in English. Treat a
+  // missing git binary as "not tracked" so those installs keep refreshing.
+  const env = { ...process.env, LC_ALL: 'C' };
+  const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8', env });
+  if (probe.error) {
+    // Missing git binary → not tracked (same as outside a work tree).
+    return (probe.error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
+  }
   if (probe.status !== 0) {
     // Outside a git work tree the refresh keeps its previous behaviour.
     return /not a git repository/i.test(probe.stderr ?? '') ? false : null;
@@ -81,7 +88,7 @@ function gitTracksHelpers(cwd: string, helpersDir: string): boolean | null {
   if ((probe.stdout ?? '').trim() !== 'true') return false;
 
   const relative = path.relative(cwd, helpersDir).split(path.sep).join('/');
-  const listed = spawnSync('git', ['ls-files', '-z', '--', relative], { cwd, encoding: 'utf-8' });
+  const listed = spawnSync('git', ['ls-files', '-z', '--', relative], { cwd, encoding: 'utf-8', env });
   if (listed.error || listed.status !== 0) return null;
   return (listed.stdout ?? '').length > 0;
 }
@@ -592,30 +599,47 @@ export async function autoRefreshHelpersIfStale(
   try {
     const version = opts.versionOverride ?? getInstalledCliVersion();
     const projectDir = path.join(cwd, '.claude', 'helpers');
-
     const mode = getHelpersRefreshMode();
-    let skipReason: string | undefined;
-    if (mode === 'off') {
-      skipReason = 'helper refresh disabled by RUFLO_HELPERS_REFRESH=off';
-    } else if (mode === 'untracked') {
-      const trackedByGit = gitTracksHelpers(cwd, projectDir);
-      if (trackedByGit === null) {
-        skipReason = 'git could not report whether the project helpers are tracked';
-      } else if (trackedByGit) {
-        skipReason = 'project helpers are tracked by git (set RUFLO_HELPERS_REFRESH=always to refresh)';
-      }
-    }
-
     let projectResult: RefreshResult;
-    if (skipReason) {
-      // #3565 tamper healing must not be bypassed by a suppressed version
-      // refresh: still verify a same-version stamp and heal if tampered.
-      projectResult = await refreshOneHelpersDir(projectDir, version, opts, true);
-      if (!projectResult.refreshed && !projectResult.blocked && !projectResult.tampered?.length) {
-        projectResult = { ...projectResult, skipped: skipReason };
-      }
+
+    // The project may be a cloned repo: refuse a .claude or .claude/helpers
+    // that links out of it, or the lock, temp files and helpers land outside.
+    // (The global ~/.claude/helpers below may legitimately be a link.)
+    if (!isProjectWritePathSafe(cwd, projectDir)) {
+      projectResult = { refreshed: false, blocked: '.claude/helpers links outside the project — refresh skipped' };
+    } else if (!fs.existsSync(path.join(projectDir, 'hook-handler.cjs'))) {
+      projectResult = { refreshed: false };
     } else {
-      projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+      let skipReason: string | undefined;
+      if (mode === 'off') {
+        skipReason = 'helper refresh disabled by RUFLO_HELPERS_REFRESH=off';
+      } else if (mode === 'untracked') {
+        // Only probe git when the project actually has a stale stamp: the
+        // probe costs two git processes and most CLI startups are up to date.
+        let stampMatches = false;
+        try {
+          stampMatches = fs.readFileSync(path.join(projectDir, HELPERS_STAMP_FILE), 'utf-8').trim() === version;
+        } catch { /* unstamped: stale */ }
+        if (!stampMatches) {
+          const trackedByGit = gitTracksHelpers(cwd, projectDir);
+          if (trackedByGit === null) {
+            skipReason = 'git could not report whether the project helpers are tracked';
+          } else if (trackedByGit) {
+            skipReason = 'project helpers are tracked by git (set RUFLO_HELPERS_REFRESH=always to refresh)';
+          }
+        }
+      }
+
+      if (skipReason) {
+        // #3565 tamper healing must not be bypassed by a suppressed version
+        // refresh: still verify a same-version stamp and heal if tampered.
+        projectResult = await refreshOneHelpersDir(projectDir, version, opts, true);
+        if (!projectResult.refreshed && !projectResult.blocked && !projectResult.tampered?.length) {
+          projectResult = { ...projectResult, skipped: skipReason };
+        }
+      } else {
+        projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+      }
     }
 
     // Global pass — opt-in only; test callers omit alsoRefreshGlobal to avoid

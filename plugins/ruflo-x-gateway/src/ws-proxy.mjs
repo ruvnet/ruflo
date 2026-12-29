@@ -6,7 +6,12 @@ export const activeConnections = () => active;
 export function attachWsProxy(server, relayUrl, paths = ['/', '/relay']) {
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_PAYLOAD });
   server.on('upgrade', (req, socket, head) => {
-    const path = new URL(req.url, 'http://x').pathname;
+    // This is a plain event listener: anything thrown here is an uncaught exception that stops
+    // the process. A client reset while the upstream connects emits 'error' on the raw socket.
+    socket.on('error', () => {});
+    let path = null;
+    try { path = new URL(String(req.url || '/'), 'http://x').pathname; } catch { /* unparseable target */ }
+    if (path === null) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
     if (!paths.includes(path)) { socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
     if (active >= MAX_CONN) { socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n'); socket.destroy(); return; }
     const up = new WebSocket(relayUrl, { perMessageDeflate: false, maxPayload: MAX_PAYLOAD });

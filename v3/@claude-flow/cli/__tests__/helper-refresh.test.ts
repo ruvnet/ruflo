@@ -644,4 +644,19 @@ describe('git-tracked helper refresh guard (#5375)', () => {
     expect(r.tampered).toEqual(['hook-handler.cjs']);
     expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(genuine);
   });
+
+  it('refreshes when git is not installed', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+    const originalPath = process.env.PATH;
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'ruflo-no-git-'));
+    try {
+      const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+      expect(r.refreshed).toBe(true);
+      expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toMatch(/toolFailed/);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  });
 });
