@@ -74,8 +74,8 @@ importers:
         specifier: ^0.43.0
         version: 0.43.0
       agentic-flow:
-        specifier: ^2.0.14
-        version: 2.0.14(@types/node@20.19.27)
+        specifier: ^3.0.0
+        version: 3.0.0(@types/node@20.19.27)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
