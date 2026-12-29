@@ -1015,7 +1015,7 @@ export const memoryTools: MCPTool[] = [
           ...scopeInfo,
           ...(scopeInfo.scope ? { namespace } : {}),
           searchTime: `${duration.toFixed(2)}ms`,
-          backend: 'HNSW + sql.js',
+          backend: await describeBackend(),
           ...(result.embeddingBackend === 'mock' ? { warning: MOCK_EMBEDDING_WARNING } : {}),
           ...(smartFallbackReason ? { smartFallback: smartFallbackReason } : {}),
         };

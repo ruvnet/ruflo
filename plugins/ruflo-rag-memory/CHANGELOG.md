@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.9 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.3.8 — 2026-11-04
 - fix: `memory-search` asks `agentdb_context-synthesize` only for a question about how earlier tasks went. It summarizes validated task episodes, not documents (#4691, thanks @sparkling)
 

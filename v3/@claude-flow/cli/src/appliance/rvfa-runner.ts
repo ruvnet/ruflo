@@ -151,9 +151,10 @@ export class RvfaRunner {
       const args = [...this.header.boot.args];
       if (options.mode === 'mcp') args.push('--mcp', '--transport', 'stdio');
 
-      return spawnAsync(this.header.boot.entrypoint || 'node', [entryFile, ...args], {
+      const result = await spawnAsync(this.header.boot.entrypoint || 'node', [entryFile, ...args], {
         cwd: workDir, env, verbose: options.verbose,
       });
+      return result;
     } finally {
       await cleanup(workDir);
     }
@@ -200,7 +201,8 @@ export class RvfaRunner {
         return { ...build, stderr: `Docker build failed:\n${build.stderr}` };
       }
 
-      return spawnAsync('docker', ['run', '--rm', ...envFlags, imageName], { verbose: options.verbose });
+      const result = await spawnAsync('docker', ['run', '--rm', ...envFlags, imageName], { verbose: options.verbose });
+      return result;
     } finally {
       await cleanup(workDir);
     }
@@ -235,10 +237,11 @@ export class RvfaRunner {
     try {
       await mkdir(workDir, { recursive: true });
       await writeFile(join(workDir, 'verify.js'), verifyPayload);
-      return spawnAsync('node', [join(workDir, 'verify.js')], {
+      const result = await spawnAsync('node', [join(workDir, 'verify.js')], {
         cwd: workDir, verbose: options.verbose,
         env: { RVFA_APPLIANCE_NAME: this.header.name, RVFA_APPLIANCE_VERSION: this.header.appVersion },
       });
+      return result;
     } finally {
       await cleanup(workDir);
     }

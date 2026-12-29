@@ -2,6 +2,12 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.4 — 2026-12-29
+- fix: a malformed request path, Host header or MCP body gets a 4xx answer instead of stopping the server.
+
+## 0.11.3 — 2026-12-29
+- chore: the gateway server locks hono 4.13.28.
+
 ## 0.11.2 — 2026-12-06
 - fix: the lockfile moves `minimatch` to 11.0.10 (GHSA-3924-r96c-gp9w, low). No code change.
 
