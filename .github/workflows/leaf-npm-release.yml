@@ -165,10 +165,19 @@ jobs:
         run: |
           out="$RUNNER_TEMP/pack"
           mkdir -p "$out"
-          (cd "$PKG_DIR" && npm pack --ignore-scripts --json --pack-destination "$out") >"$out/pack.json"
-          archive="$out/$(node -e 'console.log(require(process.argv[1])[0].filename)' "$out/pack.json")"
-          integrity="$(node -e 'console.log(require(process.argv[1])[0].integrity)' "$out/pack.json")"
+          # Read the archive from disk, not npm's stdout: package tooling can print
+          # lines there ahead of the JSON.
+          (cd "$PKG_DIR" && npm pack --ignore-scripts --pack-destination "$out") >"$out/pack.log"
+          shopt -s nullglob
+          archives=("$out"/*.tgz)
+          if [[ "${#archives[@]}" -ne 1 ]]; then
+            echo "::error::expected one archive in $out, found ${#archives[@]}"
+            cat "$out/pack.log"
+            exit 1
+          fi
+          archive="${archives[0]}"
           test -s "$archive"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | base64 -w0)"
           tar -tzf "$archive" >"$out/files.txt"
           echo "$(wc -l <"$out/files.txt") files in $(basename "$archive")"
           # Local state that has leaked into published tarballs before.
