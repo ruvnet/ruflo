@@ -23,6 +23,8 @@ import { classifyEntry, matchesAllowlist, programName, resolveCommand } from './
 
 const execFileAsync = promisify(execFile);
 
+import { readOnlyViolation } from './read-only-policy.js';
+
 export interface ExecutorConfig {
   /**
    * Allowed commands (allowlist).
@@ -65,6 +67,14 @@ export interface ExecutorConfig {
    * Default: false
    */
   allowSudo?: boolean;
+
+  /**
+   * Read-only mode. Every call must match a read-only argument policy
+   * (see read-only-policy.ts), commands without a policy are refused, and
+   * allowCommand() cannot widen the allowlist.
+   * Default: false
+   */
+  readOnly?: boolean;
 }
 
 export interface ExecutionResult {
@@ -173,6 +183,7 @@ export class SafeExecutor {
       cwd: config.cwd ?? process.cwd(),
       env: config.env ?? process.env,
       allowSudo: config.allowSudo ?? false,
+      readOnly: config.readOnly ?? false,
     };
 
     // Compile blocked patterns for performance
@@ -322,6 +333,19 @@ export class SafeExecutor {
   }
 
   /**
+   * In read-only mode, refuses any call that is not on the read-only policy.
+   *
+   * @throws SafeExecutorError with code READ_ONLY_VIOLATION
+   */
+  private validateReadOnly(command: string, args: string[]): void {
+    if (!this.config.readOnly) return;
+    const reason = readOnlyViolation(programName(command), args);
+    if (reason !== null) {
+      throw new SafeExecutorError(reason, 'READ_ONLY_VIOLATION', command, args);
+    }
+  }
+
+  /**
    * Sanitizes a single argument.
    *
    * @param arg - Argument to sanitize
@@ -353,6 +377,7 @@ export class SafeExecutor {
 
     // Validate arguments
     this.validateArguments(args);
+    this.validateReadOnly(command, args);
 
     const executable = this.resolveExecutable(command, args);
 
@@ -422,6 +447,7 @@ export class SafeExecutor {
 
     // Validate arguments
     this.validateArguments(args);
+    this.validateReadOnly(command, args);
 
     const executable = this.resolveExecutable(command, args);
 
@@ -481,6 +507,14 @@ export class SafeExecutor {
    * @param command - Command to add
    */
   allowCommand(command: string): void {
+    if (this.config.readOnly) {
+      throw new SafeExecutorError(
+        `Cannot widen the allowlist of a read-only executor: ${command}`,
+        'READ_ONLY_VIOLATION',
+        command
+      );
+    }
+
     this.assertValidEntry(command);
 
     if (DANGEROUS_COMMANDS.includes(programName(command))) {
@@ -556,11 +590,16 @@ export function createCliExecutor(): SafeExecutor {
 
 /**
  * Factory function to create a read-only executor.
- * Only allows commands that read without modifying.
+ * Only allows commands that read without modifying: each call must match the
+ * argument policy in read-only-policy.ts (e.g. `find` without -delete/-exec,
+ * `git` read subcommands only), and the allowlist cannot be widened.
  *
+ * @param options - Optional working directory and environment
  * @returns Configured SafeExecutor for read operations
  */
-export function createReadOnlyExecutor(): SafeExecutor {
+export function createReadOnlyExecutor(
+  options: Pick<ExecutorConfig, 'cwd' | 'env'> = {},
+): SafeExecutor {
   return new SafeExecutor({
     allowedCommands: [
       'git',
@@ -574,5 +613,8 @@ export function createReadOnlyExecutor(): SafeExecutor {
       'echo',
     ],
     timeout: 10000,
+    readOnly: true,
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
   });
 }
