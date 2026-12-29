@@ -96,6 +96,9 @@ export async function createAiTeamService({ store, vectorMemory, verifyToken, po
   const jwksUri = process.env.RUFLO_AI_TEAM_OAUTH_JWKS_URI || `${issuer}/.well-known/jwks.json`;
   const authConfig = { issuer, audience, jwksUri };
   const metadataUrl = `${publicUrl}/.well-known/oauth-protected-resource/mcp`;
+  // Every challenge names the whole team family: a client that re-authorizes for one scope
+  // would otherwise swap its token for a narrower one and lose the scopes it already had.
+  const ALL_TEAM_SCOPES = Object.values(SCOPES).join(' ');
 
   const buildMcp = (auth) => {
     const mcp = new McpServer({ name: 'ruflo-ai-team', version: VERSION }, { capabilities: { tools: {}, resources: {}, prompts: {} } });
@@ -188,7 +191,7 @@ export async function createAiTeamService({ store, vectorMemory, verifyToken, po
     if(url.pathname==='/mcp'&&req.method==='GET')return res.writeHead(405,{'allow':'POST, OPTIONS','content-type':'application/json'}).end('{"error":"method_not_allowed"}');
     if(url.pathname!=='/health'&&!(url.pathname==='/mcp'&&req.method==='POST')&&tooMany(res,clientKey(req)))return;
     if(url.pathname==='/health')return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({ok:true,service:'ruflo-ai-team',version:VERSION}));
-    if(url.pathname==='/.well-known/oauth-protected-resource/mcp'||url.pathname==='/.well-known/oauth-protected-resource')return res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(protectedResourceMetadata({resource:url.pathname.endsWith('/mcp')?`${publicUrl}/mcp`:publicUrl,issuer})));
+    if(url.pathname==='/.well-known/oauth-protected-resource/mcp'||url.pathname==='/.well-known/oauth-protected-resource')return res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(protectedResourceMetadata({resource:`${publicUrl}/mcp`,issuer})));
     if(req.method==='GET'&&url.pathname==='/privacy')return res.writeHead(200,{'content-type':'text/html;charset=utf-8'}).end(privacyPage());
     if(req.method==='GET'&&url.pathname==='/terms')return res.writeHead(200,{'content-type':'text/html;charset=utf-8'}).end(termsPage());
     if(req.method==='GET'&&url.pathname==='/support')return res.writeHead(200,{'content-type':'text/html;charset=utf-8'}).end(supportPage());
@@ -207,9 +210,9 @@ export async function createAiTeamService({ store, vectorMemory, verifyToken, po
     let auth=await authenticate(req,authConfig,verifyToken);
     if(auth.mode==='denied'&&(publicDiscovery.has(parsed?.method)||publicUiRead))auth={mode:'anonymous',scopes:[]};
     if(auth.mode!=='oauth'&&tooMany(res,clientKey(req)))return;
-    if(auth.mode==='denied')return res.writeHead(401,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:auth.error,description:auth.description,scope:SCOPES.read})}).end(JSON.stringify({error:auth.error,error_description:auth.description}));
-    if(needsAuth&&auth.mode!=='oauth'){const scope=called?TOOL_SCOPES[called]:SCOPES.read;return res.writeHead(401,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:'invalid_token',description:'OAuth authorization is required for tenant data',scope})}).end(JSON.stringify({error:'invalid_token'}));}
-    if(called&&TOOL_SCOPES[called]&&!hasScope(auth,TOOL_SCOPES[called]))return res.writeHead(403,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:'insufficient_scope',description:`${TOOL_SCOPES[called]} is required`,scope:TOOL_SCOPES[called]})}).end(JSON.stringify({error:'insufficient_scope'}));
+    if(auth.mode==='denied')return res.writeHead(401,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:auth.error,description:auth.description,scope:ALL_TEAM_SCOPES})}).end(JSON.stringify({error:auth.error,error_description:auth.description}));
+    if(needsAuth&&auth.mode!=='oauth'){const scope=ALL_TEAM_SCOPES;return res.writeHead(401,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:'invalid_token',description:'OAuth authorization is required for tenant data',scope})}).end(JSON.stringify({error:'invalid_token'}));}
+    if(called&&TOOL_SCOPES[called]&&!hasScope(auth,TOOL_SCOPES[called]))return res.writeHead(403,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:'insufficient_scope',description:`${TOOL_SCOPES[called]} is required`,scope:ALL_TEAM_SCOPES})}).end(JSON.stringify({error:'insufficient_scope'}));
     const mcp=buildMcp(auth); const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined}); res.on('close',()=>{transport.close();mcp.close();}); await mcp.connect(transport); return transport.handleRequest(req,res,parsed);
   }));
   return {server,store,vectorMemory,listen:(p=port??Number(process.env.PORT||8080))=>new Promise(r=>server.listen(p,()=>r(server.address().port)))};
