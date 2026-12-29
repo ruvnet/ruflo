@@ -19,7 +19,7 @@
 
 import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
-import * as path from 'path';
+import { classifyEntry, matchesAllowlist, programName, resolveCommand } from './command-resolver.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -166,7 +166,7 @@ export class SafeExecutor {
 
   constructor(config: ExecutorConfig) {
     this.config = {
-      allowedCommands: config.allowedCommands,
+      allowedCommands: [...config.allowedCommands],
       blockedPatterns: config.blockedPatterns ?? DEFAULT_BLOCKED_PATTERNS,
       timeout: config.timeout ?? 30000,
       maxBuffer: config.maxBuffer ?? 10 * 1024 * 1024, // 10MB
@@ -201,9 +201,15 @@ export class SafeExecutor {
       );
     }
 
+    // Entries must be bare names or absolute paths; a relative path would
+    // name a different file depending on the working directory.
+    for (const entry of this.config.allowedCommands) {
+      this.assertValidEntry(entry);
+    }
+
     // Check for dangerous commands in allowlist
     const dangerousAllowed = this.config.allowedCommands.filter(
-      cmd => DANGEROUS_COMMANDS.includes(path.basename(cmd))
+      cmd => DANGEROUS_COMMANDS.includes(programName(cmd))
     );
 
     if (dangerousAllowed.length > 0) {
@@ -221,15 +227,9 @@ export class SafeExecutor {
    * @throws SafeExecutorError if command is not allowed
    */
   private validateCommand(command: string): void {
-    const basename = path.basename(command);
-
-    // Check if command is allowed
-    const isAllowed = this.config.allowedCommands.some(allowed => {
-      const allowedBasename = path.basename(allowed);
-      return command === allowed || basename === allowedBasename;
-    });
-
-    if (!isAllowed) {
+    // Bare names match bare entries; paths match only identical absolute
+    // entries. A path is never accepted on the strength of its basename.
+    if (!matchesAllowlist(command, this.config.allowedCommands)) {
       throw new SafeExecutorError(
         `Command not in allowlist: ${command}`,
         'COMMAND_NOT_ALLOWED',
@@ -238,11 +238,43 @@ export class SafeExecutor {
     }
 
     // Check for sudo
-    if (!this.config.allowSudo && (command === 'sudo' || basename === 'sudo')) {
+    if (!this.config.allowSudo && programName(command) === 'sudo') {
       throw new SafeExecutorError(
         'Sudo commands are not allowed',
         'SUDO_NOT_ALLOWED',
         command
+      );
+    }
+  }
+
+  /**
+   * Resolves an allowlisted command to the absolute file to run, using only
+   * trusted PATH entries (absolute, outside the working directory). Running
+   * the resolved path stops the OS from searching the working directory or
+   * a project-controlled PATH entry itself.
+   */
+  private resolveExecutable(command: string, args: string[]): string {
+    const resolved = resolveCommand(command, {
+      cwd: this.config.cwd,
+      env: this.config.env,
+    });
+    if (!resolved) {
+      throw new SafeExecutorError(
+        `Command not found in trusted PATH: ${command}`,
+        'COMMAND_NOT_FOUND',
+        command,
+        args
+      );
+    }
+    return resolved;
+  }
+
+  private assertValidEntry(entry: string): void {
+    if (classifyEntry(entry) === 'invalid') {
+      throw new SafeExecutorError(
+        `Allowlist entries must be a bare command name or an absolute path: ${entry}`,
+        'INVALID_ALLOWLIST_ENTRY',
+        entry
       );
     }
   }
@@ -322,9 +354,11 @@ export class SafeExecutor {
     // Validate arguments
     this.validateArguments(args);
 
+    const executable = this.resolveExecutable(command, args);
+
     try {
       // Execute command WITHOUT shell
-      const { stdout, stderr } = await execFileAsync(command, args, {
+      const { stdout, stderr } = await execFileAsync(executable, args, {
         cwd: this.config.cwd,
         env: this.config.env,
         timeout: this.config.timeout,
@@ -389,8 +423,10 @@ export class SafeExecutor {
     // Validate arguments
     this.validateArguments(args);
 
+    const executable = this.resolveExecutable(command, args);
+
     // Spawn process WITHOUT shell
-    const childProcess = spawn(command, args, {
+    const childProcess = spawn(executable, args, {
       cwd: this.config.cwd,
       env: this.config.env,
       timeout: this.config.timeout,
@@ -445,9 +481,9 @@ export class SafeExecutor {
    * @param command - Command to add
    */
   allowCommand(command: string): void {
-    const basename = path.basename(command);
+    this.assertValidEntry(command);
 
-    if (DANGEROUS_COMMANDS.includes(basename)) {
+    if (DANGEROUS_COMMANDS.includes(programName(command))) {
       throw new SafeExecutorError(
         `Cannot allow dangerous command: ${command}`,
         'DANGEROUS_COMMAND'
@@ -466,11 +502,7 @@ export class SafeExecutor {
    * @returns True if command is allowed
    */
   isCommandAllowed(command: string): boolean {
-    const basename = path.basename(command);
-    return this.config.allowedCommands.some(allowed => {
-      const allowedBasename = path.basename(allowed);
-      return command === allowed || basename === allowedBasename;
-    });
+    return matchesAllowlist(command, this.config.allowedCommands);
   }
 
   /**
