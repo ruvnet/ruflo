@@ -55,6 +55,9 @@ jobs:
     name: Publish @claude-flow/${{ inputs.package }}
     if: github.actor == 'ruvnet'
     runs-on: ubuntu-latest
+    # The npm trusted publishers name this environment, which only main may deploy
+    # to, so a workflow edited on another branch cannot obtain a publish token.
+    environment: npm-release
     # id-token lets npm authenticate over OIDC and mint the provenance attestation.
     permissions:
       contents: read
@@ -213,9 +216,10 @@ jobs:
           # Node 22 ships npm 10, which cannot publish or move dist-tags over OIDC.
           npm install -g npm@11.21.0
           npm --version
-          candidate_tag="release-${VERSION//./-}"
-
-          npm publish "$ARCHIVE" --provenance --ignore-scripts --access public --tag "$candidate_tag"
+          # Publishers created with `npm trust` allow publish only, not dist-tag
+          # changes, so publish straight to latest; npm attaches provenance to every
+          # OIDC publish, and the checks below confirm it for this exact archive.
+          npm publish "$ARCHIVE" --provenance --ignore-scripts --access public --tag latest
 
           # The upload is acknowledged before the version is readable. Wait for the
           # registry to serve exactly the verified archive.
@@ -248,13 +252,9 @@ jobs:
             sleep 10
           done
           if [[ "$attested" != true ]]; then
-            echo "::error::${PACKAGE}@${VERSION} has no matching SLSA provenance; left on ${candidate_tag}, not promoted to latest"
+            echo "::error::${PACKAGE}@${VERSION} is published but has no matching SLSA provenance; deprecate it and investigate"
             exit 1
           fi
-
-          # Only latest moves (ADR-513: alpha and v3alpha stay frozen).
-          npm dist-tag add "${PACKAGE}@${VERSION}" latest
-          npm dist-tag rm "$PACKAGE" "$candidate_tag" >/dev/null 2>&1 || true
 
           for attempt in {1..60}; do
             latest="$(curl -fsS --max-time 30 -H 'Cache-Control: no-cache' \
