@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import type { InitOptions, InitResult, PlatformInfo } from './types.js';
 import { detectPlatform, DEFAULT_INIT_OPTIONS } from './types.js';
-import { generateSettingsJson, generateSettings } from './settings-generator.js';
+import { generateSettingsJson, generateSettings, addRufloAskRules } from './settings-generator.js';
 import { generateMCPJson } from './mcp-generator.js';
 import { generateStatuslineScript, generateStatuslineHook } from './statusline-generator.js';
 import {
@@ -473,6 +473,12 @@ export function mergeSettingsForUpgrade(
   );
 
   const merged = { ...existing };
+  // Keep the shell/code-running MCP tools behind a prompt for settings that
+  // carry the ruflo wildcard allow. User entries are preserved.
+  if (existing.permissions && typeof existing.permissions === 'object' && !Array.isArray(existing.permissions)) {
+    const permissions = { ...(existing.permissions as Record<string, any>) };
+    if (addRufloAskRules(permissions)) merged.permissions = permissions;
+  }
   // User-level settings (~/.claude/settings.json) apply to every opened
   // project, so their helper commands never look inside the project.
   const scope = helperScopeFor(targetDir);
@@ -1146,6 +1152,7 @@ async function writeSettings(
           existing.permissions.allow = [...existingAllow, ...newRules];
           merged = true;
         }
+        if (addRufloAskRules(existing.permissions)) merged = true;
       }
 
       if (merged) {
