@@ -106,15 +106,15 @@
     "@ruvector/router": "^0.1.31",
     "@ruvector/router-linux-x64-gnu": "^0.1.31",
     "@ruvector/sona": "^0.1.11",
-    "agentdb": "^3.3.0",
-    "agentic-flow": "^3.0.0",
+    "agentdb": "^3.10.1",
+    "agentic-flow": "^3.5.5",
     "better-sqlite3": "12.9.0",
-    "ruvector": "^0.3.13",
+    "ruvector": "^0.3.30",
     "@ruvector/learning-wasm": "0.1.29",
     "agent-booster": "^0.2.2"
   },
   "overrides": {
-    "ruvector": "^0.3.13",
+    "ruvector": "^0.3.30",
     "better-sqlite3": "12.9.0",
     "js-yaml": ">=4.3.0",
     "hono": ">=4.13.2",
@@ -155,7 +155,10 @@
     "@grpc/grpc-js": ">=1.14.4",
     "form-data": ">=4.0.6",
     "http-proxy-middleware": ">=3.0.7",
-    "@ruvector/ruvllm": "^4.1.0"
+    "@ruvector/ruvllm": "^4.1.0",
+    "@ruvector/graph-node": ">=2.1.2",
+    "@ruvector/attention": "^2.2.3",
+    "sql.js": "1.13.0"
   },
   "devDependencies": {
     "@openai/codex": "^0.98.0",
