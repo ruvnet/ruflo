@@ -1093,10 +1093,14 @@ const defendCommand: Command = {
     const showStats = ctx.flags.stats as boolean;
     const outputFormat = ctx.flags.output as string || 'text';
     const enableLearning = ctx.flags.learn !== false;
+    // stdout carries only the verdict in JSON mode (#5501).
+    const jsonOutput = outputFormat === 'json';
 
-    output.writeln();
-    output.writeln(output.bold('🛡️ AIDefence - AI Manipulation Defense System'));
-    output.writeln(output.dim('─'.repeat(55)));
+    if (!jsonOutput) {
+      output.writeln();
+      output.writeln(output.bold('🛡️ AIDefence - AI Manipulation Defense System'));
+      output.writeln(output.dim('─'.repeat(55)));
+    }
 
     // Dynamic import of aidefence (allows package to be optional)
     let defender: DefenceEngine;
@@ -1107,7 +1111,9 @@ const defendCommand: Command = {
       // Keep cold npx startup lean (#2561): the full learning engine remains
       // user-installable, while the CLI always ships a deterministic scanner.
       defender = createBuiltinAIDefence();
-      output.writeln(output.dim('Using built-in defense engine (install @claude-flow/aidefence for adaptive learning)'));
+      const fallbackNotice = output.dim('Using built-in defense engine (install @claude-flow/aidefence for adaptive learning)');
+      if (jsonOutput) output.writeErrorln(fallbackNotice);
+      else output.writeln(fallbackNotice);
     }
 
     // Show stats mode
@@ -1130,7 +1136,7 @@ const defendCommand: Command = {
       try {
         const fs = await import('fs/promises');
         textToScan = await fs.readFile(filePath, 'utf-8');
-        output.writeln(output.dim(`Reading file: ${filePath}`));
+        if (!jsonOutput) output.writeln(output.dim(`Reading file: ${filePath}`));
       } catch (err) {
         output.printError(`Failed to read file: ${filePath}`);
         return { success: false, exitCode: 2, message: 'File not found' };
@@ -1152,7 +1158,7 @@ const defendCommand: Command = {
     }
 
     const spinner = output.createSpinner({ text: 'Scanning for threats...', spinner: 'dots' });
-    spinner.start();
+    if (!jsonOutput) spinner.start();
 
     // Perform scan
     const startTime = performance.now();
@@ -1162,10 +1168,10 @@ const defendCommand: Command = {
       : await defender.detect(textToScan);
     const scanTime = performance.now() - startTime;
 
-    spinner.stop();
+    if (!jsonOutput) spinner.stop();
 
     // JSON output
-    if (outputFormat === 'json') {
+    if (jsonOutput) {
       output.writeln(JSON.stringify({
         safe: result.safe,
         threats: result.threats || [],
