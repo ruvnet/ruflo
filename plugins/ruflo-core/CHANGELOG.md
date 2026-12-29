@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.2 — 2026-12-29
+- fix: the MCP launcher uses a project-local CLI copy only when RUFLO_MCP_TRUST_PROJECT_CLI=1; otherwise it runs the published CLI from an isolated directory.
+
 ## 0.3.0 — 2026-12-07
 - feat: Google Antigravity CLI (agy) host — ruflo init --antigravity (#5295).
 
