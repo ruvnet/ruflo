@@ -29,6 +29,7 @@ import {
 } from '../funnel/enrollment.js';
 import { commandExists } from '../services/harness-hosts.js';
 import { executeAntigravityInit } from '../init/antigravity-generator.js';
+import { isProjectWritePathSafe } from '../init/project-write-guard.js';
 import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
 import { cliDependencySpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
 import { runOwnCli } from '../init/own-cli.js';
@@ -419,6 +420,11 @@ async function maybeInstallSkillsSh(ctx: CommandContext): Promise<void> {
 
     const skillDir = path.join(ctx.cwd, '.agents', 'skills', 'ruflo');
     const skillFile = path.join(skillDir, 'SKILL.md');
+    // Never remove or write through a link that leaves the project.
+    if (!isProjectWritePathSafe(ctx.cwd, skillFile)) {
+      output.writeln(output.dim('  .agents/skills/ruflo links outside the project — skipping skills.sh registration'));
+      return;
+    }
 
     // Idempotency gate. Three cases:
     //   1. Directory absent → materialize.
