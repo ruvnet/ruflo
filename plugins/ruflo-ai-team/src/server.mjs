@@ -41,10 +41,41 @@ const text = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value)
 const notFound = () => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: 'not_found' }) }] });
 const denied = (scope) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: 'insufficient_scope', required_scope: scope }) }] });
 
+class BodyTooLarge extends Error {}
 async function readBody(req) {
+  if (Number(req.headers['content-length'] || 0) > MAX_BODY) throw new BodyTooLarge('too large');
   let size = 0; const chunks = [];
-  for await (const chunk of req) { size += chunk.length; if (size > MAX_BODY) throw new Error('too large'); chunks.push(chunk); }
+  for await (const chunk of req) { size += chunk.length; if (size > MAX_BODY) throw new BodyTooLarge('too large'); chunks.push(chunk); }
   return Buffer.concat(chunks).toString('utf8');
+}
+// Parse the request target without the Host header. `new URL(req.url, 'http://' + host)` throws on
+// a target such as `//` or a Host such as `a b`, and inside the async handler that was an unhandled
+// rejection, which ends the process. Returns null when the target is unusable.
+export function parseRequestUrl(req) {
+  try { return new URL(String(req.url || '/'), 'http://localhost'); } catch { return null; }
+}
+const rpcError = (code, message) => JSON.stringify({ jsonrpc: '2.0', id: null, error: { code, message } });
+/** JSON-RPC body: an object or a non-empty array of objects; otherwise -32700 / -32600 with 400. */
+export function parseJsonRpcBody(text) {
+  let value;
+  try { value = JSON.parse(String(text ?? '')); } catch { return { ok: false, status: 400, body: rpcError(-32700, 'Parse error') }; }
+  const isMsg = (m) => m !== null && typeof m === 'object' && !Array.isArray(m);
+  const valid = Array.isArray(value) ? value.length > 0 && value.every(isMsg) : isMsg(value);
+  return valid ? { ok: true, value } : { ok: false, status: 400, body: rpcError(-32600, 'Invalid Request') };
+}
+/** Last-resort boundary: an error escaping one request answers that request, never stops the process. */
+export function guardRequestHandler(handler) {
+  return (req, res) => {
+    let p;
+    try { p = Promise.resolve(handler(req, res)); } catch (e) { p = Promise.reject(e); }
+    p.catch((e) => {
+      try { console.error(JSON.stringify({ severity: 'ERROR', event: 'request_handler_error', error: String(e?.name || 'Error').slice(0, 40) })); } catch { /* never throw here */ }
+      try {
+        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' }).end('{"error":"internal_error"}');
+        else res.destroy();
+      } catch { try { req.socket?.destroy(); } catch { /* gone */ } }
+    });
+  };
 }
 
 // First successful use of each step in the team workflow. Logged as one structured line (Cloud
@@ -144,12 +175,13 @@ export async function createAiTeamService({ store, vectorMemory, verifyToken, po
     return mcp;
   };
 
-  const server = createServer(async (req,res) => {
+  const server = createServer(guardRequestHandler(async (req,res) => {
     res.setHeader('x-content-type-options','nosniff'); res.setHeader('referrer-policy','no-referrer'); res.setHeader('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('vary','Origin');
     const origin=req.headers.origin;
     if(origin&&allowedOrigins.has(origin)){res.setHeader('access-control-allow-origin',origin);res.setHeader('access-control-expose-headers','www-authenticate,mcp-session-id,mcp-protocol-version');}
-    const url=new URL(req.url,`http://${req.headers.host||'localhost'}`);
+    const url=parseRequestUrl(req);
+    if(!url)return res.writeHead(400,{'content-type':'application/json'}).end('{"error":"invalid_request"}');
     if(req.method==='OPTIONS'){res.setHeader('access-control-allow-methods','GET,POST,OPTIONS');res.setHeader('access-control-allow-headers','content-type,authorization,mcp-session-id,mcp-protocol-version,accept');return res.writeHead(204).end();}
     // Stateless JSON transport: this server never opens a server-to-client SSE stream, so per the MCP
     // streamable-HTTP spec GET /mcp is 405. Answered before the rate limiter so retrying clients stop cheaply.
@@ -162,7 +194,10 @@ export async function createAiTeamService({ store, vectorMemory, verifyToken, po
     if(req.method==='GET'&&url.pathname==='/support')return res.writeHead(200,{'content-type':'text/html;charset=utf-8'}).end(supportPage());
     if(req.method==='GET'&&url.pathname==='/')return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({service:'ruflo-ai-team',version:VERSION,endpoint:`${publicUrl}/mcp`,authentication:'oauth2',scopes:Object.values(SCOPES),resources:['ruv://team/templates']}));
     if(url.pathname!=='/mcp'||req.method!=='POST')return res.writeHead(404).end('not found');
-    let parsed; try{parsed=JSON.parse(await readBody(req)||'{}');}catch{return res.writeHead(400,{'content-type':'application/json'}).end('{"error":"invalid_request"}');}
+    let bodyText; try{bodyText=await readBody(req);}catch(e){return res.writeHead(e instanceof BodyTooLarge?413:400,{'content-type':'application/json',connection:'close'}).end(e instanceof BodyTooLarge?'{"error":"payload_too_large"}':'{"error":"invalid_request"}');}
+    const rpc=parseJsonRpcBody(bodyText);
+    if(!rpc.ok)return res.writeHead(rpc.status,{'content-type':'application/json'}).end(rpc.body);
+    const parsed=rpc.value;
     const called=parsed?.method==='tools/call'?parsed?.params?.name:null;
     const publicUiRead=parsed?.method==='resources/read'&&parsed?.params?.uri===TEAM_BOARD_URI;
     const needsAuth=called||(parsed?.method==='resources/read'&&!publicUiRead);
@@ -176,7 +211,7 @@ export async function createAiTeamService({ store, vectorMemory, verifyToken, po
     if(needsAuth&&auth.mode!=='oauth'){const scope=called?TOOL_SCOPES[called]:SCOPES.read;return res.writeHead(401,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:'invalid_token',description:'OAuth authorization is required for tenant data',scope})}).end(JSON.stringify({error:'invalid_token'}));}
     if(called&&TOOL_SCOPES[called]&&!hasScope(auth,TOOL_SCOPES[called]))return res.writeHead(403,{'content-type':'application/json','www-authenticate':challengeHeader(metadataUrl,{error:'insufficient_scope',description:`${TOOL_SCOPES[called]} is required`,scope:TOOL_SCOPES[called]})}).end(JSON.stringify({error:'insufficient_scope'}));
     const mcp=buildMcp(auth); const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined}); res.on('close',()=>{transport.close();mcp.close();}); await mcp.connect(transport); return transport.handleRequest(req,res,parsed);
-  });
+  }));
   return {server,store,vectorMemory,listen:(p=port??Number(process.env.PORT||8080))=>new Promise(r=>server.listen(p,()=>r(server.address().port)))};
 }
 
