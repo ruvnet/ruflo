@@ -200,7 +200,13 @@ export const agentdbPatternStore: MCPTool = {
       const result = await bridge.bridgeStorePattern({ pattern, type, confidence });
       if (result && result.success === false) {
         // #3691: the write was refused/not persisted — never acknowledge it.
-        return { success: false, error: `Pattern store failed: ${result.error ?? 'write not persisted'}`, controller: result.controller };
+        return {
+          success: false,
+          error: `Pattern store failed: ${result.error ?? 'write not persisted'}`,
+          controller: result.controller,
+          // #5538: a failed flush still leaves the pattern in memory under this id.
+          ...(result.patternId ? { patternId: result.patternId, persisted: false } : {}),
+        };
       }
       if (result) {
         // #3288: `controller: 'reasoningBank'` is the ONLY label that means

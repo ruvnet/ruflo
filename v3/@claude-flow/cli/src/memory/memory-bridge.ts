@@ -2663,7 +2663,7 @@ export async function bridgeStorePattern(options: {
   confidence: number;
   metadata?: Record<string, unknown>;
   dbPath?: string;
-}): Promise<{ success: boolean; patternId: string; controller: string; hasEmbedding?: boolean; embeddingError?: string; error?: string } | null> {
+}): Promise<{ success: boolean; patternId: string; controller: string; hasEmbedding?: boolean; embeddingError?: string; error?: string; persisted?: boolean } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeStorePattern(options));
   const registry = await getRegistry(options.dbPath);
   if (!registry) return null;
@@ -2725,7 +2725,19 @@ export async function bridgeStorePattern(options: {
         metadata: options.metadata,
       });
       // Saves are debounced; a short-lived CLI process can exit first.
-      if (typeof reasoningBank.flushToDisk === 'function') reasoningBank.flushToDisk();
+      // #5538: flushToDisk() returns false when the write failed (e.g. ENOSPC). The pattern is then only in
+      // memory and the bank stays dirty, so report it as not persisted instead of a success receipt.
+      if (typeof reasoningBank.flushToDisk === 'function' && reasoningBank.flushToDisk() === false) {
+        const flushError = typeof reasoningBank.getFlushState === 'function' ? reasoningBank.getFlushState().lastFlushError : null;
+        return {
+          success: false,
+          persisted: false,
+          patternId,
+          controller: 'reasoningBank',
+          hasEmbedding: embedding.length > 0,
+          error: `pattern stored in memory but not persisted to disk${flushError ? `: ${flushError}` : ''}`,
+        };
+      }
       return {
         success: true,
         patternId,
