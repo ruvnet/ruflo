@@ -9,7 +9,7 @@ allowed-tools: "mcp__github__*, mcp__claude-flow__*, Bash, Read, Write, TodoWrit
 
 > **Coordinated Project Management**: Manage GitHub Issues, Milestones, and Projects v2 boards using the GitHub CLI (`gh`), shipped Ruflo CLI commands, and registered MCP tools.
 
-## Security Considerations
+## Security Considerations (read first)
 
 When passing issue titles, bodies, or comments through shell scripts, always pass values via environment variables and `--body-file` (or `.claude/helpers/github-safe.js`) instead of interpolating untrusted text directly into shell arguments.
 

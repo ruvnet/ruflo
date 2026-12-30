@@ -30,6 +30,9 @@ on:
       - '.github/workflows/no-unsupported-ruv-swarm-5530.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   guard:
     runs-on: ubuntu-latest
