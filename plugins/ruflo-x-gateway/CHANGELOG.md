@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.6 — 2026-12-30
+- chore: the lockfile moves `@grpc/grpc-js` to 1.14.7 (GHSA-f596-whhp-79r4, low) and `minimatch` to 11.0.31 (GHSA-p9q2-3w37-w9wr, moderate). No code change.
+
 ## 0.11.5 — 2026-12-29
 - fix: an upgrade waiting on the relay counts against the connection limit, and a client that leaves during the relay handshake releases its slot and the relay socket. The relay handshake times out after 10 s.
 
