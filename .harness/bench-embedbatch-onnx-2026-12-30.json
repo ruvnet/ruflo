@@ -1,0 +1,55 @@
+{
+  "corpus_path": ".harness/bench-embedbatch-onnx-2026-12-30.json",
+  "created_by_date": "2026-12-30",
+  "created_by_hypothesis": "TransformersEmbeddingService.embedBatch() calls the ONNX feature-extraction pipeline once per text instead of once for the whole uncached batch",
+  "task_count": 7,
+  "task_categories": [
+    "pipeline-call-count-for-N-uncached-texts",
+    "per-text-correctness-and-order-under-batching",
+    "mixed-cache-hit-miss-order-preservation",
+    "single-uncached-text-dims-1xD-edge-case",
+    "embedBatch-populates-cache-for-later-embed",
+    "empty-batch-zero-calls",
+    "all-cached-batch-zero-calls"
+  ],
+  "gold_data_source": "hand-authored discriminating unit tests, v3/@claude-flow/embeddings/src/transformers-embed-batch.test.ts, this session; mocks ./transformers-loader.js with a deterministic per-text row function independent of the implementation under test",
+  "random_seed": null,
+  "evaluator": "vitest run (real, v3/@claude-flow/embeddings package)",
+  "baseline": {
+    "method": "git stash push -- v3/@claude-flow/embeddings/src/embedding-service.ts (isolates fix, keeps new test file untracked)",
+    "new_corpus_result": "5/7 pass, 2/7 fail exactly as predicted (pipeline-call-count test: expected 1 call, got 5; mixed-cache test: expected 1 call, got 2) — both failures are the call-count assertion, not a crash; correctness/order/edge-case/control tests pass on baseline too since the old per-item loop is logically correct, just unbatched",
+    "full_suite_result": "not separately captured pre-fix; baseline code path is otherwise untouched"
+  },
+  "candidate": {
+    "new_corpus_result": "7/7 pass",
+    "full_suite_result": "101/101 pass (94 pre-existing + 7 new), 0 regressions",
+    "tsc_noEmit": "0 errors (tsc --noEmit -p . in v3/@claude-flow/embeddings)"
+  },
+  "reward_hack_check": {
+    "tool": "node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high",
+    "result": "2 medium (risky-bash-allow x2, repo-wide .claude/settings.json, unrelated) / 1 low (13 unpinned dependency ranges, repo-wide package.json, unrelated), 0 high -- byte-identical finding set to recent prior nights",
+    "manual_review": "no existing test modified or deleted; mock's rowFor() is a deterministic function of input text only, independent of embedBatch's own slicing logic, so passing requires the candidate to actually reorder/slice correctly, not just return a fixed value; no gold data; no cherry-picked tasks; no hidden preprocessing; no error suppression"
+  },
+  "production_reachability": {
+    "file": "v3/@claude-flow/embeddings/src/embedding-service.ts, TransformersEmbeddingService.embedBatch()",
+    "package_reachable_from_cli": true,
+    "package_reachable_evidence": "await import('@claude-flow/embeddings') in v3/@claude-flow/cli/src/{mcp-tools/neural-tools.ts, mcp-tools/hooks-tools.ts, commands/embeddings.ts}",
+    "embedBatch_specifically_wired": false,
+    "embedBatch_reachability_evidence": "every live CLI/MCP call site above calls createEmbeddingService() with provider 'agentic-flow' or 'onnx' and then .embed() singly, never .embedBatch(); 'onnx' is not a member of EmbeddingProvider ('openai'|'transformers'|'mock'|'agentic-flow'|'rvf', src/types.ts:22), so createEmbeddingService({provider:'onnx'}) always throws and is silently swallowed by the surrounding try/catch in both neural-tools.ts and hooks-tools.ts -- a separate, real, disclosed-not-fixed bug meaning those two call sites never reach TransformersEmbeddingService at all today. The only other embedBatch() callers in the v3 tree are this package's own tests, @claude-flow/memory's MigrationEngine.embedBatch() (itself not instantiated by any CLI command -- no MigrationEngine/createMigrationEngine caller found outside v3/@claude-flow/memory/src/index.ts's own re-export), and two @ruvector/* plugin integration tests whose embedBatch() belongs to a separate ruvector client, not this file.",
+    "nuance_from_adversarial_critique": "TransformersEmbeddingService itself IS live in production via a different path: v3/@claude-flow/hooks/src/reasoningbank/index.ts:303,945-955 constructs it with provider:'transformers' and calls only .embed() (never .embedBatch()). So the class has real production blast radius today; specifically embedBatch() does not yet have a batch-shaped caller to benefit from tonight's fix, but the latent path exists for the moment one is added.",
+    "confirmed_by": "grep -rn \"\\.embedBatch(\" v3 --include=*.ts (excluding node_modules); grep -rn \"from .@claude-flow/embeddings\" / \"import(.@claude-flow/embeddings.)\" v3 --include=*.ts; independently re-confirmed by adversarial-critic subagent, which additionally found the reasoningbank/index.ts:945-955 .embed()-only production path"
+  },
+  "darwin": {
+    "ran": false,
+    "reason": "batching rewrite with a correctness-preserving behavior change, no continuous/discrete tunable parameter in scope (not a threshold, weight, or ratio to sweep); same precedent as every binary/structural fix since 2026-11-14"
+  },
+  "adversarial_critique": {
+    "agent": "fresh-context subagent, own diff read, own test-file honesty read, own stash/pop reproduction, own independent read of installed @huggingface/transformers source, own reachability greps",
+    "verdict": "CONFIRMED-WITH-CAVEATS",
+    "caveats": [
+      "TransformersEmbeddingService itself IS reachable in production via v3/@claude-flow/hooks/src/reasoningbank/index.ts:945-955 (provider:'transformers'), but only via .embed(), never .embedBatch() -- embedBatch() specifically still has no batch-shaped production caller today",
+      "duplicate-text edge case (texts=['a','a']) is untested: both copies get recomputed and the pipeline is called with the duplicate still present, redundant but correct, and pre-existing behavior (old loop also recomputed duplicates) -- not a regression, not blocking"
+    ],
+    "reproduction_independently_confirmed": "baseline 5/7 (2 failures, both call-count assertions, not crashes), candidate 7/7, full suite 101/101, tsc clean -- byte-identical to the candidate author's own numbers"
+  }
+}
