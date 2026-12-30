@@ -1,0 +1,34 @@
+{
+  "adr": "dream-cycle-2026-12-17",
+  "surface": "intelligence",
+  "hypothesis": "HNSWIndex.getStats().buildTime should report cached last-rebuild duration, not performance.now() - buildStartTime recomputed on every call",
+  "created_by_date": "2026-12-17",
+  "created_by_hypothesis": "HNSWIndex.getStats().buildTime wrong-scope metric (disclosed 2026-12-02, reconfirmed open 2026-12-07)",
+  "file": "v3/@claude-flow/memory/src/hnsw-index.ts",
+  "testFile": "v3/@claude-flow/memory/src/hnsw-build-stats.test.ts",
+  "darwin": "skipped - binary/structural fix (cached-value vs recomputed-elapsed-time), no continuous or discrete tunable parameter in scope, same precedent as every structural fix since 2026-11-14",
+  "baseline": {
+    "description": "pre-fix source (stash-isolated)",
+    "newTests": "4/5 failed exactly as predicted (3 originally-labeled-discriminating + 1 originally-mislabeled-as-control that turned out to also be a real discriminator: clear() resets buildStartTime to 0 but getStats() still returns elapsed-since-0, not literal 0)",
+    "onlyPassing": "[control] search results are unaffected by this fix (telemetry-only change)"
+  },
+  "candidate": {
+    "description": "post-fix source: stats.lastBuildDuration cached once at end of rebuild(), read back verbatim by getStats(), reset by clear()",
+    "newTests": "5/5 passed",
+    "fullPackageSuite": "762 passed, 1 failed (pre-existing, unrelated: auto-memory-bridge.test.ts root-permission environmental failure, file-disjoint from this diff)",
+    "tscNoEmit": "clean, 0 errors",
+    "mcpScanFailOnHigh": "0 high, byte-identical findings to pre-fix run (2 medium risky-bash-allow, 1 low unpinned-deps, all repo-wide/unrelated)"
+  },
+  "reachability": {
+    "productionCallSitesOfRebuild": "zero, confirmed via grep across all of v3/ (independently reconfirmed by architecture-reviewer research role and by the adversarial critic)",
+    "productionConsumer": "AgentDBAdapter.getStats() (v3/@claude-flow/memory/src/agentdb-adapter.ts:762) surfaces this field as hnswStats.buildTime to any real caller",
+    "downstreamReaders": "zero, confirmed via grep for .buildTime across all of v3/ (independently reproduced by the adversarial critic) - no current consumer reads hnswStats.buildTime anywhere. Disclosed caveat: this is correct-but-currently-unconsumed telemetry, not a fix for a bug visibly affecting any live caller today.",
+    "priorCorrectPrecedent": "AgentDBHnswAdapter (agentdb-hnsw-adapter.ts, a separate class wrapping the native agentdb package's HNSWIndex) already caches buildTime the same way this fix now does - this diff brings the pure-JS HNSWIndex in line with that existing correct pattern, not a novel design"
+  },
+  "adversarialCritic": {
+    "verdict": "CONFIRMED-WITH-CAVEATS",
+    "caveats": ["hnswStats.buildTime has zero production readers today - correct-but-unconsumed telemetry"],
+    "independentlyReproduced": ["stash-isolated baseline 4/5 fail", "candidate 5/5 pass", "full suite 762/763 (1 pre-existing unrelated env failure)", "tsc clean", "zero .rebuild( production callers", "zero .buildTime downstream consumers", "toBeCloseTo(x,0) tolerance checked tight not loose, no reward-hacking"]
+  },
+  "generatedAt": "2026-12-17T07:17:00.000Z"
+}
