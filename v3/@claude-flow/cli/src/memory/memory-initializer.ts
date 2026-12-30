@@ -3252,9 +3252,9 @@ export async function storeEntry(options: {
 
     // Generate embedding if requested.
     // #2878: deliberately BEFORE the lock. Embedding generation can take
-    // hundreds of ms (ONNX), and it needs nothing from the database — running
-    // it inside the critical section would hold every other writer off for
-    // its whole duration and push them toward the acquire timeout.
+    // hundreds of ms (ONNX). Running it inside the critical section would
+    // hold every other writer off for its whole duration and push them
+    // toward the acquire timeout.
     let embeddingJson: string | null = null;
     let embeddingDimensions: number | null = null;
     let embeddingModel: string | null = null;
@@ -3271,6 +3271,15 @@ export async function storeEntry(options: {
     // image and the last flush silently drops the other's row while still
     // reporting success.
     await withMemoryDbLock(dbPath, async () => {
+      // Embedding or waiting for the lock can invalidate the earlier WAL
+      // check. A cold configuration read can leave orphaned sidecars.
+      // Release our cached handle and recheck before migration or loading
+      // the sql.js image. Refuse if the existing probe still reports unsafe.
+      await releaseOwnNativeHandle(dbPath);
+      if (await hasNativeWalSidecars(dbPath)) {
+        throw new Error(await walRefusalError('write', options.dbPath));
+      }
+
       // Ensure schema has all required columns (migration for older DBs)
       await ensureSchemaColumns(dbPath);
 
