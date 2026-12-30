@@ -43,7 +43,7 @@ Immediately downgrade a peer to UNTRUSTED when:
 
 Store federation patterns for cross-session learning:
 ```bash
-npx @claude-flow/cli@3.6.30 memory store --namespace federation --key "peer-NODEID" --value "TRUST_HISTORY"
+npx @claude-flow/cli@latest memory store --namespace federation --key "peer-NODEID" --value "TRUST_HISTORY"
 ```
 
 
@@ -51,6 +51,6 @@ npx @claude-flow/cli@3.6.30 memory store --namespace federation --key "peer-NODE
 
 After completing tasks, store successful patterns:
 ```bash
-npx @claude-flow/cli@3.6.30 hooks post-task --task-id "TASK_ID" --success true
-npx @claude-flow/cli@3.6.30 memory search --query "TASK_TYPE patterns" --namespace patterns
+npx @claude-flow/cli@latest hooks post-task --task-id "TASK_ID" --success true
+npx @claude-flow/cli@latest memory search --query "TASK_TYPE patterns" --namespace patterns
 ```

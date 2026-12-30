@@ -77,15 +77,14 @@ These skills carry `disable-model-invocation: true`: Claude does not pick them o
 
 ## Compatibility
 
-- **CLI:** the coordinator uses `@claude-flow/cli@3.6.30` from the v3.6 series.
+- **CLI:** the coordinator runs memory and hook commands with `@claude-flow/cli@latest`.
 - **Federation runtime:** `@claude-flow/plugin-agent-federation@1.0.8`. Run `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation --help` to list the available subcommands.
 - **Verification:** `bash plugins/ruflo-federation/scripts/smoke.sh` is the contract.
 
-Check both packages before running the examples or updating a pin.
+Check the federation runtime before running the examples or updating its version.
 
 ```bash
 npm view @claude-flow/plugin-agent-federation@1.0.8 repository.url dist.tarball dist.integrity
-npm view @claude-flow/cli@3.6.30 repository.url dist.tarball dist.integrity
 ```
 
 ## Alignment with the canonical 3-gate pattern

@@ -54,9 +54,13 @@ for mode in HIPAA SOC2 GDPR; do
 done
 [[ -z "$miss" ]] && ok || bad "missing modes:$miss"
 
-step "6. README pins @claude-flow/cli to v3.6"
-grep -qE "@claude-flow/cli.*v3\.6|v3\.6.*claude-flow/cli" "$ROOT/README.md" \
-  && ok || bad "v3.6 pin missing"
+step "6. README and coordinator use the current CLI for memory and hooks"
+miss=""
+for cmd in "memory store" "hooks post-task" "memory search"; do
+  grep -Fq "npx @claude-flow/cli@latest $cmd " "$ROOT/agents/federation-coordinator.md" || miss="$miss $cmd"
+done
+grep -Fq '@claude-flow/cli@latest' "$ROOT/README.md" || miss="$miss README"
+[[ -z "$miss" ]] && ok || bad "missing current CLI:$miss"
 
 step "7. README defers to ruflo-agentdb namespace convention"
 grep -q "ruflo-agentdb" "$ROOT/README.md" \
