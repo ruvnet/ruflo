@@ -352,6 +352,8 @@ if (isHarness) {
         return { jsonrpc: '2.0', id: message.id, result: {} };
 
       default:
+        // A notification (no id) never gets a response, not even an error (JSON-RPC 2.0 §4.1).
+        if (message.id === undefined) return null;
         return {
           jsonrpc: '2.0',
           id: message.id,
