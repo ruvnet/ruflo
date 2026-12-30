@@ -515,9 +515,17 @@ export class RaftConsensus extends EventEmitter {
       r => r.status === 'fulfilled' && r.value
     ).length;
 
-    // Check if majority replicated
+    // Check if majority replicated. #5527 — a leader that stepped down (or
+    // advanced term) while this replication was in flight must not advance
+    // commitIndex for a stale term, and commitIndex must never regress:
+    // concurrent proposals can settle out of index order.
     const majority = Math.floor((this.peers.size + 1) / 2) + 1;
-    if (successCount + 1 >= majority) {
+    if (
+      this.node.state === 'leader' &&
+      this.node.currentTerm === entry.term &&
+      successCount + 1 >= majority &&
+      entry.index > this.node.commitIndex
+    ) {
       this.node.commitIndex = entry.index;
       this.emit('log.committed', { index: entry.index });
     }
