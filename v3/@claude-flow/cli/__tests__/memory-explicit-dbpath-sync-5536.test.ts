@@ -76,7 +76,11 @@ beforeEach(() => {
       getAgentDB() {
         return {
           database: db,
-          embedder: { pipeline: {}, embed: async () => [1, 0, 0] },
+          embedder: {
+            pipeline: {},
+            embed: async (text: string) =>
+              text.includes('pattern-vec') ? [0, 1, 0] : [1, 0, 0],
+          },
         };
       },
       async shutdown() {
@@ -257,5 +261,50 @@ describe('#5536 explicit dbPath isolation during embedding sync', () => {
     expect(readRow(defaultPrimary, 'x')?.content).toBe('single-store-override');
     expect(upsertCounts.get(resolve(defaultAgentDb))).toBe(1);
     expect(upsertCounts.get(resolve(defaultPrimary))).toBe(1);
+  });
+
+  it('keeps implicit-default entries and patterns searchable via semantic search and bridgeSearchPatterns', async () => {
+    // Store an entry with no dbPath (embedder maps this to [1, 0, 0]).
+    const entryRes = await memory.storeEntry({
+      key: 'implicit-entry',
+      value: 'cache invalidation guide',
+      upsert: true,
+    });
+    expect(entryRes.success).toBe(true);
+
+    // Store a pattern with no dbPath (embedder maps 'pattern-vec' to [0, 1, 0]).
+    const patternRes = await bridge.bridgeStorePattern({
+      pattern: 'pattern-vec retry with exponential backoff',
+      type: 'general',
+      confidence: 0.9,
+    });
+    expect(patternRes?.success).toBe(true);
+    expect(patternRes?.controller).toBe('bridge-fallback');
+
+    // Neither write should have replayed a duplicate upsert onto agentdb-memory.db.
+    expect(upsertCounts.get(resolve(defaultAgentDb))).toBe(2);
+
+    // Semantic search via memory.searchEntries & bridgeSearchEntries finds the entry
+    // purely by vector similarity (query shares no keywords with the stored value).
+    const entryHits = await memory.searchEntries({
+      query: 'unrelated-token',
+      namespace: 'default',
+      threshold: 0.5,
+    });
+    expect(entryHits.success).toBe(true);
+    expect(entryHits.results.some((r) => r.key === 'implicit-entry' && r.score > 0.5)).toBe(true);
+
+    const hnswHits = await memory.searchHNSWIndex([1, 0, 0], { namespace: 'default', k: 5 });
+    expect(hnswHits?.some((r) => r.key === 'implicit-entry' && r.score > 0.9)).toBe(true);
+
+    // bridgeSearchPatterns finds the implicit pattern via bridge-fallback semantic search.
+    const patternHits = await bridge.bridgeSearchPatterns({
+      query: 'pattern-vec',
+      topK: 5,
+      minConfidence: 0.5,
+    });
+    expect(patternHits?.controller).toBe('bridge-fallback');
+    expect(patternHits?.results.some((r) => r.id === patternRes!.patternId || r.content.includes('exponential backoff'))).toBe(true);
+    expect(patternHits?.results[0]?.score).toBeGreaterThan(0.5);
   });
 });
