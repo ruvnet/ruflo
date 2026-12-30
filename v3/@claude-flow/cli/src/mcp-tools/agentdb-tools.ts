@@ -366,13 +366,13 @@ export const agentdbPatternSearch: MCPTool = {
         try {
           const semantic = await searchEntries({ query, namespace: 'pattern', limit: topK });
           if (semantic && semantic.success === false) {
-            semanticError = semantic.error ?? 'searchEntries returned success:false';
+            semanticError = semantic.error || 'searchEntries returned success:false';
           }
           results = (semantic?.results ?? [])
             .map(parseEntry)
             .filter((r): r is Record<string, unknown> => r !== null);
         } catch (err) {
-          semanticError = sanitizeError(err);
+          semanticError = sanitizeError(err) || 'searchEntries threw an error';
         }
 
         // Tier 2 — substring scan (catches just-written entries before HNSW indexes them).
@@ -387,7 +387,7 @@ export const agentdbPatternSearch: MCPTool = {
         if (results.length === 0) {
           tier = 'substring';
           const all = await listEntries({ namespace: 'pattern', limit: 200 });
-          if (all && all.success === false) listError = all.error ?? 'listEntries returned success:false';
+          if (all && all.success === false) listError = all.error || 'listEntries returned success:false';
           const listed = all?.entries ?? [];
           if (typeof all?.total === 'number' && all.total > listed.length) scanLimited = true;
           const qLower = query.toLowerCase();
@@ -400,7 +400,7 @@ export const agentdbPatternSearch: MCPTool = {
               const key = typeof meta.key === 'string' ? meta.key : (typeof meta.id === 'string' ? meta.id : null);
               if (!key) continue;
               const got = await getEntry({ key, namespace: 'pattern' });
-              if (got && got.success === false) listError ??= got.error ?? `getEntry(${key}) returned success:false`;
+              if (got && got.success === false) listError ??= got.error || `getEntry(${key}) returned success:false`;
               if (!got?.found || !got.entry) continue;
               entry = got.entry as unknown as Record<string, unknown>;
             }
@@ -424,7 +424,9 @@ export const agentdbPatternSearch: MCPTool = {
         // #4714 — except when nothing was found and nothing failed: the
         // ReasoningBank controller ran cleanly and so did every legacy read.
         // That is an honest "no match", not a degraded controller.
-        if (results.length === 0 && reasoningBankRanClean && !semanticError && !listError) {
+        // #5537: a failed read can carry an empty Error.message.
+        const legacyReadsSucceeded = semanticError === undefined && listError === undefined;
+        if (results.length === 0 && reasoningBankRanClean && legacyReadsSucceeded) {
           return {
             results: [],
             noMatch: true,
