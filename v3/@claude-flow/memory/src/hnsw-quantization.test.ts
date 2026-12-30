@@ -91,6 +91,11 @@ async function recallAtK(config: {
     metric: 'euclidean',
     M: 16,
     efConstruction: 100,
+    // Dream-cycle 2026-12-13 postmortem: level assignment previously used
+    // unseeded Math.random(), making this test's own recall assertion
+    // flaky from run to run. Seeded, it's deterministic like the rest of
+    // this file's corpus/query generation.
+    seed: 99,
     ...(config.quantization ? { quantization: config.quantization } : {}),
   });
 

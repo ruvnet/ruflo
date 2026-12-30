@@ -220,6 +220,11 @@ export class HNSWIndex extends EventEmitter {
   private entryPoint: string | null = null;
   private maxLevel: number = 0;
   private levelMult: number;
+  // null => production behavior (Math.random()); set only when `config.seed`
+  // is given, for reproducible benchmark/test sweeps (dream-cycle 2026-12-13
+  // postmortem: an unseeded RNG inside the index made a recall regression
+  // across pre-fix/post-fix runs look flaky instead of decisive).
+  private rngState: number | null = null;
 
   // Performance tracking
   private stats: {
@@ -243,6 +248,14 @@ export class HNSWIndex extends EventEmitter {
     super();
     this.config = this.mergeConfig(config);
     this.levelMult = 1 / Math.log(this.config.M);
+    if (this.config.seed !== undefined) {
+      // No zero-state special-casing needed: nextRandom()'s first step adds
+      // a nonzero constant before any state is read, so seed=0 and seed=1
+      // already diverge after one draw. An earlier `|| 1` fallback here
+      // aliased seed=0 to seed=1 (both produced byte-identical sequences,
+      // caught by an adversarial critic diffing seed=0 vs seed=1 output).
+      this.rngState = this.config.seed | 0;
+    }
 
     if (this.config.quantization) {
       this.quantizer = new Quantizer(this.config.quantization, this.config.dimensions);
@@ -865,15 +878,42 @@ export class HNSWIndex extends EventEmitter {
       maxElements: config.maxElements || 1000000,
       metric: config.metric || 'cosine',
       quantization: config.quantization,
+      seed: config.seed,
     };
   }
 
-  private getRandomLevel(): number {
-    let level = 0;
-    while (Math.random() < 0.5 && level < 16) {
-      level++;
+  /** mulberry32 — only used when `config.seed` is set (see `rngState`). */
+  private nextRandom(): number {
+    if (this.rngState === null) {
+      return Math.random();
     }
-    return level;
+    this.rngState = (this.rngState + 0x6d2b79f5) | 0;
+    let t = this.rngState;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  /**
+   * Malkov & Yashunin (2018) §4.1 level-assignment formula:
+   * level = floor(-ln(U) * mL), where mL = 1/ln(M) is `this.levelMult`,
+   * already computed in the constructor from the configured `M` but
+   * previously never read here. The old fixed-p=0.5 coin-flip loop is
+   * mathematically equivalent to this formula with a hardcoded mL=1/ln(2)
+   * — i.e. it always behaved as if M were 2, regardless of the configured
+   * M (at the production M=16 default, ~4x the intended mean level).
+   * `1 - U` keeps the sample in (0, 1] so `Math.log()` never sees 0.
+   *
+   * Dream-cycle 2026-12-13 found this same fix regresses real recall@10
+   * when paired with the old naive-M-closest `selectNeighbors()` — the
+   * bug's accidentally-flat M=2-shaped graphs navigated better than
+   * correctly-tall M=16 graphs under that selection rule. This reapplies
+   * the fix only together with the diversification-aware heuristic below
+   * (`selectByHeuristic`), per that postmortem's own recommendation.
+   */
+  private getRandomLevel(): number {
+    const level = Math.floor(-Math.log(1 - this.nextRandom()) * this.levelMult);
+    return Math.min(level, 16);
   }
 
   private async insertNode(node: HNSWNode): Promise<void> {
@@ -1076,18 +1116,77 @@ export class HNSWIndex extends EventEmitter {
     candidates: Array<{ id: string; distance: number }>,
     M: number
   ): Array<{ id: string; distance: number }> {
-    // Simple selection: take M closest
-    return candidates
-      .filter((c) => c.id !== nodeId)
-      .sort((a, b) => a.distance - b.distance)
-      .slice(0, M);
+    return this.selectByHeuristic(candidates.filter((c) => c.id !== nodeId), M);
+  }
+
+  /**
+   * Malkov & Yashunin (2018) Algorithm 4 (SELECT-NEIGHBORS-HEURISTIC),
+   * without the optional `extendCandidates` step: walk candidates nearest-
+   * to-base-point first, and keep a candidate only if no already-selected
+   * neighbor is closer to it than the base point is — this is what
+   * maintains long-range "highway" edges and graph navigability, unlike a
+   * naive "M closest" rule which can cluster all of a node's connections
+   * in the same direction. Previously this function ran plain M-closest
+   * selection, which — per the dream-cycle 2026-12-13 postmortem — made
+   * the (separately buggy) `getRandomLevel()` accidentally load-bearing:
+   * fixing level assignment alone regressed real recall@10, because the
+   * correctly-tall M=16 graphs it produces need this diversification to
+   * stay navigable, the same way the paper's own M=16 graphs do.
+   *
+   * `keepPrunedConnections` (also from the paper, applied unconditionally
+   * here as hnswlib does at layer 0) tops up an under-filled result from
+   * the discarded candidates, closest-first, so this never leaves a node
+   * with fewer than `min(M, candidates.length)` connections.
+   */
+  private selectByHeuristic(
+    candidates: Array<{ id: string; distance: number }>,
+    M: number
+  ): Array<{ id: string; distance: number }> {
+    if (candidates.length <= M) {
+      // Matches hnswlib: the heuristic only prunes when there is a real
+      // excess to choose among; otherwise keep everything.
+      return candidates.slice().sort((a, b) => a.distance - b.distance);
+    }
+
+    const sorted = candidates.slice().sort((a, b) => a.distance - b.distance);
+    const selected: Array<{ id: string; distance: number }> = [];
+    const discarded: Array<{ id: string; distance: number }> = [];
+
+    for (const candidate of sorted) {
+      if (selected.length >= M) break;
+      const candidateNode = this.nodes.get(candidate.id);
+      let keep = true;
+      if (candidateNode) {
+        for (const sel of selected) {
+          const selNode = this.nodes.get(sel.id);
+          if (!selNode) continue;
+          if (this.distance(candidateNode.vector, selNode.vector) < candidate.distance) {
+            keep = false;
+            break;
+          }
+        }
+      }
+      if (keep) {
+        selected.push(candidate);
+      } else {
+        discarded.push(candidate);
+      }
+    }
+
+    for (const candidate of discarded) {
+      if (selected.length >= M) break;
+      selected.push(candidate);
+    }
+
+    return selected;
   }
 
   private pruneConnections(node: HNSWNode, level: number, maxConnections: number): void {
     const connections = node.connections.get(level);
     if (!connections || connections.size <= maxConnections) return;
 
-    // Calculate distances to all connections
+    // Calculate distances to all connections (base point is `node` itself,
+    // since we're trimming its own over-full connection list)
     const distances: Array<{ id: string; distance: number }> = [];
     for (const connId of connections) {
       const connNode = this.nodes.get(connId);
@@ -1099,9 +1198,10 @@ export class HNSWIndex extends EventEmitter {
       }
     }
 
-    // Keep only the closest ones
-    distances.sort((a, b) => a.distance - b.distance);
-    const toKeep = new Set(distances.slice(0, maxConnections).map((d) => d.id));
+    // Same diversification heuristic as insert-time selection, not a
+    // separate naive-closest rule — otherwise pruning would silently
+    // re-collapse the diversity selectNeighbors() just established.
+    const toKeep = new Set(this.selectByHeuristic(distances, maxConnections).map((d) => d.id));
 
     // Remove excess connections
     for (const connId of connections) {
