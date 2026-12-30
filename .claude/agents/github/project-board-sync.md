@@ -69,7 +69,7 @@ gh pr list --state open --limit 15 --json number,title,author,reviewDecision
 
 ## Best Practices
 1. Keep GitHub Issues as the single source of truth for status and assignees; sync project fields from issue labels and PR states.
-2. Cache project and field IDs in Ruflo memory (`npx ruflo memory store --key <key> --value <value>`) to avoid repeated GraphQL lookups.
+2. Cache project and field IDs (`npx ruflo memory store --key <key> --value <value>`) to avoid repeated GraphQL lookups.
 3. Verify `gh auth status` includes the `project` scope before running `gh project` commands.
 
 See also: [swarm-issue.md](./swarm-issue.md), [multi-repo-swarm.md](./multi-repo-swarm.md)
