@@ -11,6 +11,7 @@ import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } fro
 import { join, dirname } from 'path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { createRequire } from 'module';
 import { createHash } from 'crypto';
 import { ownInstallAncestors } from '../plugins/own-install.js';
 import { checkNativeAddonHeaders } from './doctor-native-addon.js';
@@ -1664,11 +1665,10 @@ async function checkDiskSpace(): Promise<HealthCheck> {
 // Check TypeScript/build (async with proper env inheritance)
 async function checkBuildTools(): Promise<HealthCheck> {
   try {
-    const tscVersion = await runCommand('npx tsc --version', 10000); // tsc can be slow
-    if (!tscVersion || tscVersion.includes('not found')) {
-      return { name: 'TypeScript', status: 'warn', message: 'Not installed locally', fix: 'npm install -D typescript' };
-    }
-    return { name: 'TypeScript', status: 'pass', message: tscVersion.replace('Version ', 'v') };
+    // Read the version; running `npx tsc` would execute the project's own binary.
+    const pkg = createRequire(join(process.cwd(), 'package.json')).resolve('typescript/package.json');
+    const { version } = JSON.parse(readFileSync(pkg, 'utf-8')) as { version: string };
+    return { name: 'TypeScript', status: 'pass', message: `v${version}` };
   } catch {
     return { name: 'TypeScript', status: 'warn', message: 'Not installed locally', fix: 'npm install -D typescript' };
   }
@@ -1763,8 +1763,8 @@ async function checkVersionFreshness(): Promise<HealthCheck> {
 
     if (isOutdated) {
       const fix = isNpx
-        ? 'rm -rf ~/.npm/_npx/* && npx -y @claude-flow/cli@latest'
-        : 'npm update @claude-flow/cli';
+        ? 'rm -rf ~/.npm/_npx/* && npx -y ruflo@latest'
+        : 'npm update ruflo';
 
       return {
         name: 'Version Freshness',
@@ -2425,7 +2425,6 @@ async function checkTypesafeRouter(): Promise<HealthCheck> {
   const cfg = readTypesafeConfig();
   const gate = cfg.enabled ? `enabled (${cfg.embedder === 'hash' ? 'hash embedder, uncalibrated' : 'onnx embedder'})` : 'disabled (set CLAUDE_FLOW_ROUTER_TYPESAFE=1)';
   try {
-    const { createRequire } = await import('module');
     const pj = createRequire(import.meta.url)('@ruvector/typesafe/package.json') as { version?: string };
     return { name, status: 'pass', message: `v${pj.version ?? '?'} installed; ${gate}` };
   } catch {
@@ -2689,6 +2688,8 @@ export const doctorCommand: Command = {
     // on display names or on whether the full or component suite was selected.
     const helperCheck = () => checkHelperIntegrity();
     const nativeAddonCheck = () => checkNativeAddonHeaders();
+    // ADR-509 — one wrapper so component map, default suite, and JSON ID map share identity.
+    const autoApproveCheck = () => checkProjectAutoApproveSettings();
     // ADR-545 — network-bound, so only via --component provenance.
     const provenanceCheck = () => checkProvenance();
 
@@ -2709,7 +2710,7 @@ export const doctorCommand: Command = {
       'browser': checkAgentBrowserVersion,
       'config': checkConfigFile,
       'stale-settings': checkStaleSettingsNpx, // #2448
-      'auto-approve': () => checkProjectAutoApproveSettings(), // ADR-509
+      'auto-approve': autoApproveCheck, // ADR-509
       'helpers': helperCheck, // #3565
       'daemon': checkDaemonStatus,
       get memory() { return [
@@ -2848,7 +2849,7 @@ export const doctorCommand: Command = {
       checkGitRepo,
       checkConfigFile,
       checkStaleSettingsNpx, // #2448/#2677 — runaway `npx @latest` in settings
-      () => checkProjectAutoApproveSettings(), // ADR-509 — project auto-approve keys
+      autoApproveCheck, // ADR-509 — project auto-approve keys
       helperCheck, // #3565 — installed signed helpers vs manifest
       checkDaemonStatus,
       checkMemoryDatabase,
@@ -2891,7 +2892,7 @@ export const doctorCommand: Command = {
       [checkNpmVersion, 'npm'], [checkClaudeCode, 'claude'],
       [checkAgentBrowserVersion, 'browser'], [checkGit, 'git'],
       [checkGitRepo, 'git-repo'], [checkConfigFile, 'config'],
-      [checkStaleSettingsNpx, 'stale-settings'], [() => checkProjectAutoApproveSettings(), 'auto-approve'], [helperCheck, 'helpers'],
+      [checkStaleSettingsNpx, 'stale-settings'], [autoApproveCheck, 'auto-approve'], [helperCheck, 'helpers'],
       [checkDaemonStatus, 'daemon'], [checkMemoryDatabase, 'memory-presence'],
       [checkMemoryStructuralIntegrity, 'memory-structural'],
       [checkMemoryIntegrity, 'memory-integrity'],

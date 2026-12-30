@@ -46,52 +46,40 @@ npx agentdb@latest stats ./.agentdb/reasoningbank.db
 
 ## Quick Start with API
 
-```typescript
-import { createAgentDBAdapter, computeEmbedding } from 'agentic-flow/reasoningbank';
+There is no `createAgentDBAdapter` factory; use the exported `AgentDB` and `ReasoningBank` classes below.
 
-// Initialize ReasoningBank with AgentDB
-const rb = await createAgentDBAdapter({
-  dbPath: '.agentdb/reasoningbank.db',
-  enableLearning: true,      // Enable learning plugins
-  enableReasoning: true,      // Enable reasoning agents
-  cacheSize: 1000,            // 1000 pattern cache
+```typescript
+import { AgentDB, EmbeddingService, ReasoningBank } from 'agentdb';
+
+const db = new AgentDB({ dbPath: '.agentdb/reasoningbank.db' });
+await db.initialize();
+const embedder = new EmbeddingService({
+  model: 'Xenova/all-MiniLM-L6-v2',
+  dimension: 384,
+  provider: 'transformers',
 });
+await embedder.initialize();
+const reasoningBank = new ReasoningBank(db.database, embedder);
 
 // Store successful experience
-const query = "How to optimize database queries?";
-const embedding = await computeEmbedding(query);
-
-await rb.insertPattern({
-  id: '',
-  type: 'experience',
-  domain: 'database-optimization',
-  pattern_data: JSON.stringify({
-    embedding,
-    pattern: {
-      query,
-      approach: 'indexing + query optimization',
-      outcome: 'success',
-      metrics: { latency_reduction: 0.85 }
-    }
-  }),
-  confidence: 0.95,
-  usage_count: 1,
-  success_count: 1,
-  created_at: Date.now(),
-  last_used: Date.now(),
+const taskType = 'database-optimization';
+const approach = 'Add a selective index, inspect the query plan, then tune the query.';
+const patternId = await reasoningBank.storePattern({
+  taskType,
+  approach,
+  successRate: 0.95,
+  tags: ['database', 'indexing'],
+  metadata: { latencyReduction: 0.85 },
 });
 
-// Retrieve similar experiences with reasoning
-const result = await rb.retrieveWithReasoning(embedding, {
-  domain: 'database-optimization',
+const patterns = await reasoningBank.searchPatterns({
+  task: `${taskType}: ${approach}`,
   k: 5,
-  useMMR: true,              // Diverse results
-  synthesizeContext: true,    // Rich context synthesis
+  filters: { taskType: 'database-optimization', minSuccessRate: 0.8 },
 });
 
-console.log('Memories:', result.memories);
-console.log('Context:', result.context);
-console.log('Patterns:', result.patterns);
+console.log({ patternId, patterns });
+await db.close();
 ```
 
 ---
@@ -115,18 +103,12 @@ const trajectory = {
   metrics: { latency_before: 2500, latency_after: 150 }
 };
 
-const embedding = await computeEmbedding(JSON.stringify(trajectory));
-
-await rb.insertPattern({
-  id: '',
-  type: 'trajectory',
-  domain: 'api-optimization',
-  pattern_data: JSON.stringify({ embedding, pattern: trajectory }),
-  confidence: 0.9,
-  usage_count: 1,
-  success_count: 1,
-  created_at: Date.now(),
-  last_used: Date.now(),
+await reasoningBank.storePattern({
+  taskType: 'api-optimization',
+  approach: trajectory.steps.map((step) => step.action).join(' -> '),
+  successRate: trajectory.outcome === 'success' ? 1 : 0,
+  tags: ['trajectory'],
+  metadata: trajectory,
 });
 ```
 
@@ -136,19 +118,19 @@ Judge whether a trajectory was successful:
 
 ```typescript
 // Retrieve similar past trajectories
-const similar = await rb.retrieveWithReasoning(queryEmbedding, {
-  domain: 'api-optimization',
+const similar = await reasoningBank.searchPatterns({
+  task: 'Optimize an API endpoint',
   k: 10,
+  filters: { taskType: 'api-optimization' },
 });
 
 // Judge based on similarity to successful patterns
-const verdict = similar.memories.filter(m =>
-  m.pattern.outcome === 'success' &&
-  m.similarity > 0.8
+const verdict = similar.filter((pattern) =>
+  pattern.successRate > 0.8 && (pattern.similarity ?? 0) > 0.8
 ).length > 5 ? 'likely_success' : 'needs_review';
 
 console.log('Verdict:', verdict);
-console.log('Confidence:', similar.memories[0]?.similarity || 0);
+console.log('Confidence:', similar[0]?.similarity ?? 0);
 ```
 
 ### 3. Memory Distillation
@@ -157,10 +139,10 @@ Consolidate similar experiences into patterns:
 
 ```typescript
 // Get all experiences in domain
-const experiences = await rb.retrieveWithReasoning(embedding, {
-  domain: 'api-optimization',
+const experiences = await reasoningBank.searchPatterns({
+  task: 'Reusable API optimization strategies',
   k: 100,
-  optimizeMemory: true,  // Automatic consolidation
+  filters: { taskType: 'api-optimization' },
 });
 
 // Distill into high-level pattern
@@ -168,23 +150,16 @@ const distilledPattern = {
   domain: 'api-optimization',
   pattern: 'For N+1 queries: add eager loading, then cache',
   success_rate: 0.92,
-  sample_size: experiences.memories.length,
+  sample_size: experiences.length,
   confidence: 0.95
 };
 
-await rb.insertPattern({
-  id: '',
-  type: 'distilled-pattern',
-  domain: 'api-optimization',
-  pattern_data: JSON.stringify({
-    embedding: await computeEmbedding(JSON.stringify(distilledPattern)),
-    pattern: distilledPattern
-  }),
-  confidence: 0.95,
-  usage_count: 0,
-  success_count: 0,
-  created_at: Date.now(),
-  last_used: Date.now(),
+await reasoningBank.storePattern({
+  taskType: distilledPattern.domain,
+  approach: distilledPattern.pattern,
+  successRate: distilledPattern.success_rate,
+  tags: ['distilled'],
+  metadata: { sampleSize: distilledPattern.sample_size },
 });
 ```
 
@@ -199,17 +174,16 @@ AgentDB provides 4 reasoning modules that enhance ReasoningBank:
 Find similar successful patterns:
 
 ```typescript
-const result = await rb.retrieveWithReasoning(queryEmbedding, {
-  domain: 'problem-solving',
+const result = await reasoningBank.searchPatterns({
+  task: 'Solve a difficult problem',
   k: 10,
-  useMMR: true,  // Maximal Marginal Relevance for diversity
+  filters: { taskType: 'problem-solving', minSuccessRate: 0.8 },
 });
 
-// PatternMatcher returns diverse, relevant memories
-result.memories.forEach(mem => {
-  console.log(`Pattern: ${mem.pattern.approach}`);
-  console.log(`Similarity: ${mem.similarity}`);
-  console.log(`Success Rate: ${mem.success_count / mem.usage_count}`);
+result.forEach((pattern) => {
+  console.log(`Pattern: ${pattern.approach}`);
+  console.log(`Similarity: ${pattern.similarity}`);
+  console.log(`Success Rate: ${pattern.successRate}`);
 });
 ```
 
@@ -218,17 +192,14 @@ result.memories.forEach(mem => {
 Generate rich context from multiple memories:
 
 ```typescript
-const result = await rb.retrieveWithReasoning(queryEmbedding, {
-  domain: 'code-optimization',
-  synthesizeContext: true,  // Enable context synthesis
+const result = await reasoningBank.searchPatterns({
+  task: 'Optimize this code path',
   k: 5,
+  filters: { taskType: 'code-optimization' },
 });
 
-// ContextSynthesizer creates coherent narrative
-console.log('Synthesized Context:', result.context);
-// "Based on 5 similar optimizations, the most effective approach
-//  involves profiling, identifying bottlenecks, and applying targeted
-//  improvements. Success rate: 87%"
+const context = result.map((pattern) => pattern.approach).join('\n');
+console.log('Relevant approaches:', context);
 ```
 
 ### 3. MemoryOptimizer
@@ -236,14 +207,23 @@ console.log('Synthesized Context:', result.context);
 Automatically consolidate and prune:
 
 ```typescript
-const result = await rb.retrieveWithReasoning(queryEmbedding, {
-  domain: 'testing',
-  optimizeMemory: true,  // Enable automatic optimization
-});
+const patternIdsToDelete: number[] = [];
+let offset = 0;
+let total = 0;
+do {
+  const page = reasoningBank.listPatterns({
+    taskType: 'testing',
+    limit: 100,
+    offset,
+  });
+  patternIdsToDelete.push(
+    ...page.items.filter((pattern) => pattern.successRate < 0.2).map((pattern) => pattern.id!),
+  );
+  offset += page.items.length;
+  total = page.total;
+} while (offset < total);
 
-// MemoryOptimizer consolidates similar patterns and prunes low-quality
-console.log('Optimizations:', result.optimizations);
-// { consolidated: 15, pruned: 3, improved_quality: 0.12 }
+for (const patternId of patternIdsToDelete) reasoningBank.deletePattern(patternId);
 ```
 
 ### 4. ExperienceCurator
@@ -251,16 +231,15 @@ console.log('Optimizations:', result.optimizations);
 Filter by quality and relevance:
 
 ```typescript
-const result = await rb.retrieveWithReasoning(queryEmbedding, {
-  domain: 'debugging',
+const result = await reasoningBank.searchPatterns({
+  task: 'Debug an intermittent failure',
   k: 20,
-  minConfidence: 0.8,  // Only high-confidence experiences
+  filters: { taskType: 'debugging', minSuccessRate: 0.8 },
 });
 
-// ExperienceCurator returns only quality experiences
-result.memories.forEach(mem => {
-  console.log(`Confidence: ${mem.confidence}`);
-  console.log(`Success Rate: ${mem.success_count / mem.usage_count}`);
+result.forEach((pattern) => {
+  console.log(`Similarity: ${pattern.similarity}`);
+  console.log(`Success Rate: ${pattern.successRate}`);
 });
 ```
 
@@ -313,39 +292,27 @@ Organize memories by abstraction level:
 
 ```typescript
 // Low-level: Specific implementation
-await rb.insertPattern({
-  type: 'concrete',
-  domain: 'debugging/null-pointer',
-  pattern_data: JSON.stringify({
-    embedding,
-    pattern: { bug: 'NPE in UserService.getUser()', fix: 'Add null check' }
-  }),
-  confidence: 0.9,
-  // ...
+await reasoningBank.storePattern({
+  taskType: 'debugging/null-pointer',
+  approach: 'For an NPE in UserService.getUser(), add a validated null check.',
+  successRate: 0.9,
+  tags: ['concrete'],
 });
 
 // Mid-level: Pattern across similar cases
-await rb.insertPattern({
-  type: 'pattern',
-  domain: 'debugging',
-  pattern_data: JSON.stringify({
-    embedding,
-    pattern: { category: 'null-pointer', approach: 'defensive-checks' }
-  }),
-  confidence: 0.85,
-  // ...
+await reasoningBank.storePattern({
+  taskType: 'debugging',
+  approach: 'Use defensive checks at nullable boundaries.',
+  successRate: 0.85,
+  tags: ['pattern', 'null-pointer'],
 });
 
 // High-level: General principle
-await rb.insertPattern({
-  type: 'principle',
-  domain: 'software-engineering',
-  pattern_data: JSON.stringify({
-    embedding,
-    pattern: { principle: 'fail-fast with clear errors' }
-  }),
-  confidence: 0.95,
-  // ...
+await reasoningBank.storePattern({
+  taskType: 'software-engineering',
+  approach: 'Fail fast with clear errors.',
+  successRate: 0.95,
+  tags: ['principle'],
 });
 ```
 
@@ -355,17 +322,22 @@ Transfer learning across domains:
 
 ```typescript
 // Learn from backend optimization
-const backendExperience = await rb.retrieveWithReasoning(embedding, {
-  domain: 'backend-optimization',
+const backendExperience = await reasoningBank.searchPatterns({
+  task: 'Reduce backend latency',
   k: 10,
+  filters: { taskType: 'backend-optimization' },
 });
 
 // Apply to frontend optimization
-const transferredKnowledge = backendExperience.memories.map(mem => ({
-  ...mem,
-  domain: 'frontend-optimization',
-  adapted: true,
+const transferredKnowledge = backendExperience.map((pattern) => ({
+  taskType: 'frontend-optimization',
+  approach: `Adapted from backend: ${pattern.approach}`,
+  successRate: pattern.successRate,
+  tags: [...(pattern.tags ?? []), 'transferred'],
 }));
+for (const pattern of transferredKnowledge) {
+  await reasoningBank.storePattern(pattern);
+}
 ```
 
 ---
@@ -411,23 +383,30 @@ DEBUG=agentdb:* npx agentdb@latest migrate --source .swarm/memory.db
 
 ### Issue: Low confidence scores
 ```typescript
-// Enable context synthesis for better quality
-const result = await rb.retrieveWithReasoning(embedding, {
-  synthesizeContext: true,
-  useMMR: true,
+// Search a broader candidate set, then inspect similarity and success rate.
+const result = await reasoningBank.searchPatterns({
+  task: 'Current task description',
   k: 10,
+  threshold: 0.5,
+  rerank: true,
 });
 ```
 
 ### Issue: Memory growing too large
 ```typescript
-// Enable automatic optimization
-const result = await rb.retrieveWithReasoning(embedding, {
-  optimizeMemory: true,  // Consolidates similar patterns
-});
+const patternIdsToDelete: number[] = [];
+let offset = 0;
+let total = 0;
+do {
+  const page = reasoningBank.listPatterns({ limit: 100, offset });
+  patternIdsToDelete.push(
+    ...page.items.filter((pattern) => pattern.successRate < 0.2).map((pattern) => pattern.id!),
+  );
+  offset += page.items.length;
+  total = page.total;
+} while (offset < total);
 
-// Or manually optimize
-await rb.optimize();
+for (const patternId of patternIdsToDelete) reasoningBank.deletePattern(patternId);
 ```
 
 ---

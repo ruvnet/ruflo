@@ -7,6 +7,7 @@
 
 import type { AgentsMdOptions, AgentsMdTemplate } from '../types.js';
 import { BUILT_IN_SKILLS } from '../templates/index.js';
+import { sharedPhonePairing } from './shared-instructions.js';
 
 export function concurrentRufloWorkflow(): string {
   return `## Ruflo + Codex Automated Workflow
@@ -339,6 +340,8 @@ npx @claude-flow/cli hooks route --task "current task description"
 npx @claude-flow/cli swarm init --topology hierarchical
 npx @claude-flow/cli hooks pre-task --description "task summary"
 \`\`\`
+
+${sharedPhonePairing()}
 
 ## Links
 

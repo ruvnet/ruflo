@@ -13,6 +13,7 @@ export {
   hasConsent,
   readConsents,
   recordConsent,
+  recordConsentPersisted,
   revokeConsent,
 } from './consent.js';
 export {
@@ -22,6 +23,7 @@ export {
   promoEligible,
   recordDisclosureAccepted,
   recordDisclosureDeclined,
+  recordDisclosureDeclinedPersisted,
   recordDisclosureReenabled,
   recordDisclosureShown,
   selectDisclosureMessage,

@@ -9,7 +9,7 @@
 // METHOD
 //   1. Resolve the session jsonl: `--session-id <id>` or `--latest` (default).
 //   2. Parse all assistant messages with `usage` blocks.
-//   3. Cost each message via the shared PRICING table (_prices.mjs).
+//   3. Cost each message at its own model's price-book row (_prices.mjs costForModel).
 //   4. Sort by cost descending, surface top-N.
 //   5. Output: total + per-message breakdown + cost-percentile context.
 //
@@ -31,7 +31,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 // iter 73 — shared PRICING + cost helpers.
-import { modelTier, costForUsage } from './_prices.mjs';
+import { modelTier, costForModel } from './_prices.mjs';
 import { mergeCall } from './_claude-calls.mjs';
 
 const PROJECTS_DIR = join(homedir(), '.claude', 'projects');
@@ -111,7 +111,7 @@ function summarizeMessages(jsonlPath) {
   }
   for (const { model, timestamp, usage: u } of calls.values()) {
     const tier = modelTier(model);
-    const cost = costForUsage(tier, u);
+    const cost = costForModel(model, u);
     messages.push({
       timestamp,
       model,

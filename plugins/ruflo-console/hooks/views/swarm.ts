@@ -13,7 +13,7 @@ export function swarmFacts(swarm: SwarmInfo, nowMs: number, agents: readonly Age
   const status = swarmStatusOf(swarm, nowMs, agents)
 
   return {
-    text: `${membersText(status)}${swarm.maxAgents !== undefined ? ` · max ${swarm.maxAgents}` : ''} · updated ${status.updatedMs === undefined ? 'n/a' : ago(status.updatedMs, nowMs)}${status.isStale ? ' · stale' : ''}`,
+    text: `${swarm.reportedAgentCount === undefined ? membersText(status) : `${swarm.reportedAgentCount} active · membership IDs unsupported by swarm_status`}${swarm.maxAgents !== undefined ? ` · max ${swarm.maxAgents}` : ''} · updated ${status.updatedMs === undefined ? 'n/a' : ago(status.updatedMs, nowMs)}${status.isStale ? ' · stale' : ''}`,
     isStale: status.isStale,
     found: status.found,
   }
@@ -37,18 +37,19 @@ export function swarmView(ctx: Ctx): RenderElement {
   if (snap === null) return text(ctx, 'reading ruflo state…', { dimColor: true })
 
   if (swarm === null && hive === null && agents.length === 0) {
-    rows.push(starts(ctx, 'No swarm here yet: start a hierarchical one, then spawn agents into it.', ['swarm', 'spawn-coder', 'spawn-tester', 'spawn-reviewer']))
+    if (!ctx.state.options.sharedMcp || snap.sharedHealth?.swarm_status?.startsWith('empty') === true) rows.push(starts(ctx, 'No swarm here yet: start a hierarchical one, then spawn agents into it.', ['swarm', 'spawn-coder', 'spawn-tester', 'spawn-reviewer']))
 
     return col(ctx, rows, 'swarm')
   }
 
+  const total = ctx.state.options.sharedMcp ? `${agents.length} agents from agent_list` : onDisk(agents.length)
   const facts = swarm === null ? null : swarmFacts(swarm, ctx.nowMs, agents)
 
   rows.push(kv(ctx, 'topology', swarm === null || facts === null ? `${hive?.topology ?? 'n/a'} (hive-mind)` : `${swarm.topology}${swarm.strategy !== undefined ? ` · ${swarm.strategy}` : ''} · ${swarm.status} · ${facts.text}`, facts?.isStale === true ? THEME.warn : undefined))
   // The graph draws the swarm's own members (frames.ts topoModelOf); with no swarm record it draws the agents on disk.
-  rows.push(picture(ctx, 'topology', `graph needs a terminal: ${swarm === null ? onDisk(agents.length) : `${facts?.found ?? 0} swarm member${facts?.found === 1 ? '' : 's'}`}`))
+  if (swarm?.reportedAgentCount === undefined) rows.push(picture(ctx, 'topology', `graph needs a terminal: ${swarm === null ? total : `${facts?.found ?? 0} swarm member${facts?.found === 1 ? '' : 's'}`}`))
   rows.push(text(ctx, '★ leader · ◉ busy (a dot runs to it while it works) · ● idle · grey stopped · a white flash = an event about that agent', { dimColor: true }))
-  rows.push(rule(ctx, 'Agents', `${onDisk(agents.length)} (every swarm) · j/k pick · d open · x actions`))
+  rows.push(rule(ctx, 'Agents', `${total} (${ctx.state.options.sharedMcp ? 'general roster' : 'every swarm'}) · j/k pick · d open · x actions`))
   const labels = agentLabels(agents)
   // The type column only earns its room when some agent has a name that is not its type.
   const hasTypes = agents.some(agent => agent.name !== undefined && agent.name !== agent.type)

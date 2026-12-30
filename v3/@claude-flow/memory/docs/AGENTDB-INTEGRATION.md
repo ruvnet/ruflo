@@ -329,6 +329,9 @@ Native HNSW index is not built; exact cosine fallback is available
 # Ubuntu/Debian
 sudo apt-get install build-essential python3
 
+# SLES/openSUSE
+sudo zypper install gcc gcc-c++ make python3
+
 # macOS
 xcode-select --install
 

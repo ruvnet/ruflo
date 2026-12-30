@@ -1165,6 +1165,8 @@ export async function bridgeStoreEntry(options: {
    *  (agentdb embedder absent/threw AND no real local model). The row was
    *  written without a vector, so semantic search cannot find it. */
   embeddingError?: string;
+  /** Epoch ms the row expires at; null when it never does. */
+  expiresAt?: number | null;
 } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeStoreEntry(options));
   // ADR-323 — validated once in storeEntry() before this is reached on that
@@ -1212,6 +1214,7 @@ export async function bridgeStoreEntry(options: {
     }
     const id = generateId('entry');
     const now = Date.now();
+    const expiresAt = ttl ? now + (ttl * 1000) : null;
 
     // #2245 — record the activity so signalsProcessed stops being a dead
     // zero. Fire-and-forget; never blocks the write path.
@@ -1314,7 +1317,7 @@ export async function bridgeStoreEntry(options: {
       JSON.stringify(options.metadata ?? {}),
       provenanceType,
       now, now,
-      ttl ? now + (ttl * 1000) : null
+      expiresAt
     );
 
     let runResult;
@@ -1422,6 +1425,7 @@ export async function bridgeStoreEntry(options: {
       id,
       embedding: embeddingJson ? { dimensions, model } : undefined,
       rawEmbedding: embeddingArr ?? undefined,
+      expiresAt,
       guarded: true,
       cached: true,
       attested: true,
@@ -1909,15 +1913,11 @@ export async function bridgeGetEntry(options: {
       return { success: true, found: false };
     }
 
-    // Update access count
-    try {
-      ctx.db.prepare(
-        `UPDATE memory_entries SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?`
-      ).run(Date.now(), row.id);
-    } catch {
-      // Non-fatal
-    }
-
+    // #4734: a get is a pure READ. Do not bump access_count or write
+    // last_accessed_at — doing so made every retrieve a writer on the shared
+    // store, contending with real writers under load (and on the sql.js fallback
+    // it rewrote the whole image). accessCount below is display-only, matching
+    // memory-initializer.getEntry; it is not consulted for eviction/decay.
     let tags: string[] = [];
     if (row.tags) {
       try { tags = JSON.parse(row.tags); } catch { /* invalid */ }
@@ -2452,7 +2452,7 @@ export async function bridgeSearchBruteForceCosine(
 export async function bridgeAddEmbedding(
   id: string,
   embedding: number[],
-  entry: { id: string; key: string; namespace: string; content: string },
+  entry: { id: string; key: string; namespace: string; content: string; tags?: string[]; expiresAt?: number | null },
   dbPath?: string,
 ): Promise<boolean | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeAddEmbedding(id, embedding, entry, dbPath));
@@ -2465,6 +2465,12 @@ export async function bridgeAddEmbedding(
   try {
     const now = Date.now();
     const embeddingJson = JSON.stringify(embedding);
+    // A CLI store writes memory.db and lands here as the AgentDB mirror the
+    // MCP tools read. Carry the row's tags and expiry when the caller gives
+    // them, or the mirror serves the entry untagged after its TTL.
+    const rowColumns: Array<[string, string | number | null]> = [];
+    if (entry.tags !== undefined) rowColumns.push(['tags', entry.tags.length > 0 ? JSON.stringify(entry.tags) : null]);
+    if (entry.expiresAt !== undefined) rowColumns.push(['expires_at', entry.expiresAt]);
     // Do not use INSERT OR REPLACE here. storeEntry() has already written the
     // authoritative row, including provenance/tags/metadata; REPLACE deleted
     // that row and recreated it without provenance_type, silently resetting
@@ -2473,8 +2479,8 @@ export async function bridgeAddEmbedding(
       INSERT INTO memory_entries (
         id, key, namespace, content, type,
         embedding, embedding_dimensions, embedding_model,
-        created_at, updated_at, status
-      ) VALUES (?, ?, ?, ?, 'semantic', ?, ?, ?, ?, ?, 'active')
+        created_at, updated_at, status${rowColumns.map(([column]) => `, ${column}`).join('')}
+      ) VALUES (?, ?, ?, ?, 'semantic', ?, ?, ?, ?, ?, 'active'${rowColumns.map(() => ', ?').join('')})
       ON CONFLICT(namespace, key) DO UPDATE SET
         id                   = excluded.id,
         content              = excluded.content,
@@ -2483,11 +2489,11 @@ export async function bridgeAddEmbedding(
         embedding_dimensions = excluded.embedding_dimensions,
         embedding_model      = excluded.embedding_model,
         updated_at           = excluded.updated_at,
-        status               = 'active'
+        status               = 'active'${rowColumns.map(([column]) => `,\n        ${column} = excluded.${column}`).join('')}
     `).run(
       id, entry.key, entry.namespace, entry.content,
       embeddingJson, embedding.length, embedderModelLabel(registry.getAgentDB()?.embedder, embedding.length),
-      now, now,
+      now, now, ...rowColumns.map(([, value]) => value),
     );
     return true;
   } catch {
@@ -2657,7 +2663,7 @@ export async function bridgeStorePattern(options: {
   confidence: number;
   metadata?: Record<string, unknown>;
   dbPath?: string;
-}): Promise<{ success: boolean; patternId: string; controller: string; hasEmbedding?: boolean; embeddingError?: string; error?: string } | null> {
+}): Promise<{ success: boolean; patternId: string; controller: string; hasEmbedding?: boolean; embeddingError?: string; persisted?: boolean; error?: string } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeStorePattern(options));
   const registry = await getRegistry(options.dbPath);
   if (!registry) return null;
@@ -2719,7 +2725,21 @@ export async function bridgeStorePattern(options: {
         metadata: options.metadata,
       });
       // Saves are debounced; a short-lived CLI process can exit first.
-      if (typeof reasoningBank.flushToDisk === 'function') reasoningBank.flushToDisk();
+      // #5538: flushToDisk() returns false when the write fails (#4880). The
+      // pattern stays in memory and the bank stays dirty for a later save, but
+      // this call must not report it as stored.
+      const flushed = typeof reasoningBank.flushToDisk === 'function' ? reasoningBank.flushToDisk() : undefined;
+      if (flushed === false) {
+        const state = typeof reasoningBank.getFlushState === 'function' ? reasoningBank.getFlushState() : null;
+        return {
+          success: false,
+          patternId,
+          controller: 'reasoningBank',
+          hasEmbedding: embedding.length > 0,
+          persisted: false,
+          error: `pattern kept in memory but not saved to disk${state?.lastFlushError ? `: ${state.lastFlushError}` : ''}`,
+        };
+      }
       return {
         success: true,
         patternId,
@@ -2753,16 +2773,21 @@ export async function bridgeStorePattern(options: {
       };
     }
 
-    // Add to HNSW index for fast semantic search (bridgeStoreEntry stores SQL only)
-    if (result.rawEmbedding) {
+    // Mirror into the sibling AgentDB store only when bridgeStoreEntry wrote
+    // to the default CLI memory.db; explicit non-default paths must neither
+    // write into the default store nor replay the primary write (#5536).
+    if (result.rawEmbedding && options.dbPath) {
       try {
-        const { addToHNSWIndex } = await import('./memory-initializer.js');
-        await addToHNSWIndex(result.id, result.rawEmbedding, {
-          id: result.id,
-          key: patternId,
-          namespace: 'pattern',
-          content: patternValue,
-        });
+        const { addToHNSWIndex, isDefaultMemoryDbPath } = await import('./memory-initializer.js');
+        if (isDefaultMemoryDbPath(options.dbPath)) {
+          const mirrorDbPath = siblingAgentDbPath(options.dbPath) ?? undefined;
+          await addToHNSWIndex(result.id, result.rawEmbedding, {
+            id: result.id,
+            key: patternId,
+            namespace: 'pattern',
+            content: patternValue,
+          }, { tags: [options.type, 'reasoning-pattern'], expiresAt: result.expiresAt ?? null }, mirrorDbPath);
+        }
       } catch { /* HNSW is best-effort */ }
     }
 
@@ -2974,7 +2999,7 @@ export async function bridgeRecordFeedback(options: {
   // root lead session (0 = lead, 1+ = subagent). Both undefined for top-level work.
   parentAgentId?: string;
   depth?: number;
-}): Promise<{ success: boolean; controller: string; updated: number } | null> {
+}): Promise<{ success: boolean; controller: string; updated: number; stored: boolean } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeRecordFeedback(options));
   const patterns = validateFeedbackPatterns(options.patterns);
   const registry = await getRegistry(options.dbPath);
@@ -3077,19 +3102,29 @@ export async function bridgeRecordFeedback(options: {
     }
 
     // Always store feedback as a memory entry for retrieval (ensures it persists)
-    const storeResult = await bridgeStoreEntry({
-      key: `feedback-${options.taskId}`,
-      value: JSON.stringify(options),
-      namespace: 'feedback',
-      tags: [options.success ? 'success' : 'failure', options.agent || 'unknown'],
-      dbPath: options.dbPath,
-    });
-    if (storeResult?.success) {
+    let stored = false;
+    try {
+      const storeResult = await bridgeStoreEntry({
+        key: `feedback-${options.taskId}`,
+        value: JSON.stringify(options),
+        namespace: 'feedback',
+        tags: [options.success ? 'success' : 'failure', options.agent || 'unknown'],
+        dbPath: options.dbPath,
+      });
+      stored = storeResult?.success === true;
+    } catch {
+      // A thrown store is a refused store. It must not erase controllers
+      // that already accepted the feedback above.
+    }
+    if (stored) {
       controller = controller === 'none' ? 'bridge-store' : `${controller}+bridge-store`;
       updated++;
     }
 
-    return { success: true, controller, updated };
+    // #5474: success means a controller actually accepted the feedback.
+    // `stored` is separate so a caller that needs the feedback entry itself
+    // can tell a trajectory-only recording from a persisted one.
+    return { success: updated > 0, controller, updated, stored };
   } catch {
     return null;
   }

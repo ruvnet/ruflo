@@ -179,7 +179,7 @@ export const GIT_ROOT_STATUSLINE_CMD =
 const HELPER_SUBCOMMANDS: Record<string, readonly string[]> = {
   'hook-handler.cjs': [
     'pre-bash', 'post-bash', 'pre-edit', 'post-edit', 'pre-task', 'post-task', 'pre-command', 'post-command',
-    'route', 'session-restore', 'session-end', 'session-start', 'notify', 'stats', 'status', 'compact-manual', 'compact-auto',
+    'route', 'session-restore', 'session-end', 'session-start', 'notify', 'stats', 'status', 'subagent-start', 'subagent-stop', 'compact-manual', 'compact-auto',
   ],
   'auto-memory-hook.mjs': ['import', 'sync', 'status'],
 };
@@ -242,6 +242,10 @@ const LEGACY_NPX_HOOK =
  * `node -r`, `--import` or a NODE_OPTIONS= prefix, or with code chained on) is
  * a command ruflo did not write.
  */
-export function isRufloHelperCommand(command: string): boolean {
+export function isRufloHelperCommand(command: string, helper?: string, subcommand?: string): boolean {
+  if (helper !== undefined || subcommand !== undefined) {
+    if (!helper || subcommand === undefined || !RUFLO_HELPERS.includes(helper)) return false;
+    return generatedForms(`.claude/helpers/${helper}`, subcommand).includes(command);
+  }
   return rufloCommands().has(command) || LEGACY_NPX_HOOK.test(command);
 }

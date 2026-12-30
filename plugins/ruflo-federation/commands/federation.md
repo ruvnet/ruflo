@@ -12,7 +12,7 @@ Subcommands:
 - `join <endpoint>` -- Connect to a federation peer
 - `leave` -- Leave the federation gracefully
 - `peers` -- List known peers with trust levels
-- `send <node-id> <message-type> <payload>` -- Send a message to a peer with optional budget controls (ADR-097)
+- `send` -- Unavailable in the standalone 1.0.8 CLI. The budget controls below apply to integrations that support sending.
 - `status` -- Show federation health, sessions, metrics
 - `audit [--compliance hipaa|soc2|gdpr] [--since DATE]` -- Query audit logs
 - `trust <node-id> [--review]` -- View trust score breakdown
@@ -29,12 +29,12 @@ Errors return constant strings (`HOP_LIMIT_EXCEEDED`, `BUDGET_EXCEEDED`, `INVALI
 
 Steps by subcommand:
 
-**init**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation init`
-**join**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation join ENDPOINT`
-**leave**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation leave`
-**peers**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation peers`
-**send**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation send NODE_ID MSG_TYPE PAYLOAD [--max-hops N] [--max-tokens N] [--max-usd N] [--hop-count N] [--spent-tokens N] [--spent-usd N]`
-**status**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation status`
-**audit**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation audit --compliance MODE --since DATE`
-**trust**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation trust NODE_ID --review`
-**config**: `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation config --pii-policy PATH`
+**init**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation init`
+**join**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation join ENDPOINT`
+**leave**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation leave`
+**peers**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation peers`
+**send**: Explain that the standalone 1.0.8 CLI has no `send` subcommand.
+**status**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation status`
+**audit**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation audit --since DATE`. Omit `--since DATE` when no start date was given. For compliance filtering, follow the [audit skill](../skills/federation-audit/SKILL.md).
+**trust**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation trust NODE_ID --review`
+**config**: `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation config --pii-policy PATH`

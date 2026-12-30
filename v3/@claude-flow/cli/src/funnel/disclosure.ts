@@ -85,13 +85,19 @@ export function recordDisclosureShown(now: Date = new Date()): DisclosureRecord 
 
 /** User explicitly declined (e.g. `ruflo funnel disable`). */
 export function recordDisclosureDeclined(now: Date = new Date()): DisclosureRecord {
+  return recordDisclosureDeclinedPersisted(now).record;
+}
+
+export function recordDisclosureDeclinedPersisted(
+  now: Date = new Date(),
+): { record: DisclosureRecord; persisted: boolean } {
   const current = getDisclosure();
   const rec: DisclosureRecord = {
     state: 'disclosed_disabled',
     firstShownAt: current.firstShownAt ?? now.toISOString(),
   };
-  writeStateJson(DISCLOSURE_FILE, rec);
-  return rec;
+  const persisted = writeStateJson(DISCLOSURE_FILE, rec);
+  return { record: rec, persisted };
 }
 
 /** Re-enable after a prior decline (explicit user action only). */

@@ -1,0 +1,47 @@
+{
+  "name": "@claude-flow/phone-host",
+  "version": "1.2.0",
+  "description": "Opt-in add-on: pair the RuFlo or Orca phone app with this computer over LAN or Tailscale (end-to-end encrypted), with an optional full-access mode for terminals and agent tabs",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "ruflo-phone": "bin/ruflo-phone.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/**",
+    "src/**",
+    "bundle/**",
+    "README.md",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "qrcode-terminal": "0.12.0",
+    "tweetnacl": "1.0.3",
+    "ws": "8.18.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ruvnet/ruflo.git",
+    "directory": "phone-host"
+  },
+  "optionalDependencies": {
+    "@lydell/node-pty": "1.2.0-beta.18"
+  },
+  "keywords": [
+    "ruflo",
+    "claude-flow",
+    "orca",
+    "mobile",
+    "pairing",
+    "e2ee"
+  ]
+}

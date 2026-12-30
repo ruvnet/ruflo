@@ -11,9 +11,12 @@ const os = require('os');
 
 const platform = os.platform();
 const homeDir = os.homedir();
+// #5176: hooks run with CLAUDE_PROJECT_DIR set; the cwd may be a subdirectory.
+const PROJECT_ROOT = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const DEFAULT_METRICS = { edits: 0, commands: 0, tasks: 0, errors: 0 };
 
 function getDataDir() {
-  const localDir = path.join(process.cwd(), '.claude-flow', 'sessions');
+  const localDir = path.join(PROJECT_ROOT, '.claude-flow', 'sessions');
   if (fs.existsSync(path.dirname(localDir))) {
     return localDir;
   }
@@ -48,8 +51,8 @@ function archiveId(id) {
 // The project session directory must resolve inside the project (no
 // symlinked escape). The per-user fallback directory is not project-owned.
 function assertSessionDirContained() {
-  if (SESSION_DIR !== path.join(process.cwd(), '.claude-flow', 'sessions')) return;
-  const root = fs.realpathSync(process.cwd());
+  if (SESSION_DIR !== path.join(PROJECT_ROOT, '.claude-flow', 'sessions')) return;
+  const root = fs.realpathSync(PROJECT_ROOT);
   // Resolve the deepest part of the path that exists (lstat: a symlink counts),
   // so a symlinked .claude-flow is refused before anything is created under it.
   let dir = SESSION_DIR;
@@ -74,6 +77,31 @@ function atomicWrite(file, data) {
   fs.renameSync(tmp, file);
 }
 
+// #5176: current.json may be corrupt or partial; read it as null instead of throwing out of a hook.
+function readSession() {
+  try {
+    const session = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
+    return session && typeof session === 'object' && !Array.isArray(session) ? session : null;
+  } catch { return null; }
+}
+
+// A corrupt current.json is kept as current.json.corrupt, so the next session starts clean.
+function setAsideCorrupt() {
+  try {
+    assertSessionDirContained();
+    fs.renameSync(SESSION_FILE, SESSION_FILE + '.corrupt');
+  } catch { /* best effort */ }
+}
+
+function elapsedMs(startedAt) {
+  const started = Date.parse(startedAt);
+  return Number.isFinite(started) ? Date.now() - started : null;
+}
+
+function formatMinutes(ms) {
+  return ms === null ? 'unknown' : `${Math.round(ms / 1000 / 60)} minutes`;
+}
+
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -89,9 +117,9 @@ const commands = {
       id: sessionId,
       startedAt: new Date().toISOString(),
       platform: platform,
-      cwd: process.cwd(),
+      cwd: PROJECT_ROOT,
       context: {},
-      metrics: { edits: 0, commands: 0, tasks: 0, errors: 0 }
+      metrics: { ...DEFAULT_METRICS }
     };
     atomicWrite(SESSION_FILE, JSON.stringify(session, null, 2));
     console.log(`Session started: ${sessionId}`);
@@ -103,7 +131,12 @@ const commands = {
       console.log('No session to restore');
       return null;
     }
-    const session = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
+    const session = readSession();
+    if (!session) {
+      console.log('Session file corrupted; starting fresh');
+      setAsideCorrupt();
+      return commands.start();
+    }
     session.restoredAt = new Date().toISOString();
     atomicWrite(SESSION_FILE, JSON.stringify(session, null, 2));
     console.log(`Session restored: ${session.id}`);
@@ -115,9 +148,14 @@ const commands = {
       console.log('No active session');
       return null;
     }
-    const session = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
+    const session = readSession();
+    if (!session) {
+      console.log('Session file corrupted; set aside as current.json.corrupt');
+      setAsideCorrupt();
+      return null;
+    }
     session.endedAt = new Date().toISOString();
-    session.duration = Date.now() - new Date(session.startedAt).getTime();
+    session.duration = elapsedMs(session.startedAt);
 
     // Archive under a validated name; a crafted id cannot pick the path.
     const id = archiveId(session.id);
@@ -125,7 +163,7 @@ const commands = {
     fs.unlinkSync(SESSION_FILE);
 
     console.log(`Session ended: ${id}`);
-    console.log(`Duration: ${Math.round(session.duration / 1000 / 60)} minutes`);
+    console.log(`Duration: ${formatMinutes(session.duration)}`);
     return session;
   },
 
@@ -134,12 +172,16 @@ const commands = {
       console.log('No active session');
       return null;
     }
-    const session = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
-    const duration = Date.now() - new Date(session.startedAt).getTime();
+    const session = readSession();
+    if (!session) {
+      console.log('Session file corrupted');
+      return null;
+    }
+    const duration = elapsedMs(session.startedAt);
     console.log(`Session: ${session.id}`);
     console.log(`Platform: ${session.platform}`);
     console.log(`Started: ${session.startedAt}`);
-    console.log(`Duration: ${Math.round(duration / 1000 / 60)} minutes`);
+    console.log(`Duration: ${formatMinutes(duration)}`);
     return session;
   },
 
@@ -147,8 +189,10 @@ const commands = {
     if (!hasSessionFile()) {
       return null;
     }
-    const session = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
-    if (session.metrics[name] !== undefined) {
+    const session = readSession();
+    if (!session) return null;
+    if (!session.metrics || typeof session.metrics !== 'object') session.metrics = { ...DEFAULT_METRICS };
+    if (typeof session.metrics[name] === 'number') {
       session.metrics[name]++;
       atomicWrite(SESSION_FILE, JSON.stringify(session, null, 2));
     }

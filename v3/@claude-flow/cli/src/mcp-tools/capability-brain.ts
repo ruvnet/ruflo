@@ -613,6 +613,27 @@ export const CAPABILITY_DOMAINS: readonly CapabilityDomainDefinition[] = [
     verifyBeforeUse: ['Prefer native executor tools for ordinary shell/file work.', 'Validate command, cwd, environment, timeout, and destructive scope.'],
   },
   {
+    id: 'phone-remote',
+    name: 'Phone Pairing (RuFlo / Orca app)',
+    prefixes: ['phone_'],
+    description: 'Opt-in phone host (@claude-flow/phone-host): install, run the daemon, pair, list and revoke phones over LAN or Tailscale.',
+    taskSignals: ['phone', 'mobile', 'pair phone', 'iphone', 'orca app'],
+    commands: ['phone setup', 'phone status', 'phone daemon start', 'phone pair', 'phone devices', 'phone revoke'],
+    skills: [],
+    agents: [],
+    maturity: 'experimental',
+    authority: 'control-plane',
+    risk: 'privileged',
+    optionalRuntime: true,
+    availabilityMode: 'registered-degraded',
+    riskFlags: ['read', 'local-write', 'process-exec', 'network', 'credential-pii', 'approval'],
+    useWhen: 'The user wants to reach this computer from the RuFlo or Orca phone app.',
+    verifyBeforeUse: [
+      'Full access lets a paired phone run any command on this computer as the user.',
+      'Pairing codes, QR codes and links are credentials: never echo, log or paste them.',
+    ],
+  },
+  {
     id: 'runtime-services',
     name: 'Other Registered Runtime Services',
     prefixes: [],
@@ -699,6 +720,7 @@ const TOOL_OWNERSHIP: ReadonlyArray<{
   { prefixes: ['x_federation_'], packageOwner: '@claude-flow/cli', pluginOwner: 'ruflo-x-gateway' },
   { prefixes: ['rure_'], packageOwner: '@claude-flow/cli', pluginOwner: 'ruflo-rure' },
   { prefixes: ['team_'], packageOwner: '@claude-flow/cli' },
+  { prefixes: ['phone_'], packageOwner: '@claude-flow/phone-host' },
 ] as const;
 
 function ownershipForTool(

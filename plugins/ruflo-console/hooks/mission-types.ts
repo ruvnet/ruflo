@@ -13,6 +13,12 @@ export type MissionRecord = {
   profile: Profile
   rigor: Rigor
   planDigest?: string
+  revision?: number
+  /** Only populated from mission_get in shared mode. */
+  verifiedEvidence?: { count: number; verified: number; refs: string[] } | null
+  sharedState?: string
+  /** Opened from the connected server, not planned here: someone else wrote its text, so it reaches Claude only as fenced data. */
+  remote?: boolean
   tasks: LedgerTask[]
   acceptance: { id: string; check: string }[]
   events: LedgerEvent[]

@@ -1,3 +1,5 @@
+import { mcpExecOf } from './data/connected-mcp'
+import { isSharedTool, runShared } from './data/shared-actions'
 /**
  * The Conversation's live half (ADR-465): one conversation per console state, the facts it reads once (the peers file, whether the codex CLI
  * exists, the home folder), and the `ActionSpec`s that send, fan out, relay, watch and save. The pure rules are in data/wf-targets.ts,
@@ -110,7 +112,11 @@ export function depsOf(state: State): SendDeps | null {
   return {
     toolCall: host.toolCall,
     toolCheck: host.toolCheck,
-    run: host.run,
+    run: (argv, timeoutMs, stdin) => {
+      const call = mcpExecOf(CLI_PREFIXES[state.options.cli], argv)
+      if (!state.options.sharedMcp || call === null || !isSharedTool(call.tool)) return host.run(argv, timeoutMs, stdin)
+      return runShared(host.sharedRuflo, call, false).then(result => ({ ...result, isStdoutTruncated: false, isStderrTruncated: false }))
+    },
     httpSend: host.httpSend,
     submitPrompt: host.submitPrompt,
     cli: CLI_PREFIXES[state.options.cli],
@@ -143,7 +149,8 @@ export function sendSpec(state: State, targets: readonly Target[], body: string)
   if (bad !== undefined && !bad.built.ok) return { spec: null, why: `${bad.target.id}: ${bad.built.why}` }
 
   const leaving = targets.filter(target => target.leaves !== 'machine')
-  const shows = made.map(entry => (entry.built.ok ? `${entry.target.id}: ${entry.built.payload.shows}` : '')).join('\n')
+  const isSharedTarget = (target: Target) => state.options.sharedMcp && (target.transport === 'task' || target.transport === 'hive')
+  const shows = made.map(entry => (entry.built.ok ? `${entry.target.id}: ${isSharedTarget(entry.target) ? entry.built.payload.shows.replace(/^ruflo mcp exec -t /, 'Connected Ruflo MCP · ') : entry.built.payload.shows}` : '')).join('\n')
 
   // The card must show EVERYTHING that is sent: a payload the card would cut is refused, never sent with its tail hidden.
   if (shows.length > CARD_MAX) return { spec: null, why: `the payload is ${shows.length} characters and the confirm card shows ${CARD_MAX}: shorten the message or ask fewer targets, so nothing is sent that you could not read` }
@@ -153,7 +160,7 @@ export function sendSpec(state: State, targets: readonly Target[], body: string)
     shows,
     expect: 'each target\'s answer, or why it did not answer, in its own thread',
     declared: targets.some(target => target.cost === 'session-turn' || target.cost === 'metered' || target.cost === 'peer-session') ? 'spend' : leaving.length > 0 ? 'network' : 'write',
-    note: `${leaving.length > 0 ? `LEAVES THIS MACHINE for ${leaving.map(target => `${target.id} (${target.leaves})`).join(', ')}. ` : 'Stays on this machine. '}${made.map(entry => (entry.built.ok ? `${entry.target.id}: ${entry.built.payload.note} Cost: ${entry.target.costText}.` : '')).join(' ')}`.slice(0, 900),
+    note: `${leaving.length > 0 ? `LEAVES THIS MACHINE for ${leaving.map(target => `${target.id} (${target.leaves})`).join(', ')}. ` : targets.some(isSharedTarget) ? 'Writes via the connected Ruflo MCP. ' : 'Stays on this machine. '}${made.map(entry => (entry.built.ok ? `${entry.target.id}: ${entry.built.payload.note} Cost: ${entry.target.costText}.` : '')).join(' ')}`.slice(0, 900),
     timeoutMs: 600_000,
     run: async () => {
       let answered = 0

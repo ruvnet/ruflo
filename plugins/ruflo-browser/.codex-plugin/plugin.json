@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-browser",
+  "description": "Session-as-skill browser automation: Playwright + RVF cognitive containers + ruvector trajectories + AgentDB selector memory + AIDefence PII/injection gates As a mod (ADR-445 pattern): a tighten-only tool guard, a local slash command, and a status file the console shows. On this host the browser mod (the guard on browser_*, /browser-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.3.9",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

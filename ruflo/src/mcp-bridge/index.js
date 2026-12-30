@@ -2,6 +2,11 @@ import express from "express";
 import { spawn } from "child_process";
 import { randomUUID, timingSafeEqual } from "crypto";
 import { assertPublicUrl } from "./url-guard.js";
+import { createToolPolicy } from "./tool-policy.js";
+
+// Capability allowlist (tool-policy.js). Decides which tools are listed and
+// callable; anything it does not know is denied.
+const toolPolicy = createToolPolicy(process.env);
 
 // =============================================================================
 // CONFIGURATION
@@ -293,6 +298,18 @@ const BACKEND_DEFS = [
 const mcpBackends = new Map();
 let allBackendTools = []; // all tools from all backends (pre-filter)
 
+// Backends start after the port opens, so a request that arrives first would
+// see only the built-in tools, and MCP clients cache that short list. Tool
+// listing and execution wait for start-up, capped so one hung backend cannot
+// hold requests forever.
+let backendsReady = Promise.resolve();
+const BACKEND_READY_WAIT_MS = Number(process.env.MCP_BACKEND_READY_WAIT_MS) || 120000;
+function waitForBackends() {
+  let timer;
+  const cap = new Promise((resolve) => { timer = setTimeout(resolve, BACKEND_READY_WAIT_MS); });
+  return Promise.race([backendsReady, cap]).finally(() => clearTimeout(timer));
+}
+
 function isBackendNeeded(backendDef) {
   return backendDef.groups.some(g => TOOL_GROUPS[g]?.enabled);
 }
@@ -318,6 +335,9 @@ function getActiveTools() {
   for (const [backendName, client] of mcpBackends) {
     const accepted = filterToolsByGroups(client.tools, backendName);
     for (const t of accepted) {
+      // A tool the policy does not allow is never listed, so it cannot be
+      // resolved by executeTool either.
+      if (!toolPolicy.allows(backendName, t._originalName)) continue;
       filtered.push({ ...t, name: `${backendName}__${t._originalName}` });
     }
   }
@@ -343,7 +363,18 @@ async function initBackends() {
   );
 
   allBackendTools = getActiveTools();
-  console.log(`MCP backends: ${mcpBackends.size} active, ${allBackendTools.length} tools (filtered by groups)`);
+  console.log(`MCP backends: ${mcpBackends.size} active, ${allBackendTools.length} tools (filtered by groups and capability policy)`);
+  const withheld = {};
+  for (const [backendName, client] of mcpBackends) {
+    for (const t of filterToolsByGroups(client.tools, backendName)) {
+      if (toolPolicy.allows(backendName, t._originalName)) continue;
+      const why = toolPolicy.reason(backendName, t._originalName);
+      withheld[why] = (withheld[why] || 0) + 1;
+    }
+  }
+  if (Object.keys(withheld).length > 0) {
+    console.log(`Capability policy withheld tools: ${JSON.stringify(withheld)} (allowed: ${toolPolicy.allowed.join(", ")})`);
+  }
 }
 
 process.on("SIGTERM", () => { for (const [, c] of mcpBackends) c.stop(); process.exit(0); });
@@ -353,7 +384,7 @@ process.on("SIGINT", () => { for (const [, c] of mcpBackends) c.stop(); process.
 // BUILT-IN TOOLS (core group — always on)
 // =============================================================================
 
-const BUILTIN_TOOLS = [
+const BUILTIN_TOOL_DEFS = [
   {
     name: "search",
     description: "Search your knowledge base for relevant information.",
@@ -398,6 +429,7 @@ const BUILTIN_TOOLS = [
     },
   },
 ];
+const BUILTIN_TOOLS = BUILTIN_TOOL_DEFS.filter(t => toolPolicy.allowsBuiltin(t.name));
 
 // =============================================================================
 // GUIDANCE ENGINE — AI-facing instruction system
@@ -781,25 +813,24 @@ async function executeGoapSearch(query, args) {
 
 // ADR-166 §6 Phase 1d + 2a — server-side tool gate.
 // Enforced HERE (not just in the autopilot handler) so /mcp, /mcp/:group,
-// autopilot, and any future path share ONE denial gate. Was the missing
-// link that made the disclosed unauthenticated-RCE chain reach shell.
-const DANGEROUS_TOOLS = Object.freeze(new Set([
-  "terminal_execute",
-  "ruflo__terminal_execute",
-  "devtools__terminal_execute",
-]));
-function isTerminalTool(name) {
-  return DANGEROUS_TOOLS.has(name) || /terminal_execute/i.test(name);
+// autopilot, and any future path share ONE denial gate. The decision is the
+// capability policy's (tool-policy.js): a built-in must be allowed by it, and a
+// backend tool must be in the policy-filtered list from getActiveTools(). A
+// tool it does not know is refused here, before any backend sees the call.
+function isToolPermitted(name) {
+  if (typeof name !== "string") return false;
+  if (BUILTIN_TOOL_DEFS.some(t => t.name === name)) return toolPolicy.allowsBuiltin(name);
+  return getActiveTools().some(t => t.name === name);
 }
-const MCP_ENABLE_TERMINAL = process.env.MCP_ENABLE_TERMINAL === "true";
 
 async function executeTool(name, args) {
-  // Deny dangerous tools unless the operator explicitly opted in.
-  // Enforced on every path (not just autopilot) — root cause of ADR-166 V2/V3.
-  if (isTerminalTool(name) && !MCP_ENABLE_TERMINAL) {
+  await waitForBackends();
+  // Deny every tool the capability policy does not allow, on every path.
+  // Root cause of ADR-166 V2/V3; the policy replaced a name-pattern check.
+  if (!isToolPermitted(name)) {
     return {
       error:
-        `Tool "${name}" is disabled by default. Set MCP_ENABLE_TERMINAL=true to allow.`,
+        `Tool "${name}" is not available. Unknown tools are denied, and tools that run commands, touch files or reach the network need the operator to allow that capability (MCP_ALLOW_CAPABILITIES).`,
       code: "TOOL_DISABLED",
     };
   }
@@ -993,6 +1024,7 @@ function createMcpHandler(groupName) {
             },
           });
         case "tools/list": {
+          await waitForBackends();
           const tools = getToolsForGroup(groupName);
           return res.json({ jsonrpc: "2.0", id, result: { tools } });
         }
@@ -1051,6 +1083,7 @@ app.post("/mcp", asyncRoute(async (req, res) => {
           },
         });
       case "tools/list": {
+        await waitForBackends();
         const activeTools = getActiveTools();
         return res.json({ jsonrpc: "2.0", id, result: { tools: [...BUILTIN_TOOLS, ...activeTools] } });
       }
@@ -1421,7 +1454,6 @@ const AUTOPILOT_BLOCKED_PATTERNS = [
   /^security_delete/,
   /^browser_fill$/,
   /^browser_click$/,
-  /terminal_execute/,
 ];
 
 function isBlockedTool(name) {
@@ -1820,11 +1852,12 @@ async function main() {
     // ADR-166 §6 — startup posture banner
     console.log(
       `[security] bind=${BIND_HOST} auth=${process.env.MCP_AUTH_TOKEN ? "bearer" : "off (local-only)"} ` +
-      `terminal=${MCP_ENABLE_TERMINAL ? "ENABLED (⚠ opt-in)" : "disabled"}`,
+      `capabilities=${toolPolicy.allowed.join(",")}`,
     );
-    if (MCP_ENABLE_TERMINAL) {
+    const risky = toolPolicy.allowed.filter(c => ["network", "file", "shell"].includes(c));
+    if (risky.length > 0) {
       console.warn(
-        "[security] WARNING: terminal_execute is enabled. This tool grants shell access " +
+        `[security] WARNING: ${risky.join(", ")} tools are enabled. They grant command, file or network access ` +
         "inside the bridge container to any client the auth layer accepts. Ensure " +
         "MCP_AUTH_TOKEN is set on any non-loopback bind. See ADR-166 §6 Phase 1d.",
       );
@@ -1834,7 +1867,8 @@ async function main() {
   const anyBackendNeeded = BACKEND_DEFS.some(isBackendNeeded);
   if (anyBackendNeeded) {
     console.log("Initializing MCP backends...");
-    await initBackends();
+    backendsReady = initBackends();
+    await backendsReady;
   }
 }
 

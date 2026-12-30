@@ -108,5 +108,5 @@ Returns JSON with:
 
 - `hook pre-task` - Pre-task setup
 - `performance report` - Detailed metrics
-- `memory usage` - Memory management
+- `memory` - Memory management
 - `neural patterns` - Pattern analysis

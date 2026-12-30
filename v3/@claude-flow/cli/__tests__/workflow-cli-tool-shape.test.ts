@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 // Drive the `workflow` CLI subcommands against the real workflow MCP tools so a
 // drift between what the tool returns and what the command reads shows up here.
-const state = vi.hoisted(() => ({ cwd: '', tools: [] as any[], success: vi.fn(), error: vi.fn(), table: vi.fn(), info: vi.fn() }));
+const state = vi.hoisted(() => ({ cwd: '', tools: [] as any[], success: vi.fn(), error: vi.fn(), table: vi.fn(), info: vi.fn(), box: vi.fn() }));
 vi.mock('../src/mcp-tools/types.js', () => ({ getProjectCwd: () => state.cwd }));
 vi.mock('../src/mcp-client.js', () => ({
   MCPClientError: class extends Error {},
@@ -18,6 +18,7 @@ vi.mock('../src/output.js', () => ({
         : prop === 'printError' ? state.error
         : prop === 'printTable' ? state.table
         : prop === 'printInfo' ? state.info
+        : prop === 'printBox' ? state.box
         : prop === 'createSpinner' ? () => ({ start() {}, succeed() {}, fail() {}, stop() {} })
         : (value: unknown) => value,
   }),
@@ -34,7 +35,7 @@ const start = async () => (await tool('workflow_run', { template: 'bugfix', task
 
 beforeEach(() => {
   state.cwd = mkdtempSync(join(tmpdir(), 'ruflo-workflow-cli-'));
-  for (const m of [state.success, state.error, state.table, state.info]) m.mockReset();
+  for (const m of [state.success, state.error, state.table, state.info, state.box]) m.mockReset();
 });
 afterEach(() => rmSync(state.cwd, { recursive: true, force: true }));
 
@@ -72,6 +73,38 @@ describe('workflow status', () => {
     expect(result).toMatchObject({ success: false, exitCode: 1 });
     expect(state.error).toHaveBeenCalledWith(expect.stringContaining('Workflow not found'));
     expect(state.error).not.toHaveBeenCalledWith(expect.stringContaining('TypeError'));
+  });
+
+  it('inspects a failed workflow without reporting its saved diagnostic as a tool error (#5303)', async () => {
+    const workflowId = await start();
+    await run('stop', [workflowId], { force: true });
+    state.error.mockReset();
+
+    // The verbose tool response must expose the saved diagnostic as data,
+    // not as the top-level `error` that hasToolError() classifies as a
+    // current tool failure.
+    const direct = await tool('workflow_status', { workflowId, verbose: true });
+    expect(direct).toMatchObject({
+      workflowId,
+      status: 'failed',
+      executionError: 'Stopped by user',
+    });
+    expect(direct.error).toBeUndefined();
+
+    const result = await run('status', [workflowId]);
+    expect(result).toMatchObject({ success: true });
+    expect(state.error).not.toHaveBeenCalled();
+    expect(state.box).toHaveBeenCalledWith(expect.stringContaining('Error: Stopped by user'), 'Workflow Status');
+  });
+
+  it('keeps a non-verbose inspection of the same failed workflow error-free (control)', async () => {
+    const workflowId = await start();
+    await run('stop', [workflowId], { force: true });
+
+    const status = await tool('workflow_status', { workflowId });
+    expect(status).toMatchObject({ workflowId, status: 'failed' });
+    expect(status.error).toBeUndefined();
+    expect(status.executionError).toBeUndefined();
   });
 });
 

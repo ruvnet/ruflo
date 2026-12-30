@@ -436,7 +436,7 @@ const statusCommand: Command = {
         startedAt?: string;
         completedAt?: string;
         steps?: Array<{ stepId: string; name: string; type: string; status: string }>;
-        error?: string;
+        executionError?: string;
       }>('workflow_status', {
         workflowId,
         verbose: true,
@@ -464,7 +464,7 @@ const statusCommand: Command = {
           `Status: ${formatStageStatus(result.status)}`,
           `Progress: ${Math.round(result.progress)}% (${result.completedSteps}/${result.totalSteps} steps)`,
           ...(Number.isNaN(started) ? [] : [`Duration: ${((ended - started) / 1000).toFixed(1)}s`]),
-          ...(result.error ? [`Error: ${result.error}`] : []),
+          ...(result.executionError ? [`Error: ${result.executionError}`] : []),
         ].join('\n'),
         'Workflow Status'
       );

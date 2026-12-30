@@ -1,3 +1,4 @@
+import { sharedMutation, SharedError } from './data/shared-actions'
 /**
  * Mission Control's create chain: `mission_create`, `mission_plan`, then one `task_create` per plan node, behind one confirm.
  *
@@ -141,7 +142,7 @@ export function createSpec(state: State, host: Host, onDone: () => void): Action
     scope: 'goal',
     args: [],
     argv: argvOf(state, 'mission_create', { requestId: `console-create-${stamp}`, objective: goal }),
-    shows: `mission_create → mission_plan → task_create × ${body.tasks.length}, each \`ruflo mcp exec -t <tool>\` (${planned.profile}, ${planned.rigor}; ceiling ${body.budget.ceilingMinor / 100} ${body.budget.currency}, a record, not a charge)`,
+    shows: state.options.sharedMcp ? `Connected Ruflo MCP · mission_create → mission_plan → task_create × ${body.tasks.length}, with read-back` : `mission_create → mission_plan → task_create × ${body.tasks.length}, each \`ruflo mcp exec -t <tool>\` (${planned.profile}, ${planned.rigor}; ceiling ${body.budget.ceilingMinor / 100} ${body.budget.currency}, a record, not a charge)`,
     expect: 'a planned mission and its tasks in the ruflo task store',
     note: 'Writes the mission record and one task per plan node to this project’s ruflo stores. It runs no agent and spends nothing.',
     run: async () => {
@@ -154,9 +155,10 @@ export function createSpec(state: State, host: Host, onDone: () => void): Action
       else {
         creating.set(state, Date.now())
         try {
-          await createChain()
+          if (state.options.sharedMcp) await createShared()
+          else await createChain()
         } catch (error) {
-          mc.last = { label: 'creating the mission failed', ok: false, detail: plain(error instanceof Error ? error.message : String(error), 160) }
+          mc.last = { label: error instanceof SharedError && error.code === 'unknown_outcome' ? 'outcome unknown' : 'mission creation ended without confirmation', ok: false, detail: plain(error instanceof Error ? error.message : String(error), 160) }
         } finally {
           creating.delete(state)
           host.invalidate()
@@ -168,6 +170,67 @@ export function createSpec(state: State, host: Host, onDone: () => void): Action
       // How it ended is the console's outcome too, so Claude reads it from console_state however long the chain took.
       return mc.last === null ? undefined : ({ label: mc.last.label, ok: mc.last.ok, detail: mc.last.detail, ...(mc.last.lines !== undefined && { lines: mc.last.lines }) } satisfies RunReport)
     },
+  }
+
+  async function createShared(): Promise<void> {
+    const call = host.sharedRuflo
+    const made = await sharedMutation(call, 'mission_create', { requestId: `console-create-${stamp}`, objective: goal })
+    const created = recordOf(made.data)!
+    const id = created.missionId as string
+    const tasks: LedgerTask[] = []
+    try {
+      const placed = await sharedMutation(call, 'mission_plan', { requestId: `console-plan-${stamp}`, missionId: id, expectedRevision: created.revision, plan: body })
+      for (const node of planned.steps) {
+        const title = body.tasks.find(candidate => candidate.id === node.id)?.title ?? node.action.title
+        const row = await sharedMutation(call, 'task_create', {
+          type: taskType(planned.profile),
+          description: `[${id}/${node.id}] ${title}`.slice(0, 200),
+          priority: 'normal',
+          tags: [`mission:${id}`, `task:${node.id}`, `phase:${node.action.phase}`],
+        })
+        tasks.push({ id: node.id, title: node.action.title, phase: node.action.phase, stage: stageOf(node.action), agent: node.action.agent, requirement: node.action.requirement, dependsOn: node.dependsOn, rufloTaskId: row.taskId as string })
+      }
+      finish(id, recordOf(placed.data) ?? {}, tasks)
+    } catch (error) {
+      const code = error instanceof SharedError ? error.code : 'unconfirmed'
+      mc.last = {
+        label: code === 'unknown_outcome' ? 'outcome unknown' : 'shared mission partially recorded',
+        ok: false,
+        detail: plain(error instanceof Error ? error.message : String(error), 200),
+        lines: [`Mission ${id} · ${tasks.length}/${body.tasks.length} tasks confirmed`, ...tasks.map(task => `${task.id} → ${task.rufloTaskId}`)],
+      }
+    }
+  }
+
+  function finish(id: string, planData: Record<string, unknown>, tasks: LedgerTask[]): void {
+    const record0: MissionRecord = {
+      id,
+      objective: goal,
+      profile: planned.profile,
+      rigor: planned.rigor,
+      revision: typeof planData.revision === 'number' ? planData.revision : undefined,
+      planDigest: typeof planData.planDigest === 'string' ? planData.planDigest : undefined,
+      tasks,
+      ...(state.options.sharedMcp && { sharedState: typeof planData.state === 'string' ? planData.state : 'planned' }),
+      acceptance: body.acceptance.map(criterion => ({ id: criterion.id, check: criterion.check })),
+      events: [],
+      paused: false,
+      cancelled: false,
+      auto: false,
+      createdAtMs: Date.now(),
+      ...(state.cwd !== '' && { cwd: state.cwd }),
+    }
+
+    record(record0, { type: 'mission.created', status: 'draft' })
+    record(record0, { type: 'plan.validated', status: 'planned', evidenceRef: record0.planDigest })
+    record(record0, { type: 'tasks.created', note: `${tasks.length} of ${tasks.length}` })
+    mc.missions.set(id, record0)
+    mc.active = id
+    mc.tab = 'tasks'
+    mc.last = { label: `mission ${id} planned`, ok: true, detail: `${tasks.length} tasks in the ruflo task store; ▶ Run next hands the first to Claude` }
+    saveLedger(state, host)
+    onDone()
+
   }
 
   async function createChain(): Promise<void> {
@@ -284,31 +347,7 @@ ${run.stdout.slice(answerAt)}` }
       tasks.push({ id: node.id, title: node.action.title, phase: node.action.phase, stage: stageOf(node.action), agent: node.action.agent, requirement: node.action.requirement, dependsOn: node.dependsOn, rufloTaskId })
     }
 
-    const record0: MissionRecord = {
-      id,
-      objective: goal,
-      profile: planned.profile,
-      rigor: planned.rigor,
-      planDigest: typeof planData.planDigest === 'string' ? planData.planDigest : undefined,
-      tasks,
-      acceptance: body.acceptance.map(criterion => ({ id: criterion.id, check: criterion.check })),
-      events: [],
-      paused: false,
-      cancelled: false,
-      auto: false,
-      createdAtMs: Date.now(),
-      ...(state.cwd !== '' && { cwd: state.cwd }),
-    }
-
-    record(record0, { type: 'mission.created', status: 'draft' })
-    record(record0, { type: 'plan.validated', status: 'planned', evidenceRef: record0.planDigest })
-    record(record0, { type: 'tasks.created', note: `${tasks.length} of ${tasks.length}` })
-    mc.missions.set(id, record0)
-    mc.active = id
-    mc.tab = 'tasks'
-    mc.last = { label: `mission ${id} planned`, ok: true, detail: `${tasks.length} tasks in the ruflo task store; ▶ Run next hands the first to Claude` }
-    saveLedger(state, host)
-    onDone()
+    finish(id, { ...planData, revision: planRevision }, tasks)
 
     /**
      * The create cannot finish. Every open task of this mission is cancelled: those whose create was acknowledged, and any other the store

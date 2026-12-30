@@ -273,7 +273,7 @@ export class AnthropicProvider extends BaseProvider {
                 cacheReadInputTokens = event.message.usage.cache_read_input_tokens ?? 0;
               } else if (event.type === 'message_stop') {
                 const model = request.model || this.config.model;
-                const pricing = this.capabilities.pricing[model];
+                const pricing = this.pricingFor(model);
                 const { usage, cost } = computeAnthropicUsageCost(
                   {
                     input_tokens: inputTokens,
@@ -438,7 +438,7 @@ export class AnthropicProvider extends BaseProvider {
 
   private transformResponse(data: AnthropicResponse, request: LLMRequest): LLMResponse {
     const model = request.model || this.config.model;
-    const pricing = this.capabilities.pricing[model];
+    const pricing = this.pricingFor(model);
     const { usage, cost } = computeAnthropicUsageCost(data.usage, pricing);
 
     // Extract text content

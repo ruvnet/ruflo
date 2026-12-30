@@ -1,0 +1,4 @@
+{
+  "description": "The ruflo console (the live cockpit pane and the band above the prompt) depends on Claude Code's function-hook engine and is unsupported on this host; this plugin's skills are unaffected. See plugins/ruflo-console/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
+}

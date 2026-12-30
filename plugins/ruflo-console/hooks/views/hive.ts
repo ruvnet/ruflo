@@ -350,6 +350,7 @@ export function hiveView(ctx: Ctx): RenderElement {
 
   if (snap === null) return text(ctx, 'reading ruflo state…', { dimColor: true })
 
+  if (hive === null && ctx.state.options.sharedMcp) return col(ctx, [rule(ctx, 'Hive-Mind', 'connected MCP'), text(ctx, ' unsupported · hive-mind_init · this console uses an existing Hive', { dimColor: true })], 'hive')
   if (hive === null) return col(ctx, [rule(ctx, 'Hive-Mind', 'not initialised'), ...emptyComb(ctx), ...confirmHere(ctx, 'hive', true)], 'hive')
 
   const members = membersOf(hive, snap.hiveAgents, snap.agents)

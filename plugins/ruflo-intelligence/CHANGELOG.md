@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.6.2 — 2026-12-01
+- fix: neural-train's CLI alternatives no longer list `neural compress`, which the CLI does not have (it exits 1 with "Unknown subcommand"); compression stays available through the `neural_compress` MCP tool shown earlier in the skill (#5223)
+
 ## 0.6.0 — 2026-11-11
 - feat: `/neural wsp` and the intelligence-specialist agent cover the ruv-FANN weight-space tooling in `@claude-flow/cli` 3.77.0 (ADR-528): `status`, `inspect`, `check` (centroid-router self-routing invariants), `gate` (bounded-patch regression gate) and `export-centroid`. intelligence-route runs `neural wsp check` after a centroid artifact is replaced. Evidence only; nothing promotes or reroutes
 

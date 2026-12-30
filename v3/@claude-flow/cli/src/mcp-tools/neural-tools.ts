@@ -327,31 +327,44 @@ export function getNeuralStoreStats(): {
  * patterns are actually queryable, not just bundled in the `pretrain` namespace.
  * #2245.
  *
- * Returns the number of patterns written.
+ * Returns the number of patterns written, total items, and duplicates skipped.
  */
 export async function storeNeuralPatterns(items: Array<{
   name: string;
   type: string;
   content?: string;
   metadata?: Record<string, unknown>;
-}>): Promise<{ stored: number; total: number }> {
-  if (!items || items.length === 0) return { stored: 0, total: 0 };
+}>): Promise<{ stored: number; total: number; duplicates: number }> {
+  if (!items || items.length === 0) return { stored: 0, total: 0, duplicates: 0 };
   // realEmbeddings is initialised lazily by ensureEmbeddings() (invoked from
   // generateEmbedding()); it falls back to a hash-based embedding if no
   // provider is available.
   const store = loadNeuralStore();
+  // #5227: compare persisted values so repeated pretraining stays idempotent.
+  const storedKeys = new Set(Object.values(store.patterns ?? {}).map((p) =>
+    JSON.stringify([p.type, p.name, p.content ?? p.name])));
   let stored = 0;
+  let duplicates = 0;
   for (const item of items) {
     if (!item.name || !item.type) continue;
     const sourceText = item.content ?? item.name;
+    const name = String(item.name).slice(0, 200);
+    const type = String(item.type).slice(0, 64);
+    const content = typeof sourceText === 'string' ? sourceText.slice(0, 4096) : undefined;
+    const key = JSON.stringify([type, name, content ?? name]);
+    if (storedKeys.has(key)) {
+      duplicates++;
+      continue;
+    }
+    storedKeys.add(key);
     const embedding = await generateEmbedding(sourceText);
     const id = `pattern-${Date.now()}-${stored.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     store.patterns[id] = {
       id,
-      name: String(item.name).slice(0, 200),
-      type: String(item.type).slice(0, 64),
+      name,
+      type,
       embedding,
-      content: typeof sourceText === 'string' ? sourceText.slice(0, 4096) : undefined,
+      content,
       metadata: item.metadata ?? {},
       createdAt: new Date().toISOString(),
       usageCount: 0,
@@ -359,7 +372,7 @@ export async function storeNeuralPatterns(items: Array<{
     stored++;
   }
   saveNeuralStore(store);
-  return { stored, total: items.length };
+  return { stored, total: items.length, duplicates };
 }
 
 // Generate embedding - uses real ML embeddings if available, falls back to deterministic hash

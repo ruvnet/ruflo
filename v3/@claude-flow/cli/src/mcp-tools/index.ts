@@ -72,3 +72,4 @@ export { httpFetchTools } from './http-fetch-tools.js';
 export { missionTools, createMissionTools } from './mission-tools.js';
 // ADR-402 — host-agnostic Agent Teams bus
 export { teamTools } from './team-tools.js';
+export { phoneTools } from './phone-tools.js';

@@ -166,7 +166,7 @@ export async function sendTo(deps: SendDeps, target: Target, raw: string): Promi
 
         const proposed = await deps.run([...deps.cli, ...spec.args], WAIT.cli).catch(() => undefined)
 
-        return proposed !== undefined && proposed.exitCode === 0 ? { ok: true, state: 'sent', text: 'the proposal was opened; the workers vote on it' } : err('error', proposed?.stderr ?? 'refused')
+        return proposed !== undefined && proposed.exitCode === 0 && !/"error"\s*:|"success"\s*:\s*false/.test(proposed.stdout) ? { ok: true, state: 'sent', text: 'the proposal was opened; the workers vote on it' } : err('error', proposed?.stderr ?? 'refused')
       }
 
       return viaCli(deps, 'hive-mind_broadcast', { message: body, priority: 'normal', fromId: OPERATOR })

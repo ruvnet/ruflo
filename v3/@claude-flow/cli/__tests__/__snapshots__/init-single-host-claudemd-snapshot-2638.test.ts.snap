@@ -145,6 +145,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -211,6 +212,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -373,6 +389,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -439,6 +456,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -778,6 +810,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -897,6 +930,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -1249,6 +1297,7 @@ Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck dete
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1324,6 +1373,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -1500,6 +1564,7 @@ Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerab
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1566,6 +1631,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -1693,6 +1773,7 @@ SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1748,6 +1829,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -1910,6 +2006,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -1976,6 +2073,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -2138,6 +2250,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -2257,6 +2370,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -2609,6 +2737,7 @@ Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck dete
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -2684,6 +2813,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -2860,6 +3004,7 @@ Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerab
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -2926,6 +3071,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -3053,6 +3213,7 @@ SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3108,6 +3269,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -3270,6 +3446,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3336,6 +3513,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -3498,6 +3690,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -3617,6 +3810,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -3969,6 +4177,7 @@ Agents: \`performance-engineer\` (profiling), \`perf-analyzer\` (bottleneck dete
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4044,6 +4253,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -4220,6 +4444,7 @@ Agents: \`security-architect\` (threat modeling), \`security-auditor\` (vulnerab
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4286,6 +4511,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -4413,6 +4653,7 @@ SendMessage({ to: "researcher", summary: "Start", message: "[task context]" })
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4468,6 +4709,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 
@@ -4630,6 +4886,7 @@ npx @claude-flow/cli@latest swarm init --topology hierarchical --max-agents 8 --
 npx @claude-flow/cli@latest memory search --query "[task keywords]" --namespace patterns
 npx @claude-flow/cli@latest hooks route --task "[task description]"
 \`\`\`
+Write only the \`--task\` value in English: \`hooks route\` and \`hooks model-route\` match English keywords. This does not change the language you reply in: answer the user in their language.
 
 ### After Success
 \`\`\`bash
@@ -4696,6 +4953,21 @@ npx @claude-flow/cli@latest performance benchmark    # Benchmarks
 \`\`\`
 
 26 commands, 140+ subcommands. Use \`--help\` on any command for details.
+
+## Phone (RuFlo / Orca app)
+
+The RuFlo phone app and the Orca phone app can pair with this computer over LAN or Tailscale, end-to-end encrypted. It is opt-in: nothing is installed until you run setup.
+
+\`\`\`bash
+npx @claude-flow/cli@latest phone setup                  # install the phone host (opt-in)
+npx @claude-flow/cli@latest phone daemon start [--full]  # run the host in the background
+npx @claude-flow/cli@latest phone pair [--full]          # pair a phone
+npx @claude-flow/cli@latest phone devices                # list phones; phone revoke <deviceId> removes one
+\`\`\`
+
+- The MCP tools \`phone_status\`, \`phone_setup\`, \`phone_daemon\`, \`phone_pair\`, \`phone_devices\` and \`phone_revoke\` do the same and can pair phones, including with full access when the daemon runs with \`--full\`.
+- Pairing codes, QR codes and pairing links are credentials: never echo, log or paste them. \`phone_pair\` shows the QR in a window or a file, never in its output.
+- Full access means the phone can run any command on this computer as you. Revoke phones you no longer use.
 
 ## Setup
 

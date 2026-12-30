@@ -31,6 +31,7 @@ import { parseAgentdbMod, type AgentdbMod } from './agentdb-mod'
 import { readMods, type ModsFacts } from './mods'
 import { readManaged, type ManagedFacts, type ManagedLearning } from './managed'
 import { joinPath } from './paths'
+import { SHARED_PROJECT_KEYS, type SharedHealth, type SharedRecords } from './shared-records'
 import {
   parseAgents,
   parseClaims,
@@ -64,6 +65,7 @@ export type PluginsFacts = {
 }
 
 export type Snapshot = {
+  sharedHealth?: SharedHealth
   reads: Record<ProjectKey, ReadStatus>
   swarm: SwarmInfo | null
   agents: AgentRecord[]
@@ -105,9 +107,11 @@ export type ReadStatus = 'ok' | 'missing' | 'too-large' | 'refused' | 'not-regul
 const statusOf = (read: Read): ReadStatus => (read.text !== null ? 'ok' : read.reason)
 
 /** Reads and parses everything; never rejects. `settings` is the merged settings, for `enabledPlugins`. */
-export async function readSnapshot(fs: ReaderFs, cache: ReadCache, cwd: string, home: string | null, settings: unknown, nowMs: number, configDir?: string | null, federationNetwork = false): Promise<Snapshot> {
-  const disk = await readDisk(fs, cache, cwd, home, configDir === undefined ? (home === null ? null : `${home}/.claude`) : configDir, federationNetwork)
-  const text = (key: ProjectKey) => textOf(disk.project[key])
+export async function readSnapshot(fs: ReaderFs, cache: ReadCache, cwd: string, home: string | null, settings: unknown, nowMs: number, configDir?: string | null, federationNetwork = false, shared?: SharedRecords): Promise<Snapshot> {
+  const disk = await readDisk(fs, cache, cwd, home, configDir === undefined ? (home === null ? null : `${home}/.claude`) : configDir, federationNetwork, shared === undefined ? [] : SHARED_PROJECT_KEYS)
+  const { health, ...records } = shared ?? {}
+  const project = { ...disk.project, ...records }
+  const text = (key: ProjectKey) => textOf(project[key])
   const stored = parseSwarmStore(text('swarm'))
   const pointer = parseSwarmPointer(text('pointer'))
   const swarm: SwarmInfo | null =
@@ -115,12 +119,13 @@ export async function readSnapshot(fs: ReaderFs, cache: ReadCache, cwd: string, 
   const markets = parseMarketplaces(textOf(disk.home.marketplaces))
   const location = markets?.find(market => market.name === RUFLO_MARKET)?.location
   const offered = location === undefined ? null : parseMarketplaceManifest(textOf(await readBounded(fs, cache, joinPath(location, '.claude-plugin', 'marketplace.json'))))
-  const reads = Object.fromEntries((Object.keys(disk.project) as ProjectKey[]).map(key => [key, statusOf(disk.project[key])])) as Snapshot['reads']
+  const reads = Object.fromEntries((Object.keys(project) as ProjectKey[]).map(key => [key, statusOf(project[key])])) as Snapshot['reads']
 
   const managed = await readManaged(fs, cache, cwd)
 
   return {
     reads,
+    ...(health !== undefined && { sharedHealth: health }),
     managed: managed.managed,
     managedLearning: managed.learning,
     swarm,

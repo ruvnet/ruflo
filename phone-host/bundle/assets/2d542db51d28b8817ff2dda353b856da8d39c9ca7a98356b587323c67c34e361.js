@@ -1,0 +1,1 @@
+globalThis.process??={env:{NODE_ENV:"production",EXPO_OS:"web"},platform:"web",version:"",nextTick:o=>setTimeout(o,0)},globalThis.__zod_globalConfig??={},globalThis.__zod_globalConfig.jitless=!0;import{c as o}from"/assets/d576887b7721cb65c6e7cda1e71ed31862a201647497b0ab208558520cf9244b.js";function s(s,i){return o(s,o=>{i(o?.capabilities??[])})}export{s as a};

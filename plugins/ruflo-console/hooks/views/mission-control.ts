@@ -165,6 +165,12 @@ function evidenceRows(ctx: Ctx, mission: MissionRecord): RenderElement[] {
   const rows: RenderElement[] = []
   const finished = mission.tasks.filter(task => status.get(task.id) === 'done')
 
+  if (ctx.state.options.sharedMcp) rows.push(text(ctx, mission.verifiedEvidence == null
+    ? ' Verified mission evidence · awaiting mission_get'
+    : ` Verified mission evidence · ${mission.verifiedEvidence.verified}/${mission.verifiedEvidence.count} from mission_get`, { dimColor: true }))
+
+  if (ctx.state.options.sharedMcp) for (const ref of mission.verifiedEvidence?.refs ?? []) rows.push(text(ctx, `   ${ref}`, { dimColor: true }))
+
   if (finished.length === 0) rows.push(text(ctx, ' no task is complete yet: what Claude records with task_complete appears here', { dimColor: true }))
 
   for (const task of finished) {
@@ -175,7 +181,7 @@ function evidenceRows(ctx: Ctx, mission: MissionRecord): RenderElement[] {
   }
 
   rows.push(...section(ctx, 'criteria', 'Acceptance criteria', `${mission.acceptance.length}`, mission.acceptance.map(criterion => text(ctx, `   ◇ ${clip(criterion.check, ctx.columns - 8)}`, { dimColor: true })), false))
-  rows.push(text(ctx, ' recorded is not verified: only an independent check closes a criterion', { dimColor: true }))
+  rows.push(text(ctx, ctx.state.options.sharedMcp ? ' Recorded task completion · task_status and its result including reported evidence' : ' recorded is not verified: only an independent check closes a criterion', { dimColor: true }))
 
   return rows
 }
@@ -190,15 +196,16 @@ function controlRows(ctx: Ctx, mission: MissionRecord): RenderElement[] {
   const tasks = ctx.state.snapshot?.tasks ?? []
   const { done, total } = progressOf(mission, tasks)
   const state = mission.cancelled ? 'cancelled' : mission.paused ? 'paused' : done === total ? 'complete' : 'running'
+  const status = ctx.state.options.sharedMcp ? `Mission ${mission.sharedState ?? 'unconfirmed'} · session dispatch ${mission.paused ? 'paused' : 'enabled'} · tasks recorded ${done}/${total}` : `${state} · ${bar(done, total)} ${done}/${total}`
   const rows: RenderElement[] = [
     // The status on one line; the objective under it in full (the ruflo record holds it whole).
-    text(ctx, ` ${mission.id} · ${state} · ${bar(done, total)} ${done}/${total}`, { weight: 'semibold', color: state === 'complete' ? THEME.ok : state === 'paused' ? THEME.info : state === 'cancelled' ? THEME.bad : THEME.head }),
+    text(ctx, ` ${mission.id} · ${status}`, { weight: 'semibold', color: state === 'complete' ? THEME.ok : state === 'paused' ? THEME.info : state === 'cancelled' ? THEME.bad : THEME.head }),
     ...fullRows(ctx, ' objective: ', mission.objective, { key: 'mc-objective', dimColor: true, maxLines: 12, hint: 'the ruflo mission record holds all of it' }),
     row(
       ctx,
       [
         ctx.kit.Button({ key: 'mc-next', label: ' ▶ Run next task ', variant: 'primary', onPress: () => m.next() }),
-        mission.paused ? button(ctx, 'mc-resume', '▶ Resume', () => m.resume()) : button(ctx, 'mc-pause', '⏸ Pause', () => m.pause()),
+        mission.paused ? button(ctx, 'mc-resume', (ctx.state.options.sharedMcp ? '▶ Resume session dispatch' : '▶ Resume'), () => m.resume()) : button(ctx, 'mc-pause', (ctx.state.options.sharedMcp ? '⏸ Pause session dispatch' : '⏸ Pause'), () => m.pause()),
         button(ctx, 'mc-cancel', '✖ Cancel', () => m.cancel()),
         chip(ctx, 'mc-auto', 'auto-run', mission.auto, () => m.auto(!mission.auto)),
       ],
@@ -270,6 +277,7 @@ export function missionControlView(ctx: Ctx): RenderElement {
 
   if (mc.legacy.length > 0) rows.push(...legacyRows(ctx, mc.legacy))
 
+  if (mission !== null && ctx.state.options.sharedMcp && mission.tasks.some(task => task.rufloTaskId === undefined)) rows.push(text(ctx, ' Some planned steps lack a confirmed shared task ID. Only linked steps can be dispatched.', { dimColor: true }))
   if (mission !== null) rows.push(...controlRows(ctx, mission))
 
   if (mc.last !== null) rows.push(...fullRows(ctx, ` ${mc.last.ok ? '✓' : '✗'} `, `${mc.last.label}${mc.last.detail === '' ? '' : ` — ${mc.last.detail}`}`, { key: 'mc-last', color: mc.last.ok ? THEME.ok : THEME.bad, maxLines: 12, hint: 'your text is still in its field' }), ...(mc.last.lines ?? []).slice(0, 8).map(line => text(ctx, `   ${line}`, { dimColor: true })))

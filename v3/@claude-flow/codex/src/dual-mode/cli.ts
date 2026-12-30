@@ -17,6 +17,7 @@ import {
   loadSwarmAutomationConfig,
 } from './orchestrator.js';
 import { CodexWorktreeCoordinator } from '../worktrees/coordinator.js';
+import { resolveNpxInvocation } from './npx-invocation.js';
 
 /**
  * Create the dual-mode command
@@ -244,10 +245,11 @@ function createStatusCommand(): Command {
       // Check shared memory
       const { spawn } = await import('child_process');
 
-      const proc = spawn('npx', [
+      const invocation = resolveNpxInvocation([
         'ruflo@latest', 'memory', 'list',
         '--namespace', options.namespace
-      ], { stdio: 'inherit' });
+      ]);
+      const proc = spawn(invocation.command, invocation.args, { stdio: 'inherit' });
 
       proc.on('close', () => {
         console.log();

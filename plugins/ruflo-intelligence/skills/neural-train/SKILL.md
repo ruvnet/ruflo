@@ -90,7 +90,6 @@ This is destructive: it clears learned patterns. Run it only on a throwaway proj
 npx @claude-flow/cli@latest neural train --pattern coordination --epochs 10
 npx @claude-flow/cli@latest neural patterns --action list
 npx @claude-flow/cli@latest neural status
-npx @claude-flow/cli@latest neural compress
 npx @claude-flow/cli@latest hooks pretrain --path . --depth medium
 npx @claude-flow/cli@latest hooks build-agents --focus all
 ```

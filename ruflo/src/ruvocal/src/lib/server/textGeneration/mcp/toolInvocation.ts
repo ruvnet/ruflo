@@ -27,6 +27,12 @@ export interface NormalizedToolCall {
 	id: string;
 	name: string;
 	arguments: string;
+	/**
+	 * Provider data attached to the call that must be sent back unchanged with
+	 * the follow-up request. Gemini puts the thought_signature here and rejects
+	 * the next turn with a 400 when it is missing.
+	 */
+	extraContent?: Record<string, unknown>;
 }
 
 export interface ExecuteToolCallsParams {

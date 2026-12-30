@@ -5,6 +5,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { assertProjectWritePath, projectFs, ProjectWriteRefusedError, withProjectWriteRoot } from './project-write-guard.js';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import { dirname } from 'path';
@@ -14,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import type { InitOptions, InitResult, PlatformInfo } from './types.js';
 import { detectPlatform, DEFAULT_INIT_OPTIONS } from './types.js';
-import { generateSettingsJson, generateSettings } from './settings-generator.js';
+import { generateSettingsJson, generateSettings, addRufloAskRules } from './settings-generator.js';
 import { generateMCPJson } from './mcp-generator.js';
 import { generateStatuslineScript, generateStatuslineHook } from './statusline-generator.js';
 import {
@@ -38,12 +39,64 @@ import { recordMemoryPackagePath } from './memory-package-resolver.js';
 import { COMMONJS_COMPANION_HELPERS, ensureCommonJsCompanions } from './helper-companions.js';
 import { scanSettingsForRisk, formatRiskFindingsAsWarnings, RISKY_SETTINGS_HINT, type RiskySettingsMode } from './settings-risk-scanner.js';
 import { applyRiskyMode, checkInitTrust, checkRiskySettings, type RiskySettingsGate } from './risky-settings-gate.js';
-import { AUTO_MEMORY_HOOK_TIMEOUT_S, GIT_ROOT_STATUSLINE_CMD, helperHookCommand, helperScopeFor, helperStatusLineCommand, pinToUserHelpers } from './helper-commands.js';
+import { AUTO_MEMORY_HOOK_TIMEOUT_S, GIT_ROOT_STATUSLINE_CMD, helperHookCommand, helperScopeFor, helperStatusLineCommand, isRufloHelperCommand, pinToUserHelpers } from './helper-commands.js';
+import { beginInstallRecording, endInstallRecording, recordCreatedConfigFile, recordInstalledFile } from './install-manifest.js';
+
+/**
+ * #5270: run `fn` while every file the executor writes into `targetDir` is
+ * recorded, then merge what was written into `.claude-flow/install-manifest.json`
+ * (also when `fn` throws, so a partial run still records what landed).
+ */
+async function withInstallManifest<T extends { success: boolean; errors: string[] }>(
+  targetDir: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  // Every write below is checked against the project root: a link in the
+  // project (it may be a cloned repo) must not carry a write outside it.
+  // runInit/runUpgrade call projectLinkPreflight first and stop on a refusal.
+  const { value, refusals } = await withProjectWriteRoot(targetDir, async () => {
+    const recorder = beginInstallRecording(targetDir);
+    try {
+      return await fn();
+    } finally {
+      endInstallRecording(recorder, getInstalledCliVersion());
+    }
+  });
+  if (refusals.length > 0) {
+    value.success = false;
+    for (const message of refusals) if (!value.errors.includes(message)) value.errors.push(message);
+  }
+  return value;
+}
+
+/**
+ * Links that init/upgrade would write through, checked before anything runs.
+ * The per-write guard covers deeper paths; this gives a clear, early refusal
+ * for the files and directories every run touches.
+ */
+const PREFLIGHT_PATHS = [
+  '.claude', '.claude/settings.json', '.claude/helpers', '.claude/skills', '.claude/commands', '.claude/agents',
+  '.claude/statusline.sh', '.claude/statusline.mjs', '.claude-flow', '.swarm', 'CLAUDE.md', 'AGENTS.md', '.mcp.json',
+  '.gitignore', '.agents',
+];
+
+function projectLinkPreflight(targetDir: string): string[] {
+  const errors: string[] = [];
+  for (const rel of PREFLIGHT_PATHS) {
+    try {
+      assertProjectWritePath(targetDir, path.join(targetDir, ...rel.split('/')));
+    } catch (error) {
+      if (error instanceof ProjectWriteRefusedError) errors.push(error.message);
+      else throw error;
+    }
+  }
+  return [...new Set(errors)];
+}
 
 /**
  * Skills to copy based on configuration
  */
-const SKILLS_MAP: Record<string, string[]> = {
+export const SKILLS_MAP: Record<string, string[]> = {
   core: [
     'swarm-orchestration',
     'swarm-advanced',
@@ -198,6 +251,10 @@ const DIRECTORIES = {
  * Execute initialization
  */
 export async function executeInit(options: InitOptions): Promise<InitResult> {
+  return withInstallManifest(options.targetDir, () => runInit(options));
+}
+
+async function runInit(options: InitOptions): Promise<InitResult> {
   // Detect platform
   const platform = detectPlatform();
 
@@ -219,6 +276,15 @@ export async function executeInit(options: InitOptions): Promise<InitResult> {
   };
 
   const targetDir = options.targetDir;
+
+  // Stop before anything is written (also under --force) when a file or
+  // directory init writes is a link leading out of the project.
+  const linkErrors = projectLinkPreflight(targetDir);
+  if (linkErrors.length > 0) {
+    result.success = false;
+    result.errors.push(...linkErrors);
+    return result;
+  }
 
   // ADR-509 §2.3 — stop before anything is written when the settings.json this
   // init would merge carries project auto-approve keys (--force overwrites it,
@@ -407,6 +473,12 @@ export function mergeSettingsForUpgrade(
   );
 
   const merged = { ...existing };
+  // Keep the shell/code-running MCP tools behind a prompt for settings that
+  // carry the ruflo wildcard allow. User entries are preserved.
+  if (existing.permissions && typeof existing.permissions === 'object' && !Array.isArray(existing.permissions)) {
+    const permissions = { ...(existing.permissions as Record<string, any>) };
+    if (addRufloAskRules(permissions)) merged.permissions = permissions;
+  }
   // User-level settings (~/.claude/settings.json) apply to every opened
   // project, so their helper commands never look inside the project.
   const scope = helperScopeFor(targetDir);
@@ -547,6 +619,14 @@ export function mergeSettingsForUpgrade(
         if (!Array.isArray(group.hooks)) continue;
         group.hooks = group.hooks.filter((h) => {
           if (typeof h?.command !== 'string') return true;
+          if (eventName === 'SubagentStart' && isRufloHelperCommand(h.command, 'hook-handler.cjs', 'status')) {
+            h.command = localHookCmd('subagent-start');
+            return true;
+          }
+          if (eventName === 'SubagentStop' && isRufloHelperCommand(h.command, 'hook-handler.cjs', 'post-task')) {
+            h.command = localHookCmd('subagent-stop');
+            return true;
+          }
           // A user-level probe ruflo generated earlier is re-pinned to HOME.
           const pinned = scope === 'user' ? pinToUserHelpers(h.command) : null;
           if (pinned) {
@@ -565,6 +645,15 @@ export function mergeSettingsForUpgrade(
           return !BROKEN_NPX_LATEST_RE.test(h.command);
         });
       }
+    }
+    const startGroups = mergedHooks.SubagentStart as Array<{ hooks?: Array<{ command?: string }> }> | undefined;
+    const hasSubagentStart = startGroups?.some(group => group.hooks?.some(h =>
+      typeof h.command === 'string' && isRufloHelperCommand(h.command, 'hook-handler.cjs', 'subagent-start')));
+    const stopGroups = mergedHooks.SubagentStop as unknown[] | undefined;
+    if (hasSubagentStart && (!Array.isArray(stopGroups) || stopGroups.length === 0)) {
+      mergedHooks.SubagentStop = [{ hooks: [{
+        type: 'command', command: localHookCmd('subagent-stop'), timeout: 5000,
+      }] }];
     }
   }
 
@@ -611,6 +700,10 @@ export function mergeSettingsForUpgrade(
  * @param upgradeSettings - If true, merge new settings into existing settings.json
  */
 export async function executeUpgrade(targetDir: string, upgradeSettings = false, riskySettings: RiskySettingsMode = 'stop'): Promise<UpgradeResult> {
+  return withInstallManifest(targetDir, () => runUpgrade(targetDir, upgradeSettings, riskySettings));
+}
+
+async function runUpgrade(targetDir: string, upgradeSettings: boolean, riskySettings: RiskySettingsMode): Promise<UpgradeResult> {
   const result: UpgradeResult = {
     success: true,
     updated: [],
@@ -619,6 +712,13 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
     errors: [],
     settingsUpdated: [],
   };
+
+  const linkErrors = projectLinkPreflight(targetDir);
+  if (linkErrors.length > 0) {
+    result.success = false;
+    result.errors.push(...linkErrors);
+    return result;
+  }
 
   // ADR-509 §2.3 — `--settings` carries the existing settings.json forward:
   // stop before anything is written when it holds project auto-approve keys.
@@ -647,7 +747,7 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
     for (const dir of dirs) {
       const fullPath = path.join(targetDir, dir);
       if (!fs.existsSync(fullPath)) {
-        fs.mkdirSync(fullPath, { recursive: true });
+        projectFs.mkdirSync(fullPath, { recursive: true });
       }
     }
 
@@ -667,8 +767,9 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
           } else {
             result.created.push(`.claude/helpers/${helperName}`);
           }
-          fs.copyFileSync(sourcePath, targetPath);
-          try { fs.chmodSync(targetPath, '755'); } catch {}
+          projectFs.copyFileSync(sourcePath, targetPath);
+          recordInstalledFile(targetPath);
+          try { projectFs.chmodSync(targetPath, '755'); } catch {}
         }
       }
     } else {
@@ -686,8 +787,9 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
         } else {
           result.created.push(`.claude/helpers/${helperName}`);
         }
-        fs.writeFileSync(targetPath, content, 'utf-8');
-        try { fs.chmodSync(targetPath, '755'); } catch {}
+        projectFs.writeFileSync(targetPath, content, 'utf-8');
+        recordInstalledFile(targetPath);
+        try { projectFs.chmodSync(targetPath, '755'); } catch {}
       }
     }
 
@@ -705,12 +807,13 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
       const changes = existingCompanions.has(name)
         ? result.updated : result.created;
       changes.push(`.claude/helpers/${name}`);
+      recordInstalledFile(path.join(helpersDir, name));
     }
 
     // Stamp the installed version so the startup auto-refresh treats these as
     // current (no redundant re-copy on the next command).
     try {
-      fs.writeFileSync(
+      projectFs.writeFileSync(
         path.join(targetDir, '.claude', 'helpers', HELPERS_STAMP_FILE),
         getInstalledCliVersion(), 'utf-8',
       );
@@ -742,7 +845,8 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
     } else {
       result.created.push('.claude/helpers/statusline.cjs');
     }
-    fs.writeFileSync(statuslinePath, statuslineContent, 'utf-8');
+    projectFs.writeFileSync(statuslinePath, statuslineContent, 'utf-8');
+    recordInstalledFile(statuslinePath);
 
     // 2. Create MISSING metrics files only (preserve existing data)
     const metricsDir = path.join(targetDir, '.claude-flow', 'metrics');
@@ -760,7 +864,7 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
         learning: { status: 'READY', patternsLearned: 0, sessionsCompleted: 0 },
         _note: 'Metrics will update as you use Ruflo'
       };
-      fs.writeFileSync(progressPath, JSON.stringify(progress, null, 2), 'utf-8');
+      projectFs.writeFileSync(progressPath, JSON.stringify(progress, null, 2), 'utf-8');
       result.created.push('.claude-flow/metrics/v3-progress.json');
     } else {
       result.preserved.push('.claude-flow/metrics/v3-progress.json');
@@ -776,7 +880,7 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
         integration: { agentic_flow_active: false, mcp_active: false },
         _initialized: true
       };
-      fs.writeFileSync(activityPath, JSON.stringify(activity, null, 2), 'utf-8');
+      projectFs.writeFileSync(activityPath, JSON.stringify(activity, null, 2), 'utf-8');
       result.created.push('.claude-flow/metrics/swarm-activity.json');
     } else {
       result.preserved.push('.claude-flow/metrics/swarm-activity.json');
@@ -792,7 +896,7 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
         sessions: { total: 0, current: null },
         _note: 'Intelligence grows as you use Ruflo'
       };
-      fs.writeFileSync(learningPath, JSON.stringify(learning, null, 2), 'utf-8');
+      projectFs.writeFileSync(learningPath, JSON.stringify(learning, null, 2), 'utf-8');
       result.created.push('.claude-flow/metrics/learning.json');
     } else {
       result.preserved.push('.claude-flow/metrics/learning.json');
@@ -809,7 +913,7 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
         lastScan: null,
         _note: `Run: ${npxOurs('@claude-flow/cli')} security scan`
       };
-      fs.writeFileSync(auditPath, JSON.stringify(audit, null, 2), 'utf-8');
+      projectFs.writeFileSync(auditPath, JSON.stringify(audit, null, 2), 'utf-8');
       result.created.push('.claude-flow/security/audit-status.json');
     } else {
       result.preserved.push('.claude-flow/security/audit-status.json');
@@ -822,7 +926,7 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
         try {
           const existingSettings = applyRiskyMode(JSON.parse(fs.readFileSync(settingsPath, 'utf-8')), riskySettings).settings;
           const { merged: mergedSettings, warnings: settingsRiskWarnings } = mergeSettingsForUpgrade(existingSettings, targetDir);
-          fs.writeFileSync(settingsPath, JSON.stringify(mergedSettings, null, 2), 'utf-8');
+          projectFs.writeFileSync(settingsPath, JSON.stringify(mergedSettings, null, 2), 'utf-8');
           result.updated.push('.claude/settings.json');
           result.settingsUpdated = [
             'env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS',
@@ -842,7 +946,8 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
       } else {
         // Create new settings.json with defaults
         const defaultSettings = generateSettings({ ...DEFAULT_INIT_OPTIONS, targetDir });
-        fs.writeFileSync(settingsPath, JSON.stringify(defaultSettings, null, 2), 'utf-8');
+        projectFs.writeFileSync(settingsPath, JSON.stringify(defaultSettings, null, 2), 'utf-8');
+        recordCreatedConfigFile(settingsPath);
         result.created.push('.claude/settings.json');
         result.settingsUpdated = ['Created new settings.json with Agent Teams'];
       }
@@ -863,6 +968,10 @@ export async function executeUpgrade(targetDir: string, upgradeSettings = false,
  * @param upgradeSettings - If true, merge new settings into existing settings.json
  */
 export async function executeUpgradeWithMissing(targetDir: string, upgradeSettings = false, riskySettings: RiskySettingsMode = 'stop'): Promise<UpgradeResult> {
+  return withInstallManifest(targetDir, () => runUpgradeWithMissing(targetDir, upgradeSettings, riskySettings));
+}
+
+async function runUpgradeWithMissing(targetDir: string, upgradeSettings: boolean, riskySettings: RiskySettingsMode): Promise<UpgradeResult> {
   // First do the normal upgrade (pass through upgradeSettings)
   const result = await executeUpgrade(targetDir, upgradeSettings, riskySettings);
 
@@ -883,7 +992,7 @@ export async function executeUpgradeWithMissing(targetDir: string, upgradeSettin
 
     for (const dir of [skillsDir, agentsDir, commandsDir]) {
       if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+        projectFs.mkdirSync(dir, { recursive: true });
       }
     }
 
@@ -951,7 +1060,8 @@ export async function executeUpgradeWithMissing(targetDir: string, upgradeSettin
           if (fs.statSync(sourcePath).isDirectory()) {
             copyDirRecursive(sourcePath, targetPath);
           } else {
-            fs.copyFileSync(sourcePath, targetPath);
+            projectFs.copyFileSync(sourcePath, targetPath);
+            recordInstalledFile(targetPath);
           }
           result.addedCommands.push(cmdName);
           result.created.push(`.claude/commands/${cmdName}`);
@@ -982,7 +1092,7 @@ async function createDirectories(
   for (const dir of dirs) {
     const fullPath = path.join(targetDir, dir);
     if (!fs.existsSync(fullPath)) {
-      fs.mkdirSync(fullPath, { recursive: true });
+      projectFs.mkdirSync(fullPath, { recursive: true });
       result.created.directories.push(dir);
     }
   }
@@ -998,8 +1108,9 @@ async function writeSettings(
 ): Promise<void> {
   const settingsPath = path.join(targetDir, '.claude', 'settings.json');
   const generated = JSON.parse(generateSettingsJson(options));
+  const existed = fs.existsSync(settingsPath);
 
-  if (fs.existsSync(settingsPath) && !options.force) {
+  if (existed && !options.force) {
     // Merge hooks/env/permissions into existing settings instead of skipping
     try {
       const dropped = applyRiskyMode(JSON.parse(fs.readFileSync(settingsPath, 'utf-8')), options.riskySettings);
@@ -1041,23 +1152,27 @@ async function writeSettings(
           existing.permissions.allow = [...existingAllow, ...newRules];
           merged = true;
         }
+        if (addRufloAskRules(existing.permissions)) merged = true;
       }
 
       if (merged) {
-        fs.writeFileSync(settingsPath, JSON.stringify(existing, null, 2), 'utf-8');
+        projectFs.writeFileSync(settingsPath, JSON.stringify(existing, null, 2), 'utf-8');
         result.created.files.push('.claude/settings.json (merged hooks)');
       } else {
         result.skipped.push('.claude/settings.json');
       }
     } catch {
       // Existing file is corrupt — overwrite
-      fs.writeFileSync(settingsPath, JSON.stringify(generated, null, 2), 'utf-8');
+      projectFs.writeFileSync(settingsPath, JSON.stringify(generated, null, 2), 'utf-8');
       result.created.files.push('.claude/settings.json');
     }
     return;
   }
 
-  fs.writeFileSync(settingsPath, JSON.stringify(generated, null, 2), 'utf-8');
+  projectFs.writeFileSync(settingsPath, JSON.stringify(generated, null, 2), 'utf-8');
+  // #5270: shared config — recorded as created (never deleted by hash) only
+  // when no settings.json existed before; a --force overwrite is not ruflo's.
+  if (!existed) recordCreatedConfigFile(settingsPath);
   result.created.files.push('.claude/settings.json');
 }
 
@@ -1166,8 +1281,9 @@ async function writeMCPConfig(
   dedup?: PluginDedupReport,
 ): Promise<void> {
   const mcpPath = path.join(targetDir, '.mcp.json');
+  const mcpExisted = fs.existsSync(mcpPath);
 
-  if (fs.existsSync(mcpPath) && !options.force) {
+  if (mcpExisted && !options.force) {
     // #2369: an existing .mcp.json from a pre-rename install is the most
     // common cause of "autopilot tools missing after init" reports. Parse
     // the existing file and surface a loud, specific message naming the
@@ -1222,7 +1338,8 @@ async function writeMCPConfig(
   }
 
   const content = generateMCPJson(options);
-  fs.writeFileSync(mcpPath, content, 'utf-8');
+  projectFs.writeFileSync(mcpPath, content, 'utf-8');
+  if (!mcpExisted) recordCreatedConfigFile(mcpPath);
   result.created.files.push('.mcp.json');
 }
 
@@ -1354,6 +1471,7 @@ async function copyCommands(
           continue;
         } else {
           copyFilePinned(sourcePath, targetPath, options.channel);
+          recordInstalledFile(targetPath);
         }
         result.created.files.push(`.claude/commands/${cmdName}`);
         result.summary.commandsCount++;
@@ -1443,7 +1561,8 @@ function replaceUntrustedHelpers(targetDir: string, gate: RiskySettingsGate, sou
     const src = sourceHelpers ? path.join(sourceHelpers, f.target.name) : null;
     fs.rmSync(dest, { force: true, recursive: true });
     if (src && fs.existsSync(src)) {
-      fs.copyFileSync(src, dest);
+      projectFs.copyFileSync(src, dest);
+      recordInstalledFile(dest);
       result.created.files.push(`.claude/helpers/${f.target.name}`);
     }
   }
@@ -1539,10 +1658,11 @@ async function writeHelpers(
 
       if (!fs.existsSync(destPath) || options.force) {
         copyHelperPinned(sourcePath, destPath, file, options);
+        recordInstalledFile(destPath);
 
         // Make shell scripts and mjs files executable
         if (file.endsWith('.sh') || file.endsWith('.mjs')) {
-          fs.chmodSync(destPath, '755');
+          projectFs.chmodSync(destPath, '755');
         }
 
         result.created.files.push(`.claude/helpers/${file}`);
@@ -1558,7 +1678,8 @@ async function writeHelpers(
     // always be present so Windows users can use the node-based shim.
     const rufloHookDest = path.join(helpersDir, 'ruflo-hook.cjs');
     if (!fs.existsSync(rufloHookDest) || options.force) {
-      fs.writeFileSync(rufloHookDest, generateRufloHookCjs(options.channel), 'utf-8');
+      projectFs.writeFileSync(rufloHookDest, generateRufloHookCjs(options.channel), 'utf-8');
+      recordInstalledFile(rufloHookDest);
       result.created.files.push('.claude/helpers/ruflo-hook.cjs');
     } else {
       result.skipped.push('.claude/helpers/ruflo-hook.cjs');
@@ -1589,11 +1710,12 @@ async function writeHelpers(
     const filePath = path.join(helpersDir, name);
 
     if (!fs.existsSync(filePath) || options.force) {
-      fs.writeFileSync(filePath, content, 'utf-8');
+      projectFs.writeFileSync(filePath, content, 'utf-8');
+      recordInstalledFile(filePath);
 
       // Make shell scripts executable
       if (!name.endsWith('.js')) {
-        fs.chmodSync(filePath, '755');
+        projectFs.chmodSync(filePath, '755');
       }
 
       result.created.files.push(`.claude/helpers/${name}`);
@@ -1611,7 +1733,7 @@ async function writeHelpers(
  * packages pinned to this CLI's version on the pinned channel.
  */
 function copyHelperPinned(sourcePath: string, destPath: string, file: string, options: InitOptions): void {
-  if (isSignedHelper(file)) fs.copyFileSync(sourcePath, destPath);
+  if (isSignedHelper(file)) projectFs.copyFileSync(sourcePath, destPath);
   else copyFilePinned(sourcePath, destPath, options.channel, true);
 }
 
@@ -1681,10 +1803,11 @@ async function writeStatusline(
 
       if (fs.existsSync(sourcePath)) {
         if (!fs.existsSync(destPath) || options.force) {
-          fs.copyFileSync(sourcePath, destPath);
+          projectFs.copyFileSync(sourcePath, destPath);
+          recordInstalledFile(destPath);
           // Make shell scripts and mjs executable
           if (file.src.endsWith('.sh') || file.src.endsWith('.mjs')) {
-            fs.chmodSync(destPath, '755');
+            projectFs.chmodSync(destPath, '755');
           }
           result.created.files.push(`.claude/${file.dest}`);
         } else {
@@ -1701,7 +1824,8 @@ async function writeStatusline(
   const statuslineScript = generateStatuslineScript(options);
   const statuslinePath = path.join(helpersDir, 'statusline.cjs');
 
-  fs.writeFileSync(statuslinePath, statuslineScript, 'utf-8');
+  projectFs.writeFileSync(statuslinePath, statuslineScript, 'utf-8');
+  recordInstalledFile(statuslinePath);
   result.created.files.push('.claude/helpers/statusline.cjs');
 }
 
@@ -1768,7 +1892,8 @@ mcp:
   port: ${options.mcp.port}
 `;
 
-  fs.writeFileSync(configPath, config, 'utf-8');
+  projectFs.writeFileSync(configPath, config, 'utf-8');
+  recordInstalledFile(configPath);
   result.created.files.push('.claude-flow/config.yaml');
 
   // Write .gitignore
@@ -1784,7 +1909,8 @@ console/
 `;
 
   if (!fs.existsSync(gitignorePath) || options.force) {
-    fs.writeFileSync(gitignorePath, gitignore, 'utf-8');
+    projectFs.writeFileSync(gitignorePath, gitignore, 'utf-8');
+    recordInstalledFile(gitignorePath);
     result.created.files.push('.claude-flow/.gitignore');
   }
 
@@ -1817,7 +1943,7 @@ function updateRootGitignore(targetDir: string, result: InitResult): void {
   const separator = existing.length === 0
     ? ''
     : existing.endsWith('\n') ? '\n' : '\n\n';
-  fs.writeFileSync(gitignorePath, `${existing}${separator}${missing.join('\n')}\n`, 'utf8');
+  projectFs.writeFileSync(gitignorePath, `${existing}${separator}${missing.join('\n')}\n`, 'utf8');
   result.created.files.push('.gitignore (updated)');
 }
 
@@ -1837,7 +1963,7 @@ async function writeInitialMetrics(
   // Ensure directories exist
   for (const dir of [metricsDir, learningDir, securityDir]) {
     if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+      projectFs.mkdirSync(dir, { recursive: true });
     }
   }
 
@@ -1870,7 +1996,7 @@ async function writeInitialMetrics(
       },
       _note: `Metrics will update as you use Ruflo. Run: ${npxOurs('ruflo', options.channel)} daemon start`
     };
-    fs.writeFileSync(progressPath, JSON.stringify(progress, null, 2), 'utf-8');
+    projectFs.writeFileSync(progressPath, JSON.stringify(progress, null, 2), 'utf-8');
     result.created.files.push('.claude-flow/metrics/v3-progress.json');
   }
 
@@ -1895,7 +2021,7 @@ async function writeInitialMetrics(
       },
       _initialized: true
     };
-    fs.writeFileSync(activityPath, JSON.stringify(activity, null, 2), 'utf-8');
+    projectFs.writeFileSync(activityPath, JSON.stringify(activity, null, 2), 'utf-8');
     result.created.files.push('.claude-flow/metrics/swarm-activity.json');
   }
 
@@ -1919,7 +2045,7 @@ async function writeInitialMetrics(
       },
       _note: 'Intelligence grows as you use Ruflo'
     };
-    fs.writeFileSync(learningPath, JSON.stringify(learning, null, 2), 'utf-8');
+    projectFs.writeFileSync(learningPath, JSON.stringify(learning, null, 2), 'utf-8');
     result.created.files.push('.claude-flow/metrics/learning.json');
   }
 
@@ -1934,7 +2060,7 @@ async function writeInitialMetrics(
       lastScan: null,
       _note: `Run: ${npxOurs('@claude-flow/cli', options.channel)} security scan`
     };
-    fs.writeFileSync(auditPath, JSON.stringify(audit, null, 2), 'utf-8');
+    projectFs.writeFileSync(auditPath, JSON.stringify(audit, null, 2), 'utf-8');
     result.created.files.push('.claude-flow/security/audit-status.json');
   }
 }
@@ -2362,7 +2488,8 @@ ${ruflo} hooks worker dispatch --trigger optimize
 **Issues**: https://github.com/ruvnet/claude-flow/issues
 `;
 
-  fs.writeFileSync(capabilitiesPath, capabilities, 'utf-8');
+  projectFs.writeFileSync(capabilitiesPath, capabilities, 'utf-8');
+  recordInstalledFile(capabilitiesPath);
   result.created.files.push('.claude-flow/CAPABILITIES.md');
 }
 
@@ -2383,13 +2510,14 @@ async function writeClaudeMd(
   } else {
     // #2208: if overwriting an existing CLAUDE.md (force mode), back it up first so
     // users don't silently lose curated project context.
-    if (fs.existsSync(claudeMdPath)) {
+    const claudeMdExisted = fs.existsSync(claudeMdPath);
+    if (claudeMdExisted) {
       const backupBase = `${claudeMdPath}.pre-ruflo`;
       // Don't clobber an existing backup — append a timestamp if one already exists.
       const backupPath = fs.existsSync(backupBase)
         ? `${backupBase}.${Date.now()}`
         : backupBase;
-      fs.copyFileSync(claudeMdPath, backupPath);
+      projectFs.copyFileSync(claudeMdPath, backupPath);
       result.created.files.push(path.basename(backupPath));
       console.warn(`[ruflo init] Existing CLAUDE.md backed up to ${path.basename(backupPath)} before overwrite`);
     }
@@ -2397,7 +2525,10 @@ async function writeClaudeMd(
     const inferredTemplate = (!options.components.commands && !options.components.agents) ? 'minimal' : undefined;
     const content = generateClaudeMd(options, inferredTemplate);
 
-    fs.writeFileSync(claudeMdPath, content, 'utf-8');
+    projectFs.writeFileSync(claudeMdPath, content, 'utf-8');
+    // #5270: a CLAUDE.md init created from nothing is wholly ruflo's; one it
+    // overwrote (the user's original is in the .pre-ruflo backup) is not.
+    if (!claudeMdExisted) recordInstalledFile(claudeMdPath);
     result.created.files.push('CLAUDE.md');
   }
 
@@ -2419,16 +2550,16 @@ async function writeClaudeMd(
 
     try {
       if (!fs.existsSync(globalClaudeDir)) {
-        fs.mkdirSync(globalClaudeDir, { recursive: true });
+        projectFs.mkdirSync(globalClaudeDir, { recursive: true });
       }
       if (fs.existsSync(globalClaudeMd)) {
         const existing = fs.readFileSync(globalClaudeMd, 'utf-8');
         if (!existing.includes('Ruflo Integration')) {
-          fs.appendFileSync(globalClaudeMd, rufloBlock);
+          projectFs.appendFileSync(globalClaudeMd, rufloBlock);
           result.created.files.push('~/.claude/CLAUDE.md (appended ruflo block)');
         }
       } else {
-        fs.writeFileSync(globalClaudeMd, rufloBlock.trimStart(), 'utf-8');
+        projectFs.writeFileSync(globalClaudeMd, rufloBlock.trimStart(), 'utf-8');
         result.created.files.push('~/.claude/CLAUDE.md');
       }
     } catch {
@@ -2510,7 +2641,7 @@ function findSourceDir(type: 'skills' | 'commands' | 'agents', sourceBaseDir?: s
  * Copy directory recursively
  */
 function copyDirRecursive(src: string, dest: string, channel: ReleaseChannel = 'pinned'): void {
-  fs.mkdirSync(dest, { recursive: true });
+  projectFs.mkdirSync(dest, { recursive: true });
 
   const entries = fs.readdirSync(src, { withFileTypes: true });
 
@@ -2523,6 +2654,7 @@ function copyDirRecursive(src: string, dest: string, channel: ReleaseChannel = '
     } else {
       // ADR-545: docs copied from the package get ruflo refs pinned.
       copyFilePinned(srcPath, destPath, channel);
+      recordInstalledFile(destPath);
     }
   }
 }
@@ -2552,8 +2684,9 @@ function copyDirSkipping(src: string, dest: string, provided: Map<string, string
   walk(src, dest);
   if (kept === 0) return 0;
   for (const [from, to] of plan) {
-    fs.mkdirSync(path.dirname(to), { recursive: true });
+    projectFs.mkdirSync(path.dirname(to), { recursive: true });
     copyFilePinned(from, to, channel);
+    recordInstalledFile(to);
   }
   return kept;
 }

@@ -2,6 +2,12 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.2 — 2026-12-30
+- fix: Pin the federation examples to 1.0.8 and keep the coordinator’s memory and hook commands on `@claude-flow/cli@latest`. Document the commands and status fields available in the pinned runtime (#5422).
+
+## 0.4.1 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
 ## 0.4.0 — 2026-11-09
 - feat: a separate `piiGuard` option (default on, so nothing changes unless you turn it off). With it off, an outbound federation message that holds only personal data (an SSN or a card number) is let through, while a key, token or password, and input too large to screen, are still refused whenever `guard` is on. Before, the one `guard` switch covered both, so turning off PII refusals also turned off secret screening (#4861)
 

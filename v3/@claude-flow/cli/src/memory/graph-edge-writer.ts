@@ -33,7 +33,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { resolveDbPath } from './memory-initializer.js';
 import { encodeEmbedding } from './embedding-quantization.js';
 import { loadBetterSqlite3 } from './shared-sqlite.js';
@@ -106,6 +106,33 @@ const ENCRYPTION_SNIFF_LEN = 64;
 function isRfe1EncryptedAtRest(filePath: string): boolean {
   try {
     return isEncryptedBlob(readHeaderBytes(filePath, ENCRYPTION_SNIFF_LEN));
+  } catch {
+    return false;
+  }
+}
+
+/** Async form of `readHeaderBytes`, for paths that are already async. The
+ * same isolated child does the read (#4040), but the caller's event loop keeps
+ * running while it starts: spawning node synchronously held it for 100-250 ms,
+ * which stalled unrelated tool responses behind a fire-and-forget edge write. */
+function readHeaderBytesAsync(filePath: string, len: number): Promise<Buffer> {
+  if (process.platform === 'win32') return Promise.resolve(readHeaderBytes(filePath, len));
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', HEADER_READER, filePath, String(len)], {
+      env: {},
+      timeout: HEADER_READ_TIMEOUT_MS,
+      maxBuffer: len * 2 + 64,
+      encoding: 'utf8',
+    }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(Buffer.from(stdout, 'hex'));
+    }).stdin?.end();
+  });
+}
+
+async function isRfe1EncryptedAtRestAsync(filePath: string): Promise<boolean> {
+  try {
+    return isEncryptedBlob(await readHeaderBytesAsync(filePath, ENCRYPTION_SNIFF_LEN));
   } catch {
     return false;
   }
@@ -254,7 +281,7 @@ export async function getBridgeDb(customDbPath?: string, opts?: { createIfMissin
     // only throw SQLITE_NOTADB, caught by the generic catch below with no
     // way to tell it apart from genuine corruption. Skip straight to a
     // clear, actionable warning instead.
-    if (dbExists && isRfe1EncryptedAtRest(dbPath)) {
+    if (dbExists && await isRfe1EncryptedAtRestAsync(dbPath)) {
       warnRfe1EncryptedOnce(dbPath);
       return null;
     }
@@ -427,6 +454,46 @@ export async function queryEdgesBySource(
     }>;
   } catch {
     return [];
+  }
+}
+
+/**
+ * Delete graph_edges rows between two endpoints, optionally filtered by
+ * relation (#5287). Returns the number of rows removed, or -1 when the
+ * database could not be opened, so callers can tell "nothing matched"
+ * apart from "could not look".
+ */
+export async function deleteGraphEdgesByEndpoints(
+  sourceId: string,
+  targetId: string,
+  relation?: string,
+  dbPath?: string,
+): Promise<number> {
+  try {
+    const db = await getBridgeDb(dbPath);
+    if (!db) return -1;
+    const sql = relation
+      ? `DELETE FROM graph_edges WHERE source_id = ? AND target_id = ? AND relation = ?`
+      : `DELETE FROM graph_edges WHERE source_id = ? AND target_id = ?`;
+    const args = relation ? [sourceId, targetId, relation] : [sourceId, targetId];
+    return db.prepare(sql).run(...args)?.changes ?? 0;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Delete every graph_edges row touching a node on either side (#5287).
+ * Same return contract as deleteGraphEdgesByEndpoints.
+ */
+export async function deleteGraphEdgesForNode(nodeId: string, dbPath?: string): Promise<number> {
+  try {
+    const db = await getBridgeDb(dbPath);
+    if (!db) return -1;
+    return db.prepare(`DELETE FROM graph_edges WHERE source_id = ? OR target_id = ?`)
+      .run(nodeId, nodeId)?.changes ?? 0;
+  } catch {
+    return -1;
   }
 }
 

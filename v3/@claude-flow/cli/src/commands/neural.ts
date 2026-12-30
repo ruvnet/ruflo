@@ -9,6 +9,7 @@ import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { getProjectRoot } from '../services/project-root.js';
 import { wspCommand } from './neural-wsp.js';
+import { importSignatureLabel, verifyImportSignature, type ImportSignatureOutcome } from './neural-import-signature.js';
 
 // Train subcommand - REAL WASM training with RuVector
 const trainCommand: Command = {
@@ -1550,7 +1551,6 @@ const importCommand: Command = {
     try {
       const fs = await import('fs');
       const path = await import('path');
-      const crypto = await import('crypto');
 
       type ImportDataType = {
         pinataContent?: { patterns: Array<{ id: string; trigger: string; action: string; confidence: number; usageCount: number; category?: string }> };
@@ -1603,36 +1603,19 @@ const importCommand: Command = {
         return { success: false, exitCode: 1 };
       }
 
-      // Verify signature if present and requested
-      if (verifySignature && importData.signature && importData.publicKey) {
+      // Verify signature if present and requested. The same outcome decides
+      // whether persistence may proceed and what the summary says.
+      let signatureOutcome: ImportSignatureOutcome = verifySignature ? 'not-present' : 'skipped';
+      if (verifySignature) {
         spinner.setText('Verifying Ed25519 signature...');
-
-        try {
-          const { webcrypto } = crypto;
-          const publicKeyHex = importData.publicKey.replace('ed25519:', '');
-          const publicKeyBytes = Buffer.from(publicKeyHex, 'hex');
-          const signatureBytes = Buffer.from(importData.signature, 'hex');
-
-          const publicKey = await webcrypto.subtle.importKey(
-            'raw',
-            publicKeyBytes,
-            { name: 'Ed25519' },
-            false,
-            ['verify']
-          );
-
-          const dataBytes = new TextEncoder().encode(JSON.stringify(importData.pinataContent));
-          const valid = await webcrypto.subtle.verify('Ed25519', publicKey, signatureBytes, dataBytes);
-
-          if (!valid) {
-            spinner.fail('Signature verification FAILED - data may be tampered');
-            return { success: false, exitCode: 1 };
-          }
-
-          output.writeln(output.success('Signature verified'));
-        } catch (err) {
-          output.writeln(output.warning(`Signature verification skipped: ${err instanceof Error ? err.message : String(err)}`));
+        const check = await verifyImportSignature(importData, true);
+        signatureOutcome = check.outcome;
+        if (check.outcome === 'failed') {
+          spinner.fail(`Signature verification failed: ${check.error ?? 'data may be tampered'}`);
+          return { success: false, exitCode: 1 };
         }
+        if (check.outcome === 'verified') output.writeln(output.success('Signature verified'));
+        else if (check.outcome === 'missing-key') output.writeln(output.warning('Signature present but publicKey is missing; verification not performed'));
       }
 
       // Extract patterns - handle both single model and model registry formats
@@ -1720,7 +1703,7 @@ const importCommand: Command = {
           { metric: 'Patterns Imported', value: String(validPatterns.length) },
           { metric: 'New Patterns', value: String(newPatterns.length) },
           { metric: 'Total Patterns', value: String(finalPatterns.length) },
-          { metric: 'Signature Verified', value: importData.signature ? 'Yes' : 'N/A' },
+          { metric: 'Signature Verified', value: importSignatureLabel(signatureOutcome) },
           { metric: 'Merge Mode', value: merge ? 'Yes' : 'Replace' },
         ],
       });

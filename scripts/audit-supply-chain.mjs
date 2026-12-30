@@ -125,7 +125,10 @@ function runCveAudit(packageDir, accepted) {
 
   let audit;
   try {
-    const out = execFileSync('npm', ['audit', '--json', '--audit-level=high'], {
+    // --no-workspaces: audit this package's own lockfile, the one CI installs
+    // with --no-workspaces. Without it, a package under v3/ is audited against
+    // v3/package-lock.json instead.
+    const out = execFileSync('npm', ['audit', '--json', '--audit-level=high', '--no-workspaces'], {
       cwd: join(REPO_ROOT, packageDir),
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 60_000,

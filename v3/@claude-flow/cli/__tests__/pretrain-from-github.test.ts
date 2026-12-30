@@ -14,7 +14,10 @@
 //   5. learningPath signal — recordTrajectory returns success without throwing,
 //      proving the trajectory pipeline (not just memory-bridge) ran.
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { distillAndSerialise } from '../src/memory/structured-distill.js';
 import {
   recordTrajectory,
@@ -26,6 +29,10 @@ import {
   getNeuralStoreStats,
   neuralTools,
 } from '../src/mcp-tools/neural-tools.js';
+
+const SCRATCH = mkdtempSync(join(tmpdir(), 'pretrain-github-'));
+let originalCwd: string;
+let originalProjectCwd: string | undefined;
 
 // Fixture — a tiny mock "history" shaped like real ruflo commits + issues.
 // Intentionally small so this stays fast. The shape (subject + body + verdict)
@@ -66,6 +73,10 @@ describe('pretrain-from-github wiring guard (#2245 regression)', () => {
   let trainedCount = 0;
 
   beforeAll(async () => {
+    originalCwd = process.cwd();
+    originalProjectCwd = process.env.CLAUDE_FLOW_CWD;
+    process.env.CLAUDE_FLOW_CWD = SCRATCH;
+    process.chdir(SCRATCH);
     before = await getUnifiedLearningStats();
     neuralBefore = await getNeuralStoreStats();
 
@@ -98,6 +109,13 @@ describe('pretrain-from-github wiring guard (#2245 regression)', () => {
     flushIntelligenceStats();
     afterStats = await getUnifiedLearningStats();
     neuralAfter = await getNeuralStoreStats();
+  });
+
+  afterAll(() => {
+    try { process.chdir(originalCwd); } catch { /* */ }
+    if (originalProjectCwd === undefined) delete process.env.CLAUDE_FLOW_CWD;
+    else process.env.CLAUDE_FLOW_CWD = originalProjectCwd;
+    try { rmSync(SCRATCH, { recursive: true, force: true }); } catch { /* */ }
   });
 
   it('feeds every fixture item through recordTrajectory without errors', () => {

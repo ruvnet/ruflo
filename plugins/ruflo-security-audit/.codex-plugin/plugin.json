@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-security-audit",
+  "description": "Security review, dependency scanning, policy gates, and CVE monitoring. On this host the security audit mod (the secret guard on security memory writes, /secaudit-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.3.6",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

@@ -2,6 +2,24 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.19.1 — 2026-12-11
+- fix: with `routeJudge` and `translatePrompts` both on, a non-Latin prompt costs one haiku call instead of two (#5360, @dskarasev). One no-tools completion returns `<label>…</label><en>…</en>`; each part passes the same parser as before and falls back on its own (the keyword route, or the original text). Latin-script prompts keep the single judge call, and either option alone keeps its own call. Trade-offs: on non-Latin prompts the label no longer comes from the exact text ADR-530 evaluated, and one timeout now loses both parts.
+
+## 0.19.0 — 2026-12-11
+- feat: `watchers` (off by default) lets the mod wait for things without a `/loop`. List watchers in `.claude-flow/watchers.json` (this project: `pr-checks` and `file` only) or `~/.claude-flow/watchers.json` (yours: also `command`, `http`, `stream` and `webhook`); timers, a followed command and a local webhook receiver run inside Claude Code and use no model tokens until an event. An event becomes a toast, or a prompt for the model when the watcher says `then: "wake"`: the text is fenced as outside data, cleaned, capped, screened like a peer's delivery, and rationed (30 s apart, a cap per watcher and 30 per session). `judge` can keep a wake quiet with one haiku call. A webhook needs a secret of 16 characters or more, accepts only a valid HMAC signature or bearer secret, and listens on `127.0.0.1` only. Interactive sessions only. `/ruflo mods` shows a `watchers` line (ADR-548).
+
+## 0.18.0 — 2026-12-08
+- feat: `translatePrompts` (off by default) gives the word matchers an English view of each prompt that contains a non-Latin letter and at least three words (one no-tools haiku call, run alongside `routeJudge`). The keyword router, the ranked-memory match and the learning loop (the trajectory task and the lesson pick) compare English words, so a Russian, Chinese or Arabic prompt matched none of them; on 20 real Russian prompts the right memory entry was recalled for 12 of 15 instead of 1. The model still gets the prompt as written, the secret screen decides on the original, and a timeout, refusal or non-English reply keeps the original. With the option on, `hooks_model-route` and `hooks_route` also tell the model to write their task in English.
+
+## 0.17.8 — 2026-12-06
+- fix: recall keeps non-Latin words (#5192, from #5175 by @dskarasev). The ranked-memory tokenizer kept only `a-z0-9`, so a Russian, Hindi or Thai prompt reduced to nothing and recalled no lessons. Letters, numbers and combining marks in any script are now kept; entries stored before this change match once they are re-learned.
+
+## 0.17.7 — 2026-11-30
+- fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: the mod needs Claude Code's function hooks, so its routing and guard do not run on Codex, as before. Claude Code is unchanged.
+
+## 0.17.6 — 2026-11-28
+- fix: the dangerous-command guard reads a home-wide operand as a root (#5176): a recursive force delete of `~`, `~/`, `~user`, `$HOME`, `${HOME}` or `"$HOME"/*` is refused, as `/` and `/*` already were. A path below home (`~/build`) is still allowed. Same change in both classic `hook-handler.cjs` copies and the generated fallback.
+
 ## 0.17.5 — 2026-11-22
 - fix: a test, build or lint command that exits 0 without checking anything is no longer a learning-loop verifier, so the turn is not recorded as verified-success (#5067): help and version (`npm test --help`, `tsc -v`), listings (`npx vitest list`, `npx jest --listTests`, `pytest --collect-only`, `cargo nextest list`, `go test -list`, `dotnet test -t`), dry runs and config dumps (`make -n`, `tsc -b --dry`, `eslint --env-info`), compile-only runs (`cargo test --no-run`, `go test -c`) and `--if-present` scripts. Commands are read as bash splits them, so a real run whose quoted arguments contain those words still verifies, and a command with a shell comment is refused (`npm run build # && npm test` runs only the build).
 - fix: the verifier command kept as evidence is screened for secret shapes, as given and as stored; one that carries a secret keeps its kind and outcome and is stored as `[redacted]`.

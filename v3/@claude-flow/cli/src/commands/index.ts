@@ -82,6 +82,8 @@ const commandLoaders: Record<string, CommandLoader> = {
   // Pair programming session state (restores the v2 `pair` command the
   // bundled pair-programming skill depends on)
   pair: () => import('./pair.js'),
+  // Phone pairing via the opt-in @claude-flow/phone-host package (never a dependency)
+  phone: () => import('./phone.js'),
   // GAIA Benchmark Harness (ADR-133)
   'gaia-bench': () => import('./gaia-bench.js'),
   // MetaHarness integration (ADR-150) — dispatcher over plugins/ruflo-metaharness/
@@ -229,6 +231,7 @@ export async function getApplianceCommand() { return loadCommand('appliance'); }
 export async function getCleanupCommand() { return loadCommand('cleanup'); }
 export async function getAutopilotCommand() { return loadCommand('autopilot'); }
 export async function getPairCommand() { return loadCommand('pair'); }
+export async function getPhoneCommand() { return loadCommand('phone'); }
 export async function getTransportCommand() { return loadCommand('transport'); }
 
 /**
@@ -286,6 +289,7 @@ export async function getCommandsByCategory(): Promise<Record<string, Command[]>
     pluginsCmd, deploymentCmd, claimsCmd, issuesCmd,
     updateCmd, processCmd, guidanceCmd, applianceCmd,
     cleanupCmd, autopilotCmd, policyCmd, pairCmd,
+    phoneCmd,
   ] = await Promise.all([
     loadCommand('daemon'), loadCommand('doctor'), loadCommand('embeddings'), loadCommand('neural'),
     loadCommand('performance'), loadCommand('security'), loadCommand('ruvector'), loadCommand('hive-mind'),
@@ -294,6 +298,7 @@ export async function getCommandsByCategory(): Promise<Record<string, Command[]>
     loadCommand('plugins'), loadCommand('deployment'), loadCommand('claims'), loadCommand('issues'),
     loadCommand('update'), loadCommand('process'), loadCommand('guidance'), loadCommand('appliance'),
     loadCommand('cleanup'), loadCommand('autopilot'), loadCommand('policy'), loadCommand('pair'),
+    loadCommand('phone'),
   ]);
 
   return {
@@ -308,7 +313,7 @@ export async function getCommandsByCategory(): Promise<Record<string, Command[]>
     ].filter(Boolean) as Command[],
     utility: [
       configCmd, doctorCmd, daemonCmd, completionsCmd,
-      migrateCmd, workflowCmd, pairCmd,
+      migrateCmd, workflowCmd, pairCmd, phoneCmd,
     ].filter(Boolean) as Command[],
     analysis: [
       analyzeCmd, routeCmd, progressCmd,

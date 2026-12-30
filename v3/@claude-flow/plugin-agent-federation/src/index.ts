@@ -74,6 +74,7 @@ export {
   type HandshakeChallengeResponse,
   type HandshakeResult,
   type HandshakeServiceDeps,
+  type HandshakeKem,
   type HandshakeConfig,
 } from './domain/services/handshake-service.js';
 export {

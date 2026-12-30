@@ -32,7 +32,7 @@
  * so every case below exercises the sql.js fallback path directly,
  * deterministically.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -190,6 +190,111 @@ describe('memory sql.js fallback WAL-sidecar guard — issue #2735 / #3161', () 
     } finally {
       live.exec('COMMIT');
       live.close();
+    }
+  });
+});
+
+describe('memory stores with native WAL activity during a cold embedding load', () => {
+  beforeEach(() => {
+    // Fresh modules, so the embedding model and its configuration are cold.
+    vi.resetModules();
+    // The embedding configuration reads the default store, not `dbPath`.
+    vi.stubEnv('CLAUDE_FLOW_MEMORY_PATH', dir);
+    vi.stubEnv('CLAUDE_FLOW_DB_PATH', dbPath);
+    vi.stubEnv('TRANSFORMERS_CACHE', path.join(dir, 'models'));
+    vi.stubEnv('HF_HUB_OFFLINE', '1');
+  });
+
+  afterEach(() => {
+    vi.doUnmock('@huggingface/transformers');
+    vi.unstubAllEnvs();
+    vi.resetModules(); // drop the cached mock model
+  });
+
+  /** Mocks transformer model loading and inference. `onLoad` runs after the real configuration read. */
+  function mockModel(onLoad: () => void): void {
+    vi.doMock('@huggingface/transformers', () => ({
+      env: {},
+      pipeline: async () => {
+        onLoad();
+        return async () => ({ data: new Float32Array(384).fill(1) });
+      },
+    }));
+  }
+
+  it('keeps saving after the embedding configuration read orphans the sidecars', async () => {
+    const { insertGraphEdge, releaseBridgeDb } = await import('../src/memory/graph-edge-writer.js');
+    expect(await insertGraphEdge({ sourceId: 'task-1', targetId: 'pattern-1', relation: 'reinforced-by', dbPath })).toBe(true);
+    expect(releaseBridgeDb(dbPath)).toBe(true);
+    expect(sidecarsExist()).toBe(false); // WAL mode, nothing attached
+
+    const sidecarsAtModelLoad: boolean[] = [];
+    mockModel(() => { sidecarsAtModelLoad.push(sidecarsExist()); });
+
+    const { storeEntry } = await import('../src/memory/memory-initializer.js');
+    const first = await storeEntry({ key: 'save-1', value: 'first', dbPath });
+    expect(first.error, 'first save').toBeUndefined();
+    expect(sidecarsAtModelLoad).toEqual([true]); // left by the configuration read, not by this test
+    const sidecarsAfterFirstSave = sidecarsExist();
+
+    // Without the recheck, the next store can be refused (observed with
+    // sql.js 1.17.0). Check the first save's sidecars even if the retry works.
+    const second = await storeEntry({ key: 'save-2', value: 'second', dbPath });
+    expect(second.error, 'second save').toBeUndefined();
+    expect(sidecarsAfterFirstSave, 'sidecars after the first save').toBe(false);
+    expect(sidecarsExist(), 'sidecars after the second save').toBe(false);
+
+    const db = openNative();
+    try {
+      expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(db.prepare('SELECT source_id, target_id FROM graph_edges').all()).toEqual([
+        { source_id: 'task-1', target_id: 'pattern-1' },
+      ]);
+      expect(db.prepare('SELECT key, content FROM memory_entries ORDER BY key').all()).toEqual([
+        { key: 'save-1', content: 'first' },
+        { key: 'save-2', content: 'second' },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses while a native writer that attached during the embedding is still open', async () => {
+    const setup = openNative();
+    try {
+      setup.pragma('journal_mode = WAL');
+      setup.exec('CREATE TABLE _wal_probe_marker(x)');
+    } finally {
+      setup.close();
+    }
+    expect(sidecarsExist()).toBe(false);
+
+    let writer: ReturnType<typeof openNative> | undefined;
+    mockModel(() => {
+      writer = openNative();
+      writer.exec('INSERT INTO _wal_probe_marker VALUES (1)');
+      writer.exec('BEGIN IMMEDIATE');
+    });
+
+    const { storeEntry } = await import('../src/memory/memory-initializer.js');
+    try {
+      const refused = await storeEntry({ key: 'late', value: 'refused', dbPath });
+      expect(writer?.inTransaction).toBe(true);
+      expect(refused.success).toBe(false);
+      expect(refused.error).toMatch(/active native WAL connection/i);
+    } finally {
+      writer?.close();
+    }
+
+    // Once the writer is gone, a retry succeeds and its commit is still there.
+    const retried = await storeEntry({ key: 'late', value: 'saved', dbPath });
+    expect(retried.error).toBeUndefined();
+    const db = openNative();
+    try {
+      expect(db.prepare('SELECT x FROM _wal_probe_marker').all()).toEqual([{ x: 1 }]);
+      expect(db.prepare('SELECT content FROM memory_entries WHERE key = ?').all('late')).toEqual([{ content: 'saved' }]);
+    } finally {
+      db.close();
     }
   });
 });

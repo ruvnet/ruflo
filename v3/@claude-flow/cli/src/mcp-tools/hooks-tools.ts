@@ -407,13 +407,22 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
       // Native VectorDb otherwise creates ruvector.db in process.cwd().
       const memoryRoot = resolveMemoryRoot(getProjectRoot());
       mkdirSync(memoryRoot, { recursive: true });
+      const storagePath = join(memoryRoot, 'ruvector.db');
+      // The store's contents are rebuilt from the patterns below on every
+      // start, so begin from a new file. Reopening an existing store and
+      // re-inserting its ids corrupts the id→vector mapping in
+      // @ruvector/router 0.1.34 (whole patterns stop matching), and emptying
+      // it with delete() hangs in 0.1.30. See #5240. If the file can't be
+      // removed (another process holds it on Windows), the open below fails
+      // on the lock and we fall back to the JS router, as before.
+      try { unlinkSync(storagePath); } catch { /* missing or in use */ }
       const db = new router.VectorDb({
         dimensions: 384,
         distanceMetric: router.DistanceMetric.Cosine,
         hnswM: 16,
         hnswEfConstruction: 200,
         hnswEfSearch: 100,
-        storagePath: join(memoryRoot, 'ruvector.db'),
+        storagePath,
       });
 
       // Initialize with static + runtime-learned task patterns
@@ -1093,7 +1102,7 @@ export const hooksPostEdit: MCPTool = {
     if (agent) { const v = validateIdentifier(agent, 'agent'); if (!v.valid) return { success: false, error: v.error }; }
 
     // Wire recordFeedback through bridge (issue #1209)
-    let feedbackResult: { success: boolean; controller: string; updated: number } | null = null;
+    let feedbackResult: { success: boolean; controller: string; updated: number; stored: boolean } | null = null;
     try {
       const bridge = await import('../memory/memory-bridge.js');
       feedbackResult = await bridge.bridgeRecordFeedback({
@@ -1137,9 +1146,10 @@ export const hooksPostEdit: MCPTool = {
       trajectoriesDelta,
       feedback: feedbackResult ? {
         recorded: feedbackResult.success,
+        stored: feedbackResult.stored === true,
         controller: feedbackResult.controller,
         updates: feedbackResult.updated,
-      } : { recorded: false, controller: 'unavailable', updates: 0 },
+      } : { recorded: false, stored: false, controller: 'unavailable', updates: 0 },
       note: learningPath === 'trajectory-pipeline'
         ? `Edit outcome fed to the SONA + EWC++ trajectory pipeline (trajectoriesRecorded +${trajectoriesDelta}).`
         : 'Edit outcome stored via memory-bridge only; the trajectory pipeline was not reachable in this process.',
@@ -2014,7 +2024,7 @@ export const hooksPostTask: MCPTool = {
     }
 
     // Phase 3: Wire recordFeedback through bridge → LearningSystem + ReasoningBank
-    let feedbackResult: { success: boolean; controller: string; updated: number } | null = null;
+    let feedbackResult: { success: boolean; controller: string; updated: number; stored: boolean } | null = null;
     try {
       const bridge = await import('../memory/memory-bridge.js');
       feedbackResult = await bridge.bridgeRecordFeedback({
@@ -2222,9 +2232,10 @@ export const hooksPostTask: MCPTool = {
       pheromone,
       feedback: feedbackResult ? {
         recorded: feedbackResult.success,
+        stored: feedbackResult.stored === true,
         controller: feedbackResult.controller,
         updates: feedbackResult.updated,
-      } : { recorded: false, controller: 'unavailable', updates: 0 },
+      } : { recorded: false, stored: false, controller: 'unavailable', updates: 0 },
       timestamp: new Date().toISOString(),
     };
   },
@@ -2459,7 +2470,7 @@ export const hooksPretrain: MCPTool = {
         metadata: { source: 'hooks_pretrain', depth },
       }));
       const result = await neural.storeNeuralPatterns(items);
-      patternsIndexed = result.stored;
+      patternsIndexed = result.stored + result.duplicates;
     } catch { /* neural store unavailable */ }
 
     // Back-compat field

@@ -15,6 +15,7 @@
 
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+import { KNOWN_MODELS, knownDimension, validateEmbeddingModelId } from '../memory/embedding-config.js';
 
 // Dynamic imports for embeddings package
 async function getEmbeddings() {
@@ -724,6 +725,7 @@ const initCommand: Command = {
   description: 'Initialize embedding subsystem with ONNX model and hyperbolic config',
   options: [
     { name: 'model', short: 'm', type: 'string', description: 'ONNX model ID', default: 'all-MiniLM-L6-v2' },
+    { name: 'dimension', type: 'string', description: 'Embedding output dimension (required for unknown models)' },
     { name: 'hyperbolic', type: 'boolean', description: 'Enable hyperbolic (Poincaré ball) embeddings', default: 'true' },
     { name: 'curvature', short: 'c', type: 'string', description: 'Poincaré ball curvature (use --curvature=-1 for negative)', default: '-1' },
     { name: 'download', short: 'd', type: 'boolean', description: 'Download model during init', default: 'true' },
@@ -733,6 +735,7 @@ const initCommand: Command = {
   examples: [
     { command: 'claude-flow embeddings init', description: 'Initialize with defaults' },
     { command: 'claude-flow embeddings init --model all-mpnet-base-v2', description: 'Use higher quality model' },
+    { command: 'claude-flow embeddings init --model owner/model --dimension 768', description: 'Use an unknown model with its output dimension' },
     { command: 'claude-flow embeddings init --no-hyperbolic', description: 'Euclidean only' },
     { command: 'claude-flow embeddings init --curvature=-0.5', description: 'Custom curvature (use = for negative)' },
     { command: 'claude-flow embeddings init --force', description: 'Overwrite existing config' },
@@ -742,6 +745,43 @@ const initCommand: Command = {
     const hyperbolic = ctx.flags.hyperbolic !== false;
     const download = ctx.flags.download !== false;
     const force = ctx.flags.force === true;
+
+    const modelError = validateEmbeddingModelId(model);
+    if (modelError) {
+      output.printError(`Invalid embedding model: ${modelError}`);
+      return { success: false, exitCode: 1 };
+    }
+
+    const dimensionRaw = ctx.flags.dimension;
+    const presetDimension = knownDimension(model);
+    const modelLower = model.toLowerCase();
+    const exactPreset = KNOWN_MODELS.find(({ id }) => {
+      const idLower = id.toLowerCase();
+      return idLower === modelLower || (!model.includes('/') && idLower.split('/').pop() === modelLower);
+    });
+    if (!model.includes('/') && exactPreset === undefined) {
+      output.printError(`Model "${model}" must use owner/name because it is not a known preset`);
+      return { success: false, exitCode: 1 };
+    }
+    let dimension = presetDimension;
+    if (dimensionRaw !== undefined) {
+      const requestedDimension = typeof dimensionRaw === 'string' && /^[1-9][0-9]*$/.test(dimensionRaw)
+        ? Number(dimensionRaw)
+        : dimensionRaw;
+      if (typeof requestedDimension !== 'number' ||
+          !Number.isSafeInteger(requestedDimension) || requestedDimension <= 0) {
+        output.printError('Dimension must be a positive integer');
+        return { success: false, exitCode: 1 };
+      }
+      if (exactPreset !== undefined && requestedDimension !== exactPreset.dimension) {
+        output.printError(`Model "${model}" has a fixed output dimension of ${exactPreset.dimension}`);
+        return { success: false, exitCode: 1 };
+      }
+      dimension = requestedDimension;
+    } else if (dimension === undefined) {
+      output.printError(`--dimension is required for unknown model "${model}"`);
+      return { success: false, exitCode: 1 };
+    }
 
     // Parse curvature - handle both kebab-case and direct value
     const curvatureRaw = ctx.flags.curvature as string || '-1';
@@ -812,7 +852,6 @@ const initCommand: Command = {
 
       // Write embeddings config
       spinner.setText('Writing configuration...');
-      const dimension = model.includes('mpnet') ? 768 : 384;
       const config = {
         model,
         modelPath: modelDir,

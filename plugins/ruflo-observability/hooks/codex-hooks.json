@@ -1,0 +1,4 @@
+{
+  "description": "The observability mod (the guard on this plugin's tools, /observe-mod, the status file) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin's commands, skills and agents are unaffected. See plugins/ruflo-observability/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
+}

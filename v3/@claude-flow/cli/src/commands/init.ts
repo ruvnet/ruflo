@@ -28,8 +28,12 @@ import {
   shouldOfferEnrollment,
 } from '../funnel/enrollment.js';
 import { commandExists } from '../services/harness-hosts.js';
+import { executeAntigravityInit } from '../init/antigravity-generator.js';
+import { isProjectWritePathSafe } from '../init/project-write-guard.js';
 import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
-import { cliDependencySpec, ourSpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
+import { cliDependencySpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
+import { runOwnCli } from '../init/own-cli.js';
+import { isolatedNpx } from '../runtime/npx-isolation.js';
 import { channelFromFlags, repinAction, repinCommand, reportProvenance } from './init-repin.js';
 
 const RISKY_FLAG_OPTIONS = [
@@ -206,13 +210,10 @@ export function runCodexInitializerCli(
     ...(options.codexTrust ? ['--codex-trust', options.codexTrust] : []),
   ];
 
-  const result = process.platform === 'win32'
-    ? spawnSync(
-        process.env.ComSpec || 'cmd.exe',
-        ['/d', '/s', '/c', ['npx', ...npxArgs].join(' ')],
-        { cwd, stdio: 'inherit', windowsHide: true },
-      )
-    : spawnSync('npx', npxArgs, { cwd, stdio: 'inherit' });
+  // Isolated: the project being initialized must not choose the adapter.
+  const npx = isolatedNpx(npxArgs);
+  if (!npx) throw new Error('npx not found');
+  const result = spawnSync(npx.command, npx.args, { cwd, stdio: 'inherit', windowsHide: true });
 
   if (result.error) throw result.error;
   return result.status === 0;
@@ -419,6 +420,11 @@ async function maybeInstallSkillsSh(ctx: CommandContext): Promise<void> {
 
     const skillDir = path.join(ctx.cwd, '.agents', 'skills', 'ruflo');
     const skillFile = path.join(skillDir, 'SKILL.md');
+    // Never remove or write through a link that leaves the project.
+    if (!isProjectWritePathSafe(ctx.cwd, skillFile)) {
+      output.writeln(output.dim('  .agents/skills/ruflo links outside the project — skipping skills.sh registration'));
+      return;
+    }
 
     // Idempotency gate. Three cases:
     //   1. Directory absent → materialize.
@@ -467,6 +473,45 @@ async function maybeInstallSkillsSh(ctx: CommandContext): Promise<void> {
   } catch {
     // Skills.sh registration is a bonus, never a requirement — swallow everything.
   }
+}
+
+// Google Antigravity CLI (agy) host initialization
+function initAntigravityAction(
+  ctx: CommandContext,
+  options: { force: boolean; dryRun: boolean; registerMcp: boolean }
+): CommandResult {
+  const { force, dryRun, registerMcp } = options;
+  output.writeln();
+  output.writeln(output.bold(dryRun ? 'Antigravity init (dry run — nothing is written)' : 'Initializing RuFlo for Google Antigravity (agy)'));
+  output.writeln();
+  const result = executeAntigravityInit({ targetDir: ctx.cwd, force, dryRun, registerMcp });
+  if (!result.success) {
+    for (const err of result.errors) output.printError(err);
+    return { success: false, exitCode: 1, message: 'Antigravity init failed' };
+  }
+  const rel = (f: string) => (path.relative(ctx.cwd, f).startsWith('..') ? f : path.relative(ctx.cwd, f));
+  output.writeln(output.bold(`${dryRun ? 'Would write' : 'Wrote'} (${result.filesCreated.length}):`));
+  output.printList(result.filesCreated.map(rel));
+  if (result.filesSkipped.length > 0) {
+    const skippedSkills = result.filesSkipped.filter((f) => rel(f).startsWith(path.join('.agents', 'skills')));
+    const other = result.filesSkipped.filter((f) => !skippedSkills.includes(f)).map(rel);
+    if (skippedSkills.length > 0) other.push(`${skippedSkills.length} existing skill(s) in .agents/skills`);
+    output.printInfo(`Kept ${other.join(', ')} — use --force to overwrite`);
+  }
+  output.writeln();
+  const mcpCmd = result.mcp.command.join(' ');
+  if (result.mcp.action === 'registered') output.printSuccess('Registered the ruflo MCP server with agy (user config)');
+  else if (result.mcp.action === 'failed') output.printWarning(`agy mcp add failed: ${result.mcp.error}. Run it yourself: ${mcpCmd}`);
+  else if (result.mcp.action === 'would-register') output.printInfo(`Would run: ${mcpCmd}`);
+  else output.printInfo(`MCP is user-level in agy. To add Ruflo's tools: ${mcpCmd}  (or re-run with --antigravity-mcp)`);
+  output.writeln();
+  output.writeln(output.bold('Next steps:'));
+  output.printList([
+    'Trust this folder in agy (it loads workspace hooks only for trusted folders)',
+    'Skills: agy loads .agents/skills/ on its own; `ruflo init --codex` adds the full set',
+    'Check: agy mcp list',
+  ]);
+  return { success: true, data: { adapter: 'antigravity', dryRun, files: result.filesCreated, mcp: result.mcp.action } };
 }
 
 // Grok Build host initialization (ADR-402)
@@ -992,18 +1037,9 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       output.writeln();
       output.printInfo('Starting services...');
 
-      const { execFileSync } = await import('child_process');
-
       // #4770: drop stderr via stdio, not a shell redirect (breaks on cmd.exe).
-      // shell on win32 so npx.cmd resolves (#2770); args are fixed literals.
-      const runCli = (args: string[]): void => {
-        execFileSync('npx', [ourSpec('@claude-flow/cli', channel), ...args], {
-          stdio: ['ignore', 'pipe', 'ignore'],
-          cwd: ctx.cwd,
-          timeout: 30000,
-          shell: process.platform === 'win32',
-        });
-      };
+      const runCli = (args: string[]): void =>
+        runOwnCli(args, channel, { stdio: ['ignore', 'pipe', 'ignore'], cwd: ctx.cwd, timeout: 30000 });
 
       // Initialize memory database
       if (startAll) {
@@ -1071,8 +1107,6 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       output.writeln();
       output.printInfo('Initializing ONNX embedding subsystem...');
 
-      const { execFileSync: execFileInit } = await import('child_process');
-
       // Validate embeddingModel: must match pattern org/model-name (CRIT-02)
       if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(embeddingModel)) {
         throw new Error(`Invalid embedding model name: ${embeddingModel}`);
@@ -1081,24 +1115,11 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       try {
         output.writeln(output.dim(`  Model: ${embeddingModel}`));
         output.writeln(output.dim('  Hyperbolic: Enabled (Poincaré ball)'));
-        // #2770: On Windows, `npx` ships as `npx.cmd`; execFileSync cannot spawn
-        // a .cmd file without going through cmd.exe. Enable shell on win32 so
-        // cmd.exe resolves the .cmd extension. POSIX keeps shell:false.
-        // NOTE: shell:true joins args by spaces and passes to cmd.exe — the args
-        // here are hard-coded flags + an npm package name pre-validated against
-        // /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/, so no injection risk. If
-        // user-controlled args are ever added, escape them before spawn.
-        execFileInit('npx', [
-          ourSpec('@claude-flow/cli', channel), 'embeddings', 'init',
-          '--model', embeddingModel,
-          '--no-download', '--force',
-        ], {
-          stdio: 'pipe',
-          cwd: ctx.cwd,
-          timeout: 30000,
-          shell: process.platform === 'win32',
-          windowsHide: true,
-        });
+        runOwnCli(
+          ['embeddings', 'init', '--model', embeddingModel, '--no-download', '--force'],
+          channel,
+          { stdio: 'pipe', cwd: ctx.cwd, timeout: 30000 },
+        );
         output.writeln(output.success('  ✓ Embeddings initialized'));
         output.writeln(output.dim('    Run "embeddings init --download" to download model'));
       } catch (err) {
@@ -1173,6 +1194,7 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const codexMode = ctx.flags.codex as boolean;
   const dualMode = ctx.flags.dual as boolean;
   const grokMode = ctx.flags.grok as boolean;
+  const antigravityMode = ctx.flags.antigravity === true || ctx.flags.agy === true;
 
   // ADR-545 — upgrade path for an existing project; writes nothing else.
   if (ctx.flags.repin === true) return repinAction(ctx);
@@ -1186,11 +1208,20 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
     });
   }
 
+  // Google Antigravity CLI (agy) — .agents/hooks.json + shim + rules
+  if (antigravityMode) {
+    return initAntigravityAction(ctx, {
+      force,
+      dryRun: ctx.flags.dryRun === true || ctx.flags['dry-run'] === true,
+      registerMcp: ctx.flags.antigravityMcp === true || ctx.flags['antigravity-mcp'] === true,
+    });
+  }
+
   // #4994 — only the Grok path implements a preview. For every other mode
   // --dry-run used to be silently ignored and a real init ran (project scaffold,
   // $HOME/.codex, mods enable). Refuse to write anything instead.
   if (ctx.flags.dryRun === true || ctx.flags['dry-run'] === true) {
-    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok; remove --dry-run to run init.');
+    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok or --antigravity; remove --dry-run to run init.');
     return { success: true, data: { dryRun: true, written: [] } };
   }
 
@@ -1485,32 +1516,17 @@ const wizardCommand: Command = {
       if (enableEmbeddings) {
         output.writeln();
         output.printInfo('Initializing ONNX embedding subsystem...');
-        const { execFileSync } = await import('child_process');
-
         // Validate embeddingModel: must match pattern org/model-name (CRIT-02)
         if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(embeddingModel)) {
           throw new Error(`Invalid embedding model name: ${embeddingModel}`);
         }
 
         try {
-          // #2770: On Windows, `npx` ships as `npx.cmd`; execFileSync cannot spawn
-          // a .cmd file without going through cmd.exe. Enable shell on win32 so
-          // cmd.exe resolves the .cmd extension. POSIX keeps shell:false.
-          // NOTE: shell:true joins args by spaces and passes to cmd.exe — the args
-          // here are hard-coded flags + an npm package name pre-validated against
-          // /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/, so no injection risk. If
-          // user-controlled args are ever added, escape them before spawn.
-          execFileSync('npx', [
-            ourSpec('@claude-flow/cli', options.channel), 'embeddings', 'init',
-            '--model', embeddingModel,
-            '--no-download', '--force',
-          ], {
-            stdio: 'pipe',
-            cwd: ctx.cwd,
-            timeout: 30000,
-            shell: process.platform === 'win32',
-            windowsHide: true,
-          });
+          runOwnCli(
+            ['embeddings', 'init', '--model', embeddingModel, '--no-download', '--force'],
+            options.channel,
+            { stdio: 'pipe', cwd: ctx.cwd, timeout: 30000 },
+          );
           output.writeln(output.success('  ✓ Embeddings configured'));
           embeddingsInitialized = true;
         } catch {
@@ -2081,6 +2097,18 @@ export const initCommand: Command = {
       default: false,
     },
     {
+      name: 'antigravity',
+      description: 'Initialize for Google Antigravity CLI (agy): .agents/hooks.json, hook shim, rules',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'antigravity-mcp',
+      description: 'With --antigravity: also run `agy mcp add ruflo …` (writes your user agy config; off by default)',
+      type: 'boolean',
+      default: false,
+    },
+    {
       name: 'grok-statusline',
       description: 'With --grok: also merge the Ruflo status row into ~/.grok/config.toml (user file; off by default)',
       type: 'boolean',
@@ -2088,7 +2116,7 @@ export const initCommand: Command = {
     },
     {
       name: 'dry-run',
-      description: 'List the files init would write (--grok); for other modes write nothing and exit',
+      description: 'List the files init would write (--grok, --antigravity); for other modes write nothing and exit',
       type: 'boolean',
       default: false,
     },
@@ -2153,6 +2181,8 @@ export const initCommand: Command = {
     { command: 'claude-flow init upgrade --verbose', description: 'Show detailed upgrade info' },
     { command: 'claude-flow init --codex', description: 'Initialize for OpenAI Codex (AGENTS.md)' },
     { command: 'claude-flow init --codex --full', description: 'Codex init with all canonical packaged skills' },
+    { command: 'claude-flow init --antigravity', description: 'Initialize for Google Antigravity CLI (agy hooks + rules)' },
+    { command: 'claude-flow init --antigravity --antigravity-mcp', description: 'Also register the ruflo MCP server with agy' },
     { command: 'claude-flow init --grok', description: 'Initialize for Grok Build (.grok/, team bus, ADR-402)' },
     { command: 'claude-flow init --grok --force', description: 'Overwrite existing Grok host files' },
     { command: 'claude-flow init --grok --dry-run', description: 'Show what init --grok would write' },

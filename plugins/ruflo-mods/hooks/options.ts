@@ -10,6 +10,8 @@ export type ModOptions = {
   readonly routeContext: boolean
   /** ADR-530: route each prompt with one haiku label call instead of the keyword table. */
   readonly routeJudge: boolean
+  /** An English view of each non-Latin prompt (one haiku call) for the router, ranked memory and lessons. */
+  readonly translatePrompts: boolean
   readonly guidanceContext: boolean
   readonly guidanceLearning: boolean
   readonly statusLine: boolean
@@ -26,6 +28,8 @@ export type ModOptions = {
   readonly compactSnapshot: boolean
   readonly rureOffer: boolean
   readonly learningLoop: boolean
+  /** Watchers (ADR-548): timers, streams and a local webhook receiver that wake the session only on an event. */
+  readonly watchers: boolean
   readonly capabilityProbe: boolean
   readonly sessionRollup: boolean
   readonly sessionAttention: boolean
@@ -54,6 +58,7 @@ export function readOptions(options: PluginOptions | undefined): ModOptions {
   return {
     routeContext: bool(o.routeContext, true),
     routeJudge: bool(o.routeJudge, false),
+    translatePrompts: bool(o.translatePrompts, false),
     guidanceContext: bool(o.guidanceContext, false),
     guidanceLearning: bool(o.guidanceLearning, false),
     statusLine: bool(o.statusLine, true),
@@ -69,6 +74,7 @@ export function readOptions(options: PluginOptions | undefined): ModOptions {
     compactSnapshot: bool(o.compactSnapshot, true),
     rureOffer: bool(o.rureOffer, false),
     learningLoop: bool(o.learningLoop, true),
+    watchers: bool(o.watchers, false),
     capabilityProbe: bool(o.capabilityProbe, false),
     sessionRollup: bool(o.sessionRollup, false),
     sessionAttention: bool(o.sessionAttention, false),

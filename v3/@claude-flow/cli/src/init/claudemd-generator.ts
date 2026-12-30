@@ -17,6 +17,7 @@ import {
   sharedBuildAndTest,
   sharedCliQuickRef,
   sharedMemoryAndLearning,
+  sharedPhonePairing,
 } from './shared-instructions.js';
 import { npxOurs, ourSpec } from './pinning.js';
 
@@ -159,6 +160,7 @@ const memoryAndLearning = (opts?: InitOptions) => sharedMemoryAndLearning(cliFor
 const agentTypes = sharedAgentTypes;
 const cliQuickRef = (opts?: InitOptions) => sharedCliQuickRef(cliFor(opts));
 const buildAndTest = sharedBuildAndTest;
+const phonePairing = (opts?: InitOptions) => sharedPhonePairing(cliFor(opts));
 
 function setupAndBoundary(opts?: InitOptions): string {
   const spec = ourSpec('ruflo', opts?.channel);
@@ -295,6 +297,7 @@ const TEMPLATE_SECTIONS: Record<ClaudeMdTemplate, Array<(opts: InitOptions) => s
     (_opts) => agentTypes(),
     (_opts) => buildAndTest(),
     cliQuickRef,
+    phonePairing,
     setupAndBoundary,
   ],
   full: [
@@ -310,6 +313,7 @@ const TEMPLATE_SECTIONS: Record<ClaudeMdTemplate, Array<(opts: InitOptions) => s
     (_opts) => buildAndTest(),
     (_opts) => envVars(),
     cliQuickRef,
+    phonePairing,
     setupAndBoundary,
   ],
   security: [
@@ -322,6 +326,7 @@ const TEMPLATE_SECTIONS: Record<ClaudeMdTemplate, Array<(opts: InitOptions) => s
     (_opts) => agentTypes(),
     (_opts) => buildAndTest(),
     cliQuickRef,
+    phonePairing,
     setupAndBoundary,
   ],
   performance: [
@@ -335,6 +340,7 @@ const TEMPLATE_SECTIONS: Record<ClaudeMdTemplate, Array<(opts: InitOptions) => s
     (_opts) => intelligenceSystem(),
     (_opts) => buildAndTest(),
     cliQuickRef,
+    phonePairing,
     setupAndBoundary,
   ],
   solo: [
@@ -344,6 +350,7 @@ const TEMPLATE_SECTIONS: Record<ClaudeMdTemplate, Array<(opts: InitOptions) => s
     memoryAndLearning,
     (_opts) => buildAndTest(),
     cliQuickRef,
+    phonePairing,
     setupAndBoundary,
   ],
 };
@@ -378,6 +385,7 @@ export function sharedSectionsForImport(cli: string = cliFor()): string[] {
     sharedAgentTypes(),
     sharedBuildAndTest(),
     sharedCliQuickRef(cli),
+    sharedPhonePairing(cli),
   ];
 }
 

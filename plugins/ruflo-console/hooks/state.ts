@@ -118,6 +118,7 @@ export type CliChoice = keyof typeof CLI_PREFIXES
 
 export type Options = GuardOptions & ConvoOptions & SessionOptions & {
   cli: CliChoice
+  sharedMcp: boolean
   /** How often the disk is re-read while the pane or band shows (seconds, 2-60). */
   refreshSeconds: number
   /** The animation's frame cap while the pane is shown and focused (0 turns motion off; at most 12). */
@@ -138,19 +139,18 @@ export type Options = GuardOptions & ConvoOptions & SessionOptions & {
   rureFolders: Folders
   /** #4861: PII the mission screen finds blocks guidance (on, default) or is only reported (off); a secret always blocks. */ piiGuard: boolean
 }
-
 const num = (value: unknown, fallback: number, lo: number, hi: number): number => {
   const n = typeof value === 'number' ? value : Number(value)
 
   return Number.isFinite(n) ? Math.min(Math.max(Math.round(n), lo), hi) : fallback
 }
 
-/** The options as the settings hold them, each one checked: a value the plugin does not know is its default. */
 export function optionsOf(raw: PluginOptions | undefined): Options {
   const value = (raw ?? {}) as Record<string, unknown>
 
   return {
     cli: typeof value.cli === 'string' && Object.hasOwn(CLI_PREFIXES, value.cli) ? (value.cli as CliChoice) : 'npx-offline',
+    sharedMcp: value.sharedMcp === true || value.sharedMcp === 'true',
     refreshSeconds: num(value.refreshSeconds, 3, 2, 60),
     fps: num(value.fps, 8, 0, 12),
     bar: value.bar === 'on' || value.bar === 'off' ? value.bar : 'auto',

@@ -96,15 +96,16 @@ export function overviewView(ctx: Ctx): RenderElement {
   const facts = swarm === null ? null : swarmFacts(swarm, nowMs, snap?.agents ?? [])
   const stored = uniqueAgents(snap?.agents ?? []).length
 
-  rows.push(kv(ctx, 'swarm', swarm === null || facts === null ? 'n/a — no swarm on disk' : `${swarm.id} · ${swarm.topology} · ${swarm.status} · ${facts.text}${stored > 0 ? ` · ${onDisk(stored)}` : ''}`, facts?.isStale === true ? THEME.warn : undefined))
+  const shared = state.options.sharedMcp
+  rows.push(kv(ctx, 'swarm', swarm === null || facts === null ? (shared ? 'see shared swarm status' : 'n/a — no swarm on disk') : `${swarm.id} · ${swarm.topology} · ${swarm.status} · ${facts.text}${stored > 0 ? ` · ${shared ? `${stored} in agent_list` : onDisk(stored)}` : ''}`, facts?.isStale === true ? THEME.warn : undefined))
 
   // What is missing here, each with the button that adds it, most basic first.
   const missing: StartId[] = []
 
   if (snap !== null && !snap.isRufloProject) missing.push('init')
   if (snap?.isRufloProject === true && snap.daemon?.running !== true) missing.push('daemon')
-  if (snap?.isRufloProject === true && swarm === null) missing.push('swarm')
-  if (snap?.isRufloProject === true && snap.hive === null) missing.push('hive')
+  if (snap?.isRufloProject === true && swarm === null && (!shared || snap.sharedHealth?.swarm_status?.startsWith('empty'))) missing.push('swarm')
+  if (!shared && snap?.isRufloProject === true && snap.hive === null) missing.push('hive')
   if (missing.length > 0) {
     rows.push(rule(ctx, 'Get going', 'one click each: it asks, shows the command, then runs it'))
     rows.push(starts(ctx, snap?.isRufloProject === true ? 'Not running yet in this project:' : 'No ruflo state in this project.', missing))

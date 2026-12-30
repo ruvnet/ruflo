@@ -56,6 +56,15 @@ export function recordConsent(
   surface: string,
   now: Date = new Date(),
 ): ConsentReceipt {
+  return recordConsentPersisted(domain, granted, surface, now).receipt;
+}
+
+export function recordConsentPersisted(
+  domain: ConsentDomain,
+  granted: boolean,
+  surface: string,
+  now: Date = new Date(),
+): { receipt: ConsentReceipt; persisted: boolean } {
   const file = readConsents();
   const receipt: ConsentReceipt = {
     granted,
@@ -64,8 +73,8 @@ export function recordConsent(
     surface,
   };
   file[domain] = receipt;
-  writeStateJson(CONSENT_FILE, file);
-  return receipt;
+  const persisted = writeStateJson(CONSENT_FILE, file);
+  return { receipt, persisted };
 }
 
 export function revokeConsent(domain: ConsentDomain, surface: string): ConsentReceipt {

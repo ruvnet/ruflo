@@ -15,16 +15,21 @@ import { output } from '../../output.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { validateTimestamp } from './pg-utils.js';
+import { MAX_EMBEDDING_DIMS } from '../../memory/embedding-q8.js';
 
 /**
- * Memory entry structure from sql.js/JSON export
+ * Memory entry structure from sql.js/JSON export, plus the vector-carrying
+ * `memory list --embeddings` shape (`content` + `embeddingQ8`).
  */
 interface MemoryEntry {
   key: string;
-  value: string | object;
+  value?: string | object;
+  content?: string;
   namespace?: string;
   metadata?: Record<string, unknown>;
   embedding?: number[];
+  /** ADR-472: `memory list --embeddings` emits int8 + scale instead of a float array. */
+  embeddingQ8?: { dims: number; scale: number; b64: string };
   created_at?: string;
   updated_at?: string;
 }
@@ -72,13 +77,53 @@ function escapeString(str: string): string {
 }
 
 /**
+ * Decode ADR-472's int8+scale vector (`memory list --embeddings`) into floats.
+ * The encoder uses one positive scale (`max|v| / 127`), so the inverse is
+ * `int8 * scale`; dims and byte count must agree exactly.
+ */
+function decodeEmbeddingQ8(q8: MemoryEntry['embeddingQ8']): number[] {
+  if (!q8 || typeof q8 !== 'object') throw new Error('invalid embeddingQ8');
+  const { dims, scale, b64 } = q8;
+  if (!Number.isSafeInteger(dims) || dims < 2 || dims > MAX_EMBEDDING_DIMS) {
+    throw new Error(`invalid embeddingQ8 dims: ${String(dims)}`);
+  }
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    throw new Error(`invalid embeddingQ8 scale: ${String(scale)}`);
+  }
+  if (typeof b64 !== 'string') throw new Error('invalid embeddingQ8 b64');
+  const bytes = Buffer.from(b64, 'base64');
+  if (bytes.length !== dims) {
+    throw new Error(`embeddingQ8 has ${bytes.length} bytes for ${dims} dims`);
+  }
+  const out = new Array<number>(dims);
+  for (let i = 0; i < dims; i++) out[i] = bytes.readInt8(i) * scale;
+  return out;
+}
+
+/** Accept both ruflo shapes: `{value}` exports and `{content, embeddingQ8}` memory-list output. */
+function normalizeEntry(entry: MemoryEntry): MemoryEntry {
+  if (typeof entry.key !== 'string' || entry.key.length === 0) throw new Error('missing key');
+  let value: string;
+  if (typeof entry.value === 'string') value = entry.value;
+  else if (entry.value !== undefined && entry.value !== null) value = JSON.stringify(entry.value);
+  else if (typeof entry.content === 'string') value = entry.content;
+  else throw new Error('missing value/content');
+  if (typeof value !== 'string') throw new Error('value is not JSON-serializable');
+  const embedding = entry.embedding && entry.embedding.length > 0
+    ? entry.embedding
+    : entry.embeddingQ8
+      ? decodeEmbeddingQ8(entry.embeddingQ8)
+      : undefined;
+  return { ...entry, key: entry.key, value, ...(embedding ? { embedding } : {}) };
+}
+
+/**
  * Generate SQL INSERT statement for a memory entry
  */
 function generateInsertSQL(entry: MemoryEntry): string {
   const key = escapeString(entry.key);
-  const value = typeof entry.value === 'string'
-    ? escapeString(entry.value)
-    : escapeString(JSON.stringify(entry.value));
+  if (typeof entry.value !== 'string') throw new Error('missing value/content');
+  const value = escapeString(entry.value);
   const namespace = escapeString(entry.namespace || 'default');
   const metadata = entry.metadata ? escapeString(JSON.stringify(entry.metadata)) : '{}';
 
@@ -269,9 +314,9 @@ export const importCommand: Command = {
     // Export from current memory
     if (fromMemory) {
       output.printInfo('Exporting from current Claude-Flow memory...');
-      output.printWarning('Note: Run "npx claude-flow memory list --format json > memory-export.json" first');
+      output.printWarning('Note: Run "npx claude-flow memory list --format json --embeddings > memory-export.json" first');
       output.printInfo('Then use: npx claude-flow ruvector import --input memory-export.json');
-      return { success: false, message: 'Use explicit JSON export first' };
+      return { success: false, message: 'Use explicit JSON export first', exitCode: 1 };
     }
 
     if (entries.length === 0) {
@@ -300,8 +345,9 @@ export const importCommand: Command = {
     sqlStatements.push('');
 
     const inserts: string[] = [];
-    for (const entry of entries) {
+    for (const rawEntry of entries) {
       try {
+        const entry = normalizeEntry(rawEntry);
         // Track statistics
         const ns = entry.namespace || 'default';
         stats.byNamespace[ns] = (stats.byNamespace[ns] || 0) + 1;
@@ -319,7 +365,7 @@ export const importCommand: Command = {
       } catch (error) {
         stats.errors++;
         const errorMessage = error instanceof Error ? error.message : String(error);
-        output.printWarning(`Skipped entry "${entry.key}": ${errorMessage}`);
+        output.printWarning(`Skipped entry "${rawEntry.key}": ${errorMessage}`);
       }
     }
 

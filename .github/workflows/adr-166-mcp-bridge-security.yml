@@ -54,6 +54,8 @@ jobs:
         run: node ruflo/src/mcp-bridge/test-runtime-security.mjs
       - name: Local-only browser guard (#4226) on both bridges
         run: node ruflo/src/mcp-bridge/test-local-browser-guard.mjs
+      - name: Capability policy on both bridges (stub backends + stub model)
+        run: node ruflo/src/mcp-bridge/test-tool-policy.mjs
 
   compose-loopback-only:
     name: Compose default binds loopback + Mongo has auth
@@ -82,6 +84,15 @@ jobs:
             || { echo "::error::MONGO_INITDB_ROOT_PASSWORD must be a required variable (:? syntax)"; exit 1; }
           grep -q 'read_only: true' ruflo/docker-compose.yml \
             || { echo "::error::bridge service must be read_only: true (Phase 2c)"; exit 1; }
+          # Every published host port must be bound to loopback. The chat UI has
+          # no sign-in of its own; remote access goes through an authenticated
+          # proxy, not a port published on every interface.
+          bad=$(awk '/^[[:space:]]*ports:/{p=1;next} p&&/^[[:space:]]*-[[:space:]]/{print;next} {p=0}' ruflo/docker-compose.yml \
+            | grep -vE '^[[:space:]]*-[[:space:]]+"127\.0\.0\.1:' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::docker-compose.yml publishes a port on a non-loopback interface: $bad"
+            exit 1
+          fi
           echo "compose defaults: OK"
 
   federation-loopback-default:

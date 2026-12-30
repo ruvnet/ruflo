@@ -75,7 +75,7 @@ export const msOf = (value: unknown): number | undefined => {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-export type SwarmInfo = { id: string; topology: string; status: string; maxAgents?: number; strategy?: string; agentIds: string[]; updatedAt?: string }
+export type SwarmInfo = { id: string; topology: string; status: string; maxAgents?: number; reportedAgentCount?: number; strategy?: string; agentIds: string[]; updatedAt?: string }
 export type AgentRecord = { id: string; type: string; name?: string; status: string; health?: number; taskCount?: number; createdAtMs?: number }
 export type TaskRecord = {
   id: string
@@ -148,7 +148,6 @@ export type HiveInfo = {
 /** A worker `hive-mind spawn` wrote to `.claude-flow/agents.json`, with the role it was given in the hive. */
 export type HiveAgentRecord = AgentRecord & { role?: string }
 
-/** `.claude-flow/swarm/swarm-state.json`: the running swarm, else the one updated last. */
 export function parseSwarmStore(text: string | null): SwarmInfo | null {
   const swarms = valuesOf(jsonObject(text)?.swarms).flatMap(entry => {
     const swarm = recordOf(entry)
@@ -170,10 +169,12 @@ export function parseSwarmStore(text: string | null): SwarmInfo | null {
       }),
     }
     const maxAgents = countOf(swarm.maxAgents)
+    const reportedAgentCount = countOf(swarm.agentCount)
     const strategy = stringOf(config?.strategy, 40)
     const updatedAt = stringOf(swarm.updatedAt, 40)
 
     if (maxAgents !== undefined) info.maxAgents = maxAgents
+    if (reportedAgentCount !== undefined && !Array.isArray(swarm.agents)) info.reportedAgentCount = reportedAgentCount
     if (strategy !== undefined) info.strategy = strategy
     if (updatedAt !== undefined) info.updatedAt = updatedAt
 
@@ -206,7 +207,6 @@ export function parseSwarmPointer(text: string | null): { id: string; topology?:
   return pointer
 }
 
-/** `.claude-flow/agents/store.json`. */
 export function parseAgents(text: string | null): AgentRecord[] {
   return valuesOf(jsonObject(text)?.agents).flatMap(entry => {
     const agent = recordOf(entry)
@@ -231,18 +231,20 @@ export function parseAgents(text: string | null): AgentRecord[] {
   })
 }
 
-/** `.claude-flow/tasks/store.json`. */
 /** A task's result object as one bounded line of `key: value` pairs (strings and numbers only), or undefined. */
 function resultTextOf(value: unknown): string | undefined {
   const result = recordOf(value)
-
   if (result === null) return typeof value === 'string' ? plain(value, 400) || undefined : undefined
 
   const text = Object.entries(result)
     .slice(0, 8)
-    .flatMap(([key, v]) => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? [`${plain(key, 24)}: ${plain(String(v), 160)}`] : []))
+    .flatMap(([key, value]) => {
+      const scalar = (item: unknown) => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean'
+      const shown = scalar(value) ? String(value) : key === 'evidence' && Array.isArray(value)
+        ? value.slice(0, 8).filter(scalar).map(item => plain(String(item), 120)).join(', ') : ''
+      return shown === '' ? [] : [`${plain(key, 24)}: ${plain(shown, 160)}`]
+    })
     .join(' · ')
-
   return text === '' ? undefined : text.slice(0, 500)
 }
 
@@ -427,7 +429,6 @@ function broadcastsOf(value: unknown): Broadcast[] {
   })
 }
 
-/** `.claude-flow/hive-mind/state.json`, without its capability token. */
 export function parseHive(text: string | null): HiveInfo | null {
   const hive = jsonObject(text)
 
@@ -482,7 +483,6 @@ export function parseHiveAgents(text: string | null): HiveAgentRecord[] {
   })
 }
 
-/** The tail of an id a person can tell apart at a glance: `agent-1790954653916-od014i` → `od014i`. */
 export function shortId(id: string): string {
   const tail = id.split(/[-_:]/).pop() ?? id
 

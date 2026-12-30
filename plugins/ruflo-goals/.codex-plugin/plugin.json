@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-goals",
+  "description": "Long-horizon goal planning, deep research orchestration, and adaptive replanning using GOAP algorithms. On this host the goals mod (the guard on this plugin's tools, /goals-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.4.7",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

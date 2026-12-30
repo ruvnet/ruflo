@@ -7,7 +7,7 @@ import { registerCompactSnapshot } from './compact-snapshot'
 import { registerContextDelegate } from './context-delegate'
 import { registerCost } from './cost'
 import { registerDelivery } from './delivery'
-import { registerDescribe } from './describe'
+import { registerDescribe, registerLanguageHints } from './describe'
 import { registerGuard } from './guard'
 import { createGuidance } from './guidance'
 import { registerLearn } from './learn'
@@ -20,6 +20,7 @@ import { registerRureOffer } from './rure-offer'
 import { registerRoute } from './route'
 import { registerSession } from './session'
 import { createState } from './state'
+import { registerWatch } from './watch'
 import { registerTrust } from './trust'
 
 /**
@@ -50,6 +51,7 @@ export const register: Register = (on, options) => {
   registerLearn(on, state, guidance)
   registerCost(on, state, opts)
   if (opts.toolHints) registerDescribe(on, state)
+  if (opts.translatePrompts) registerLanguageHints(on)
   if (opts.agentTrim) registerAgents(on, state, opts)
   state.agentModels.types = opts.agentModels.size
   if (opts.agentModels.size > 0) registerAgentModels(on, opts.agentModels, state.agentModels)
@@ -57,6 +59,7 @@ export const register: Register = (on, options) => {
   if (opts.compactCarry) registerCompact(on, state)
   if (opts.rureOffer) registerRureOffer(on, state)
   if (opts.learningLoop) registerLoop(on, state)
+  if (opts.watchers) registerWatch(on, state)
   if (opts.compactSnapshot) registerCompactSnapshot(on, state)
   if (opts.contextDelegation !== 'off') registerContextDelegate(on, state, opts.contextDelegation)
 }

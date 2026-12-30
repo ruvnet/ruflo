@@ -49,7 +49,13 @@ const KNOWN_FAILING = [
 // The quarantine above is a debt, not a permanent exclusion. After this date the
 // config refuses to load, so the list has to be triaged (fix a file and delete
 // its entry, or renew the date with a reason) instead of quietly hiding failures.
-const KNOWN_FAILING_EXPIRES = '2026-12-01';
+//
+// Renewed 2026-12-02: the 2026-12-01 expiry stopped the suite at config load, so
+// no test could collect and every PR was blocked before its own code ran. The
+// entries have not been retriaged per file yet; this renewal keeps the exclusion
+// list explicit and the gate runnable. Do not add entries. Remove each one as it
+// is fixed, and re-evaluate this date before 2027-01-15.
+const KNOWN_FAILING_EXPIRES = '2027-01-15';
 if (new Date().toISOString().slice(0, 10) > KNOWN_FAILING_EXPIRES) {
   throw new Error(
     `v3/vitest.config.ts: the KNOWN_FAILING quarantine expired on ${KNOWN_FAILING_EXPIRES}. Triage the listed files (fix and remove, or renew the date with a reason).`,

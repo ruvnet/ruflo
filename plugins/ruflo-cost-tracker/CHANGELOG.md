@@ -2,8 +2,26 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
+## 0.31.9 — 2026-12-30
+- fix: the advisor compares Opus 5 sub-agents with Sonnet 5.5 instead of Sonnet 5 (#5169). The two cost the same except for cache reads, which are half the price on Sonnet 5.5, so a saving over $1 could stay under the advisor's cutoff.
+
+## 0.31.8 — 2026-12-29
+- perf: session reports read the namespace with one `memory export` instead of one CLI call per session, falling back to per-key reads when export is unavailable (30 sessions: 16.9 s to 0.55 s).
+
+## 0.31.7 — 2026-12-26
+
+- fix: budget, summary, conversation, burn, anomaly, projection, counterfactual, export and federation read every row of their namespace. `memory list` returns the newest 20 unless given `--limit`, so totals stopped at 20 sessions, and a budget set before the last 20 sessions was reported as "no budget configured" with exit 0. `scripts/test-list-all-rows.mjs` guards it.
+- fix: a `memory list` whose JSON cannot be parsed is an error, like a failed one (#4711), instead of an empty namespace.
+
+## 0.31.6 — 2026-12-13
+
+- Quote the skill `description` so YAML loaders read it as one string; an unquoted `: ` made the skill fail to load (#5384 by @dajiaohuang).
+
 ## 0.31.5 — 2026-11-28
-- fix: Correct Claude model matching and list prices in the cost ledger, including version-specific Fable, Opus, Sonnet, and Haiku rates (#5169). `scripts/test-model-prices-5169.mjs` guards them.
+- fix: each Claude version has its own row in `data/prices.json` (as of 2026-11-28), so it no longer falls through to a family row priced at another version's rates (#5169). Opus 4.5 to 4.8 were priced at the Opus 4.1 rates (3x too high). Opus 5 was priced at the Opus 5.5 rates, Fable 5 and 5.2 at the 5.1 rates, and Haiku 5.5 at the Haiku 3 fallback. Sonnet 5.5 cache reads are now 0.10. Dashed and dotted ids (`claude-opus-4-8`, `anthropic/claude-opus-4.8`) both resolve. An unlisted Fable version uses the Fable 5.2 rates, flagged approximate. The advisor's downshift map covers every new row, and Sonnet 5 and 5.5 now downshift to Haiku 5.5. `scripts/test-price-book-5169.mjs` checks the rows against literal rates from the pricing page.
+- fix: Haiku 5.5 is priced by prompt length. A request whose prompt (input plus cache reads and writes) is over 100,000 tokens pays the higher rates (new `long_prompt` field). `counterfactual.mjs` works on aggregated tokens and cannot apply this.
+- fix: `track.mjs` and `session.mjs` price each response at its own model's row, not one rate per tier, and price 1-hour cache writes at the 1-hour rate when the transcript splits them.
+- fix: `bench.mjs` prices its Opus 4.7 baseline at $5 / $25.
 
 ## 0.31.4 — 2026-11-26
 - fix: Fable sessions are priced at the `fable` rates in `data/prices.json` instead of being recorded as tier `unknown` at $0 (#5121). `scripts/test-fable-pricing-5121.mjs` guards it.

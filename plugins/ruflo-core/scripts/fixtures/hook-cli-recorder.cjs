@@ -10,3 +10,6 @@ process.stdout.write(`hook-telemetry:${subcommand}`);
 if (process.env.RUFLO_HOOK_RECORD_ARGS === '1') {
   process.stdout.write(` ${JSON.stringify(process.argv.slice(2))}`);
 }
+if (process.env.RUFLO_HOOK_RECORD_CWD === '1') {
+  process.stdout.write(` cwd=${process.cwd()}`);
+}

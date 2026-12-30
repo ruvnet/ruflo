@@ -649,7 +649,13 @@ export const workflowTools: MCPTool[] = [
             startedAt: s.startedAt,
             completedAt: s.completedAt,
           })),
-          error: workflow.error,
+          // #5303: a saved execution diagnostic is data, not a tool failure.
+          // A top-level `error` string is classified as an MCP tool error by
+          // hasToolError() (mcp-server.ts), so exposing it here made
+          // workflow_status(verbose:true) report a healthy inspection of an
+          // already-failed workflow as a current failure. Genuine lookup and
+          // validation failures above still return `error`.
+          ...(workflow.error !== undefined ? { executionError: workflow.error } : {}),
         };
       }
 

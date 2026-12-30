@@ -119,3 +119,15 @@ describe('without gh, local-store mode (#4424)', () => {
     expect(readStore().prs['pr-5'].status).toBe('merged');
   });
 });
+
+describe('workflow ids are never read as gh flags', () => {
+  it('rejects a workflowId that starts with "-" before running gh', async () => {
+    const run = await tool('github_workflow');
+    for (const action of ['trigger', 'cancel', 'status']) {
+      const result = await run({ action, workflowId: '-Rother' });
+      expect(result).toMatchObject({ success: false });
+      expect(String(result.error)).toMatch(/workflowId/);
+    }
+    expect(execFileSyncMock).not.toHaveBeenCalled();
+  });
+});

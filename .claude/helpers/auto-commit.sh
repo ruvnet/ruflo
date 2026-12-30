@@ -13,7 +13,8 @@ NC='\033[0m'
 # Configuration
 MIN_CHANGES=${MIN_CHANGES:-1}
 COMMIT_PREFIX=${COMMIT_PREFIX:-"checkpoint"}
-AUTO_PUSH=${AUTO_PUSH:-true}
+# #5176: pushing is opt-in (AUTO_PUSH=true); a local checkpoint never leaves the machine by default.
+AUTO_PUSH=${AUTO_PUSH:-false}
 
 log() {
     echo -e "${GREEN}[auto-commit]${NC} $1"
@@ -27,17 +28,17 @@ error() {
     echo -e "${RED}[auto-commit]${NC} $1"
 }
 
-# Check if there are changes to commit
+# Check if there are changes to commit. Untracked files are not counted: they
+# are never staged automatically (#5176).
 has_changes() {
-    ! git diff --quiet HEAD 2>/dev/null || ! git diff --cached --quiet 2>/dev/null || [ -n "$(git ls-files --others --exclude-standard)" ]
+    ! git diff --quiet HEAD 2>/dev/null || ! git diff --cached --quiet 2>/dev/null
 }
 
-# Count changes
+# Count changes to tracked files
 count_changes() {
     local staged=$(git diff --cached --numstat | wc -l)
     local unstaged=$(git diff --numstat | wc -l)
-    local untracked=$(git ls-files --others --exclude-standard | wc -l)
-    echo $((staged + unstaged + untracked))
+    echo $((staged + unstaged))
 }
 
 # Main auto-commit function
@@ -51,13 +52,21 @@ auto_commit() {
         return 1
     fi
 
-    # Check for changes
-    if ! has_changes; then
-        log "No changes to commit"
-        return 0
+    # Check for changes. A file named explicitly (file mode) may be new: it counts by itself.
+    local change_count
+    if [ -n "$file" ] && [ -f "$file" ]; then
+        if [ -z "$(git status --porcelain -- "$file")" ]; then
+            log "No changes to commit"
+            return 0
+        fi
+        change_count=1
+    else
+        if ! has_changes; then
+            log "No changes to commit"
+            return 0
+        fi
+        change_count=$(count_changes)
     fi
-
-    local change_count=$(count_changes)
     if [ "$change_count" -lt "$MIN_CHANGES" ]; then
         log "Only $change_count change(s), skipping (min: $MIN_CHANGES)"
         return 0
@@ -68,8 +77,10 @@ auto_commit() {
         git add "$file"
         log "Staged: $file"
     else
-        git add -A
-        log "Staged all changes ($change_count files)"
+        # #5176: tracked files only. `git add -A` also staged untracked files,
+        # such as a new .env or key file, into an automatic commit.
+        git add -u
+        log "Staged tracked changes ($change_count files)"
     fi
 
     # Create commit message
@@ -88,9 +99,7 @@ Automatic checkpoint created by Claude Code
 - Timestamp: $timestamp
 - Changes: $change_count file(s)
 
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>" --quiet 2>/dev/null; then
+🤖 Generated with [Claude Code](https://claude.com/claude-code)" --quiet 2>/dev/null; then
         log "Created commit: $message"
 
         # Push if enabled
@@ -169,7 +178,7 @@ case "${1:-batch}" in
         echo "Usage: $0 {batch|file|push|check} [args]"
         echo ""
         echo "Commands:"
-        echo "  batch [message]     Commit all changes with optional message"
+        echo "  batch [message]     Commit changes to tracked files with optional message"
         echo "  file <path> [msg]   Commit specific file"
         echo "  push                Push without committing"
         echo "  check               Check if there are uncommitted changes"

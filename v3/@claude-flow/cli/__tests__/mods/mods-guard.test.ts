@@ -388,9 +388,10 @@ describe('#3698 root deletion guard parity', () => {
     ['git rm -r --cached /tmp/x', false],
     ['ls -rf /', false],
     ['printf "%s" `date` > /tmp/x; ls /', false],
-    // Documented limits: nothing is evaluated (variables, brace expansion, find), so these are not caught.
-    ['rm -rf "$HOME"', false],
-    ['rm -rf ${HOME}/..', false],
+    // #5176: home itself is read as a root, so a delete of home (or above it) is caught.
+    ['rm -rf "$HOME"', true],
+    ['rm -rf ${HOME}/..', true],
+    // Documented limits: nothing else is evaluated (other variables, brace expansion, find), so these are not caught.
     ['rm -rf $x', false],
     ['rm -rf /${x}', false],
     ['find / -delete', false],
