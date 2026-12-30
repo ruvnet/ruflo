@@ -2773,16 +2773,21 @@ export async function bridgeStorePattern(options: {
       };
     }
 
-    // Add to HNSW index for fast semantic search (bridgeStoreEntry stores SQL only)
-    if (result.rawEmbedding) {
+    // Mirror into the sibling AgentDB store only when bridgeStoreEntry wrote
+    // to the default CLI memory.db; explicit non-default paths must neither
+    // write into the default store nor replay the primary write (#5536).
+    if (result.rawEmbedding && options.dbPath) {
       try {
-        const { addToHNSWIndex } = await import('./memory-initializer.js');
-        await addToHNSWIndex(result.id, result.rawEmbedding, {
-          id: result.id,
-          key: patternId,
-          namespace: 'pattern',
-          content: patternValue,
-        });
+        const { addToHNSWIndex, isDefaultMemoryDbPath } = await import('./memory-initializer.js');
+        if (isDefaultMemoryDbPath(options.dbPath)) {
+          const mirrorDbPath = siblingAgentDbPath(options.dbPath) ?? undefined;
+          await addToHNSWIndex(result.id, result.rawEmbedding, {
+            id: result.id,
+            key: patternId,
+            namespace: 'pattern',
+            content: patternValue,
+          }, { tags: [options.type, 'reasoning-pattern'], expiresAt: result.expiresAt ?? null }, mirrorDbPath);
+        }
       } catch { /* HNSW is best-effort */ }
     }
 
