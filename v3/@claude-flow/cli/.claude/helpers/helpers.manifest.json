@@ -2,7 +2,7 @@
   "manifest": {
     "version": "3.88.4",
     "files": {
-      "auto-memory-hook.mjs": "83775ccec13ed5e63bafdd27d429535608b4626805b3f063ad8f434cd5c64518",
+      "auto-memory-hook.mjs": "fe4df57c92bc186514342cbe28654c888bb06313e6f5bb44a4c70c0611b31d45",
       "hook-handler.cjs": "5bfdb261941e1f0545cd679463cc24397594a74512833f9a62c0319aeeaf7c7f",
       "intelligence.cjs": "1fa94c1cc97ea494286cb4959457a8437177a8e59bdd368c60e7c2669b040f79",
       "statusline.cjs": "a09452aaefbe6851600d8b6e28f7478942800e1d932a969403a1ad9ceeb86eef",
@@ -12,6 +12,6 @@
       "memory.cjs": "2ef989f4640e357c1ac3eae09330242c1f6b037e6ef676a5999b8a7c11d53c33"
     }
   },
-  "signature": "SmoIonTcrHjfKKllkiCa0ukYDAjl7Mnlv4u0JcpRFAmyXpXCFrdL08DSTsVOEMA/lIL8grREbS5Hnl8qmR0qCA==",
+  "signature": "leXHL6HpTJ3eE+q+H83DMUe1L+zUG4enXFDNcjJHjw/EBty2pIuG1eEk+GgBtTUEZd5eCAO+khm+B2asRm9ADA==",
   "algorithm": "ed25519"
 }
