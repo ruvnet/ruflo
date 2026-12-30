@@ -509,18 +509,19 @@ export async function smartSearch(
   const variants = multiQuery ? expander(opts.query) : [opts.query];
   if (variants.length === 0) variants.push(opts.query);
 
-  const ranked: SearchCandidate[][] = [];
+  const responses = await Promise.all(
+    variants.map((v) =>
+      search({
+        query: v,
+        namespace: opts.namespace,
+        limit: fanOutK,
+        threshold,
+      })
+    )
+  );
+  const ranked: SearchCandidate[][] = responses.map((resp) => resp.results);
   let totalRaw = 0;
-  for (const v of variants) {
-    const resp = await search({
-      query: v,
-      namespace: opts.namespace,
-      limit: fanOutK,
-      threshold,
-    });
-    ranked.push(resp.results);
-    totalRaw += resp.results.length;
-  }
+  for (const resp of responses) totalRaw += resp.results.length;
 
   // ── Phase 2: RRF fusion ──
   let scored: Scored[] =
