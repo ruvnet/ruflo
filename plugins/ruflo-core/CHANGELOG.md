@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.4 — 2026-12-29
+- fix: hook stdin reading retries a non-blocking read briefly and treats end-of-file as the end of input, instead of dropping the event.
+
 ## 0.3.3 — 2026-12-29
 - fix: hook stdin is decoded as one UTF-8 stream, so a character split across reads no longer corrupts a post-edit path (#5475, closes #5473).
 - fix: post-edit records Codex apply_patch edits that carry the patch in tool_input.command (#5472, closes #5469).
