@@ -444,14 +444,28 @@ function invokeCli(hookSubcommand, hookArgs, stdinData) {
  * that still parsed as JSON, so post-edit recorded a corrupted path. Fatal
  * decoding makes malformed or truncated input return '' instead, and a read
  * error discards the partial event rather than acting on it.
+ *
+ * Two read errors are not failures. On Windows, reading a closed pipe throws
+ * EOF at the end of input, so EOF ends the read like a 0-byte read does.
+ * A non-blocking stdin throws EAGAIN while the host is still writing; wait
+ * briefly and read again (bounded, about 2 s in total).
  */
-function readStdinRaw(readSync = fs.readSync) {
+function readStdinRaw(readSync = fs.readSync, sleepMs = sleepSync) {
   try {
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const chunk = Buffer.alloc(64 * 1024);
     let buf = '';
+    let waits = 0;
     for (;;) {
-      const bytesRead = readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
+      let bytesRead;
+      try {
+        bytesRead = readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
+      } catch (err) {
+        const code = err && err.code;
+        if (code === 'EOF') break;
+        if (code === 'EAGAIN' && waits < 200) { waits++; sleepMs(10); continue; }
+        throw err;
+      }
       if (bytesRead === 0) break;
       buf += decoder.decode(chunk.subarray(0, bytesRead), { stream: true });
     }
@@ -459,6 +473,10 @@ function readStdinRaw(readSync = fs.readSync) {
   } catch {
     return '';
   }
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** Parse stdinData as JSON, returning {} on any parse failure. */

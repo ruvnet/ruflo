@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.5 — 2026-12-29
+- fix: an upgrade waiting on the relay counts against the connection limit, and a client that leaves during the relay handshake releases its slot and the relay socket. The relay handshake times out after 10 s.
+
 ## 0.11.4 — 2026-12-29
 - fix: a malformed request path, Host header or MCP body gets a 4xx answer instead of stopping the server.
 

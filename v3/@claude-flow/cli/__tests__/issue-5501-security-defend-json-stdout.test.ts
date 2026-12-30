@@ -12,6 +12,7 @@ const engine = vi.hoisted(() => ({
   missing: false,
   detect: vi.fn(),
   quickScan: vi.fn(),
+  getStats: vi.fn(),
 }));
 
 vi.mock('@claude-flow/aidefence', () => ({
@@ -21,7 +22,7 @@ vi.mock('@claude-flow/aidefence', () => ({
     return {
       detect: engine.detect,
       quickScan: engine.quickScan,
-      getStats: vi.fn(),
+      getStats: engine.getStats,
       getBestMitigation: vi.fn(),
     };
   },
@@ -176,6 +177,29 @@ describe('security defend -o json (issue #5501)', () => {
     expect(captured.stdout).toHaveLength(1);
     expect(captured.stderr).toEqual([`${FALLBACK_NOTICE}\n`]);
     expect(result).toMatchObject({ success: true, exitCode: 0 });
+  });
+
+  it("prints only JSON for --stats", async () => {
+    const stats = { detectionCount: 3, avgDetectionTimeMs: 0.5, learnedPatterns: 1, mitigationStrategies: 2, avgMitigationEffectiveness: 0.75 };
+    engine.getStats.mockResolvedValue(stats);
+
+    const result = await run({ stats: true, output: "json" });
+
+    expect(parseStdout()).toEqual(stats);
+    expect(result).toMatchObject({ success: true });
+  });
+
+  it("fails with exit code 2 and a JSON error when there is nothing to scan", async () => {
+    const empty = join(workDir, "empty.txt");
+    writeFileSync(empty, "");
+
+    for (const flags of [{ output: "json" }, { file: empty, output: "json" }]) {
+      captured.stdout.length = 0;
+      const result = await run(flags);
+      expect(parseStdout()).toHaveProperty("error");
+      expect(result).toMatchObject({ success: false, exitCode: 2 });
+    }
+    expect(engine.detect).not.toHaveBeenCalled();
   });
 
   it('keeps a missing file an error with exit code 2 and an empty stdout', async () => {

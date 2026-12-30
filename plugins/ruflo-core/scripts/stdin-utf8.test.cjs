@@ -58,6 +58,34 @@ test('malformed, truncated, and interrupted input reads as empty (#5473)', () =>
   assert.equal(readStdinRaw(shortReads(Buffer.alloc(0), 64 * 1024)), '');
 });
 
+/** Serve `data` in one read, then throw `code` on every later read. */
+function thenThrow(data, code, times = Infinity) {
+  let served = false;
+  let thrown = 0;
+  const rest = shortReads(data, 64 * 1024);
+  return (fd, buffer, bufferOffset, length) => {
+    if (!served) { served = true; return rest(fd, buffer, bufferOffset, length); }
+    if (thrown < times) { thrown++; throw Object.assign(new Error(code), { code }); }
+    return 0;
+  };
+}
+
+test('EOF thrown at the end of a pipe ends the read and keeps the event', () => {
+  const event = JSON.stringify({ tool_input: { file_path: 'café.txt' } });
+  assert.equal(readStdinRaw(thenThrow(Buffer.from(event, 'utf8'), 'EOF')), event);
+});
+
+test('EAGAIN waits and reads again; endless EAGAIN gives up empty', () => {
+  const event = JSON.stringify({ tool_input: { file_path: 'a.txt' } });
+  let sleeps = 0;
+  const sleep = () => { sleeps++; };
+  assert.equal(readStdinRaw(thenThrow(Buffer.from(event, 'utf8'), 'EAGAIN', 3), sleep), event);
+  assert.equal(sleeps, 3);
+  sleeps = 0;
+  assert.equal(readStdinRaw(thenThrow(Buffer.from(event, 'utf8'), 'EAGAIN'), sleep), '');
+  assert.equal(sleeps, 200);
+});
+
 /** Run the real shim in sync mode with `data` as a regular file on stdin. */
 function runPostEdit(data) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-stdin-utf8-'));

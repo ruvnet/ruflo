@@ -14,6 +14,9 @@
 //   - `sessionTs(rec)`                 → ms-since-epoch from capturedAt|endedAt|startedAt
 //   - `parseDurationMs(spec)`          → ms for "Nh"/"Nd"/"Nw"/"Nm"; null on parse fail
 
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawnNpxSync } from './_npx.mjs';
 
 const CLI_PKG = process.env.CLI_CORE === '1'
@@ -65,6 +68,19 @@ export function memoryRetrieve(namespace, key) {
 }
 
 export function loadSessions(namespace) {
+  // One `memory export` reads every row with its value. Retrieving each key
+  // costs one CLI process per session (about 0.5 s each), which made a check
+  // over a long history take minutes once the 20-row list cap was lifted.
+  const exported = memoryExportValues(namespace);
+  if (exported) {
+    const records = [];
+    for (const [key, value] of exported) {
+      if (!key.startsWith('session-')) continue;
+      try { const rec = JSON.parse(value); if (rec) records.push(rec); } catch { /* same as a failed retrieve */ }
+    }
+    return records;
+  }
+  // The export path is unavailable (older CLI, or a failed export): read key by key.
   const keys = memoryListSessionKeys(namespace);
   const records = [];
   for (const k of keys) {
@@ -72,6 +88,32 @@ export function loadSessions(namespace) {
     if (rec) records.push(rec);
   }
   return records;
+}
+
+/**
+ * Every [key, value] in a namespace from a single `memory export`, or null
+ * when the export cannot be used (the caller then falls back to retrieve).
+ */
+export function memoryExportValues(namespace) {
+  let dir;
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'ruflo-cost-'));
+    const file = join(dir, 'export.json');
+    const r = spawnNpxSync([
+      CLI_PKG, 'memory', 'export', '--namespace', namespace, '--output', file,
+    ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+    if (r.status !== 0) return null;
+    const doc = JSON.parse(readFileSync(file, 'utf-8'));
+    if (!doc || !Array.isArray(doc.entries)) return null;
+    if (typeof doc.count === 'number' && doc.count !== doc.entries.length) return null;
+    return doc.entries
+      .filter((e) => e && typeof e.key === 'string' && typeof e.value === 'string' && (e.namespace ?? namespace) === namespace)
+      .map((e) => [e.key, e.value]);
+  } catch {
+    return null;
+  } finally {
+    if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+  }
 }
 
 export function sessionTs(rec) {
