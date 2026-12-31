@@ -6,6 +6,7 @@
  *   MCP server tools), first patched in 2.0.14. 1.0.6 declared
  *   `>=2.0.12-fix.8 <4.0.0`, which admitted 2.0.12-fix.8, 2.0.12 and 2.0.13.
  * - ws >= 8.0.0 < 8.21.0: GHSA-96hv-2xvq-fx4p (memory exhaustion DoS).
+ * - ws >= 8.0.0 < 8.23.0: GHSA-37g9-w4hg-h9qr (unbounded automatic pong DoS).
  *
  * The ranges are restricted to `^X.Y.Z` alternatives joined by `||`, so the
  * check below is exact without pulling semver into the plugin.
@@ -72,7 +73,11 @@ describe('advisory-free dependency ranges', () => {
     expect(satisfies(v, manifest.dependencies.ws)).toBe(false);
   });
 
-  it('ws admits 8.21.0', () => {
-    expect(satisfies('8.21.0', manifest.dependencies.ws)).toBe(true);
+  it.each(['8.21.0', '8.21.3', '8.22.2'])('ws rejects vulnerable %s (GHSA-37g9-w4hg-h9qr)', (v) => {
+    expect(satisfies(v, manifest.dependencies.ws)).toBe(false);
+  });
+
+  it('ws admits 8.23.0', () => {
+    expect(satisfies('8.23.0', manifest.dependencies.ws)).toBe(true);
   });
 });
