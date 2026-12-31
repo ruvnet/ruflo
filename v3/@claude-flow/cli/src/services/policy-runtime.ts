@@ -702,7 +702,9 @@ export async function withPolicyTransaction<T>(
         : gate.result.error ?? 'policy-ledger-verification-failed');
     }
     const result = await operation(engine);
-    const verified = engine.verifyLedger();
+    // reconcileLedger above fully verified the loaded chain on this engine,
+    // under this lock; re-check linkage, the anchor and the new receipts.
+    const verified = engine.verifyLedger({ reuseVerified: true });
     if (!verified.valid) throw new Error('policy-ledger-verification-failed');
     // Only archive the prefix already committed in loaded state. Archiving
     // newly generated receipts before their first state publication would
