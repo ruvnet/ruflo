@@ -16,7 +16,7 @@ import { homedir } from 'node:os';
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path';
 
 // Host configuration precedes defaults. Caller key overrides stay under ~/.ruflo;
-// a caller relayWs must match the configured relay. relayHttp keeps ADR-125 precedence.
+// a caller relayWs must match the configured relay.
 // Where the invite code and the NIP-98 header go is operator configuration, not
 // MCP caller data: an argument may only restate the configured base.
 const HTTP_BASE = (o?: unknown) => configuredServiceUrl(process.env.RUFLO_X_RELAY_HTTP || 'https://relay.ruv.io', o, 'RUFLO_X_RELAY_HTTP');
