@@ -142,10 +142,12 @@ plugins/ruflo-x-gateway/test/client-ip.test.mjs
 plugins/ruflo-x-gateway/test/ws-proxy.test.mjs
 plugins/ruflo-x-gateway/test/invite-admin.test.mjs
 plugins/ruflo-x-gateway/test/sync-cursor.test.mjs
+plugins/ruflo-x-gateway/test/malformed-requests.test.mjs
 
 # ruflo-chatgpt-federation: same pattern — plugin-local deps (jose, nostr-tools/pure) not resolvable from root vitest
 plugins/ruflo-chatgpt-federation/test/oauth.test.mjs
 plugins/ruflo-chatgpt-federation/test/publisher.test.mjs
+plugins/ruflo-chatgpt-federation/test/malformed-requests.test.mjs
 # ruflo-swarm: Claude Code engine-kit tests (import 'claude-code/testing', which exists only inside `claude plugin test plugins/ruflo-swarm`); root vitest cannot resolve it. The pure readers run under root vitest via tests/parse.spec.ts
 plugins/ruflo-swarm/tests/controller.test.ts
 plugins/ruflo-swarm/tests/host.test.ts

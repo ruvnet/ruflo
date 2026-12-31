@@ -69,9 +69,12 @@ export function getSwarmStatus(): SwarmStatus {
   try {
     const psCmd = isWindows
       ? 'tasklist /FI "IMAGENAME eq node.exe" /NH 2>NUL | find /c /v "" 2>NUL || echo 0'
-      : 'ps aux 2>/dev/null | grep -c agentic-flow || echo "0"';
+      : 'ps aux 2>/dev/null | grep -c "[a]gentic-flow" || echo "0"';
     const ps = execSync(psCmd, { encoding: 'utf-8', timeout: 3000 });
-    activeAgents = Math.max(0, parseInt(ps.trim()) - 1);
+    // "[a]gentic-flow" does not match the shell and grep lines that carry it,
+    // so only Windows (whose count includes this node.exe) subtracts one.
+    const count = parseInt(ps.trim(), 10) || 0;
+    activeAgents = Math.max(0, isWindows ? count - 1 : count);
     coordinationActive = activeAgents > 0;
   } catch {
     // ps/tasklist unavailable or timed out — report zero

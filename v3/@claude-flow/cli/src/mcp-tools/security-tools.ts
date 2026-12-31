@@ -12,7 +12,7 @@
 
 import type { MCPTool, MCPToolResult } from './types.js';
 import { validateText, validateIdentifier } from './validate-input.js';
-import { autoInstallPackage } from './auto-install.js';
+import { autoInstallPackage, importAutoInstalled } from './auto-install.js';
 import { createRequire } from 'module';
 import { findKnownMiss, recordKnownMiss, retractKnownMiss } from './aidefence-known-misses.js';
 
@@ -122,6 +122,17 @@ async function getAIDefence(): Promise<AIDefenceInstance> {
   if (!installed) {
     throw new Error('AIDefence package not available. Install with: npm install @claude-flow/aidefence');
   }
+
+  // The auto-install directory is not on Node's module path: load from it directly.
+  try {
+    const aidefence = await importAutoInstalled<typeof import('@claude-flow/aidefence')>(packageName);
+    const instance = aidefence.createAIDefence(aidefenceOptions());
+    if (instance) {
+      aidefenceInstance = instance;
+      console.error(`[claude-flow] ${packageName} loaded after install (auto-install path)`);
+      return instance;
+    }
+  } catch { /* fall through to the standard resolver */ }
 
   // #1807 — auto-install lands the package somewhere Node's standard
   // resolver couldn't find on the FIRST attempt (npm-global installs are

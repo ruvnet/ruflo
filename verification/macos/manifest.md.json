@@ -1,9 +1,9 @@
 {
   "manifest": {
     "schema": "ruflo-witness/v1",
-    "issuedAt": "2026-10-22T03:45:25.187Z",
-    "gitCommit": "c766490dfb5f040ac5508b1346edacca479c68f9",
-    "branch": "fix/4366-project-slug-witness",
+    "issuedAt": "2026-12-29T16:49:56.775Z",
+    "gitCommit": "5abc11d5c7077e7241aa9408e5834500bbb1f52d",
+    "branch": "chore/contributor-batch-3883",
     "os": "linux",
     "releases": {},
     "summary": {
@@ -112,7 +112,7 @@
         "id": "#1697",
         "desc": "rvf-wasm overrides",
         "file": "package.json",
-        "sha256": "830e2b0a6eb768b4c910eafdbf3c40648dd0b4636410e3b91ab850a7ed3e7de6",
+        "sha256": "c8e265186d7593ba86ad8e4717cc9115918918924eaa162b5d086c6a59041c28",
         "marker": "@ruvector/rvf-wasm",
         "markerVerified": true
       },
@@ -136,7 +136,7 @@
         "id": "#1721",
         "desc": "postinstall copies all dist/src/* siblings",
         "file": "v3/@claude-flow/cli/package.json",
-        "sha256": "804fdee235248f4f07a5a361d1f3797cfb67a83dff426569e0ee212c71392755",
+        "sha256": "7258b98ff917e5e701ce8b24d236bb8cc16157b05c814e358146d0d873a59091",
         "marker": "postinstall.cjs",
         "markerVerified": true
       },
@@ -176,7 +176,7 @@
         "id": "G6",
         "desc": "auto-memory content-hash dedup",
         "file": "v3/@claude-flow/cli/.claude/helpers/intelligence.cjs",
-        "sha256": "1d981d6c6a35d70a66450e96458e26169e0cede11523ea246a2c129c197a5b4e",
+        "sha256": "1fa94c1cc97ea494286cb4959457a8437177a8e59bdd368c60e7c2669b040f79",
         "marker": "deduplicateByContent",
         "markerVerified": true
       },
@@ -456,7 +456,7 @@
         "id": "#1795",
         "desc": "umbrella package missing cli-core dep (ERR_MODULE_NOT_FOUND)",
         "file": "package.json",
-        "sha256": "830e2b0a6eb768b4c910eafdbf3c40648dd0b4636410e3b91ab850a7ed3e7de6",
+        "sha256": "c8e265186d7593ba86ad8e4717cc9115918918924eaa162b5d086c6a59041c28",
         "marker": "@claude-flow/cli-core",
         "markerVerified": true
       },
@@ -584,7 +584,7 @@
         "id": "#1574",
         "desc": "github-project-management skill: Security Considerations section",
         "file": ".claude/skills/github-project-management/SKILL.md",
-        "sha256": "3dc34b30895bde5204dadf80127c73452cb57b2c917730b3e1d7515be50fc0fc",
+        "sha256": "fefb0a9927f0cf2a27919c3ee49ed9f3e80cbe7e11b74faaf61d5dfcc4e8c934",
         "marker": "Security Considerations (read first)",
         "markerVerified": true
       },
@@ -600,7 +600,7 @@
         "id": "#1609",
         "desc": "vitest bumped to ^4.1.0 (ADR-165 Phase 1: closes critical GHSA-5xrq + 4 moderate esbuild CVEs)",
         "file": "v3/@claude-flow/aidefence/package.json",
-        "sha256": "06e884242aea1b0eeeb00b6842a80eceaadd00d50fa91b38bae2f26147e521e5",
+        "sha256": "5b49716b7d59bf9334e0dc2656096d11d78c266285407e80c88cb14825fdf5c3",
         "marker": "\"vitest\": \"^4.1.0\"",
         "markerVerified": true
       },
@@ -616,7 +616,7 @@
         "id": "#1463",
         "desc": "statusline detects Python test_*.py / spec_*.py",
         "file": ".claude/helpers/statusline.cjs",
-        "sha256": "71df271bd980e4ea33a69b0cbefcfc5474755615d32dc06f30b0a3f4f23be11f",
+        "sha256": "eb4196c9c70ed765f1a00c674a9d020ab0a9cae2c1714f06500cd402b6a1bff1",
         "marker": "startsWith('test_')",
         "markerVerified": true
       },
@@ -624,7 +624,7 @@
         "id": "#1825",
         "desc": "hotfix: workspace: protocol leak in cli optionalDependencies",
         "file": "v3/@claude-flow/cli/package.json",
-        "sha256": "804fdee235248f4f07a5a361d1f3797cfb67a83dff426569e0ee212c71392755",
+        "sha256": "7258b98ff917e5e701ce8b24d236bb8cc16157b05c814e358146d0d873a59091",
         "marker": "\"@claude-flow/memory\": \"3.",
         "markerVerified": true
       },
@@ -632,7 +632,7 @@
         "id": "#1834",
         "desc": "skill listing budget bumped + duplicates pruned",
         "file": ".claude/settings.json",
-        "sha256": "5c1ca86e1a7cd4a78fb7095ace1f918958495acef83f6b678fe082c287a205ba",
+        "sha256": "a99becc404d72b804553b61cc4fbe278977a987bf0ed374e031054a3bfb49c1e",
         "marker": "skillListingBudgetFraction",
         "markerVerified": true
       },
@@ -872,7 +872,7 @@
         "id": "#1902-#1903-guard",
         "desc": "Plugin package.json install-safety CI guard (scripts/audit-plugin-packages.mjs) — fails CI on (A) an unpublished @claude-flow/* hard dep / non-optional peer (#1903 ruvector-upstream class), (B) a bare-stable peer range that can't resolve a 3.x prerelease publish (#1902), (C) a main/module/exports path not covered by `files`, (D) post-build, a main/module/exports path that doesn't exist on disk (#1904). Wired into v3-ci.yml as `plugin-package-audit` (builds plugins first so check D is live) and added to witness-verify needs[].",
         "file": "scripts/audit-plugin-packages.mjs",
-        "sha256": "a4daac5d4732d9030890e937a78963346f30f3002303429a0d0aa95ac8d5f73a",
+        "sha256": "1db9781a6e666f2f9974a411890d855e00be95877b9de4f4f08697a73110b43e",
         "marker": "KNOWN_PUBLISHED",
         "markerVerified": true
       },
@@ -904,8 +904,8 @@
         "id": "#1862",
         "desc": "ruflo-core PostToolUse hooks call documented CLI flags (-c/-s/-e, -f/-s) instead of bogus --format true. (#1921 moved the invocation behind scripts/ruflo-hook.sh; #2721 rewired hooks.json to a node -e bootstrap and moved the flag-construction logic itself into scripts/ruflo-hook.cjs — the documented-flag form is preserved there.)",
         "file": "plugins/ruflo-core/scripts/ruflo-hook.cjs",
-        "sha256": "9aad0d10c1ffa50f6ff4288c4d3d9febc8296d4647e6851e67a5612e01bd1ab5",
-        "marker": "['-f', String(file), '-s', 'true']",
+        "sha256": "133a6e622964de7f05031ad7c8c88017dfe3095b7be56d9560fe4b99e04118d0",
+        "marker": "['-f', file, '-s', success]",
         "markerVerified": true
       },
       {
@@ -952,10 +952,10 @@
   },
   "integrity": {
     "manifestHashAlgo": "sha256",
-    "manifestHash": "3b56403cc88613548b5c1d2ad806706fe14a3d1c8697eb496d2ae18ad8b30cc4",
+    "manifestHash": "5fa837c73de8922cc13d0851f09beb5989cc698628719655e5ee55cea739a557",
     "signatureAlgo": "ed25519",
-    "publicKey": "d714b597bab91b8d83493704ef4995746b3f4ed5f181c00d6b1700089792a907",
-    "signature": "ae31dce9e50d3ba421c391fa2c7e25d13008582ef82fd39f4b88ef5c15b2baab7115d8057856a548892ece659d94d801f906409de15dc5211dee09f34703fd05",
+    "publicKey": "a4c17886491d5528bad6b2e318716290adbc806872dc48898547473de975bbf2",
+    "signature": "88d2b7f2d0a6c5511c162ba9752010c4467d3d195d252ae4f206581119a8818e37b20c8b75dd4202755ffd63acdd74b2f1a5a372b02b259b9576f2a5ec69960b",
     "authenticity": "self-attested",
     "seedDerivation": "sha256(gitCommit + ':ruflo-witness/v1')"
   }

@@ -6,7 +6,10 @@
  * We cannot run on an Intel Mac here: platform/arch are passed in, and the
  * loader test feeds it the exact error shape from the issue.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { classifyTransformersImportError, isKnownUnsupportedNativeOnnxPlatform } from '../src/memory/onnx-platform.js';
 
 const ISSUE_ERROR = "Cannot find module '../bin/napi-v6/darwin/x64/onnxruntime_binding.node'";
@@ -46,6 +49,18 @@ describe('classifyTransformersImportError', () => {
 });
 
 describe('loader reports the missing binding', () => {
+  // The loader reads `.claude-flow/embeddings.json` and the default
+  // `.swarm/memory.db` under process.cwd(). Another test leaving either behind
+  // in the package directory turns the bundled-MiniLM fallback off and the
+  // loader returns mock vectors, so run against an empty directory.
+  let root = '';
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'onnx-5347-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.stubEnv('CLAUDE_FLOW_DB_PATH', undefined);
+    vi.stubEnv('CLAUDE_FLOW_MEMORY_PATH', undefined);
+  });
+
   afterEach(() => {
     vi.doUnmock('@huggingface/transformers');
     vi.doUnmock('@xenova/transformers');
@@ -53,6 +68,8 @@ describe('loader reports the missing binding', () => {
     vi.doUnmock('ruvector');
     vi.resetModules();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('records the import failure and warns on stderr when no fallback package loads', async () => {
