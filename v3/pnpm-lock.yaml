@@ -118,7 +118,7 @@ importers:
   '@claude-flow/cli':
     dependencies:
       '@claude-flow/cli-core':
-        specifier: 3.7.9
+        specifier: 3.7.10
         version: link:../cli-core
       '@claude-flow/codex':
         specifier: 3.0.8
