@@ -42,7 +42,7 @@ function rosterRun(id: string, name: string, records: readonly AgentRecord[], no
  * record's status and age (data/swarm-status.ts), so Workflows says what Overview says. With no swarm record, the agents on disk, or null.
  */
 export function swarmRun(swarm: SwarmInfo | null, agents: readonly AgentRecord[], nowMs: number): WfRun | null {
-  if (swarm === null) return agents.length === 0 ? null : rosterRun(RUFLO_AGENTS_ID, 'ruflo agents on disk', agents, nowMs)
+  if (swarm === null || swarm.reportedAgentCount !== undefined) return agents.length === 0 ? null : rosterRun(RUFLO_AGENTS_ID, 'ruflo agents on disk', agents, nowMs)
 
   const status = swarmStatusOf(swarm, nowMs, agents)
   const run = rosterRun(swarm.id, `ruflo swarm · ${swarm.topology}`, status.members, nowMs)
@@ -54,7 +54,7 @@ export function swarmRun(swarm: SwarmInfo | null, agents: readonly AgentRecord[]
 export function rufloRuns(swarm: SwarmInfo | null, agents: readonly AgentRecord[], nowMs: number): WfRun[] {
   const own = swarmRun(swarm, agents, nowMs)
 
-  if (swarm === null) return own === null ? [] : [own]
+  if (swarm === null || swarm.reportedAgentCount !== undefined) return own === null ? [] : [own]
 
   const listed = new Set(swarm.agentIds)
   const rest = agents.filter(agent => !listed.has(agent.id))

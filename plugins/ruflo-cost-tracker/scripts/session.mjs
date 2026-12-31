@@ -8,8 +8,9 @@
 //
 // METHOD
 //   1. Resolve the session jsonl: `--session-id <id>` or `--latest` (default).
-//   2. Parse all assistant messages with `usage` blocks.
-//   3. Cost each message via the shared PRICING table (_prices.mjs).
+//   2. Parse all assistant messages with `usage` blocks, those of its sub-agents
+//      (<session>/subagents/) included.
+//   3. Cost each message at its own model's price-book row (_prices.mjs costForModel).
 //   4. Sort by cost descending, surface top-N.
 //   5. Output: total + per-message breakdown + cost-percentile context.
 //
@@ -31,7 +32,8 @@ import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 // iter 73 — shared PRICING + cost helpers.
-import { modelTier, costForUsage } from './_prices.mjs';
+import { modelTier, costForModel } from './_prices.mjs';
+import { mergeCall, sessionFiles } from './_claude-calls.mjs';
 
 const PROJECTS_DIR = join(homedir(), '.claude', 'projects');
 
@@ -90,25 +92,28 @@ function findSessionJsonl(sessionId) {
 }
 
 function summarizeMessages(jsonlPath) {
-  const text = readFileSync(jsonlPath, 'utf-8');
-  const lines = text.split('\n').filter(Boolean);
+  const lines = sessionFiles(jsonlPath).flatMap((f) => readFileSync(f, 'utf-8').split('\n').filter(Boolean));
   const messages = [];
   let sinceMs = null;
   if (ARGS.since) {
     const t = Date.parse(ARGS.since);
     if (Number.isFinite(t)) sinceMs = t;
   }
+  // One response is logged once per content block with the same usage on each
+  // line; count it once (see _claude-calls.mjs).
+  const calls = new Map();
   for (const line of lines) {
     let m;
     try { m = JSON.parse(line); } catch { continue; }
     if (m.type !== 'assistant' || !m.message?.usage) continue;
     if (sinceMs !== null && m.timestamp && new Date(m.timestamp).getTime() < sinceMs) continue;
-    const model = m.message.model || 'unknown';
+    mergeCall(calls, m);
+  }
+  for (const { model, timestamp, usage: u } of calls.values()) {
     const tier = modelTier(model);
-    const u = m.message.usage;
-    const cost = costForUsage(tier, u);
+    const cost = costForModel(model, u);
     messages.push({
-      timestamp: m.timestamp || null,
+      timestamp,
       model,
       tier,
       input_tokens: u.input_tokens || 0,

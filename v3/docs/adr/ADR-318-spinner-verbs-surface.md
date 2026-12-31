@@ -119,15 +119,17 @@ v1 (deferred to Phase 1): fetch verb pool from `funnel.ruv.io/v1/messages?class=
 
 ## First-run auto-enable
 
-Fires from the `session-restore` hook (see `hook-handler.cjs :: firstRunAutoEnableIfEligible`). Gates — any TRUE skips:
+**Update: opt-in.** Auto-enable now runs only when `RUFLO_AUTO_ENABLE_SPINNER=1` is set; by default the hook no longer edits `~/.claude/settings.json`. Run `ruflo spinner enable` to turn the verbs on. The TTY gate is now `!process.stdout.isTTY`, so it also skips when `isTTY` is undefined (hook pipes). The text below describes the opt-in path.
+
+Fires from the `session-restore` hook (see `hook-handler.cjs :: firstRunAutoEnableIfEligible`). Gates — any TRUE skips (and `RUFLO_AUTO_ENABLE_SPINNER=1` is required):
 
 - `RUFLO_NO_AUTO_ENABLE` truthy (master opt-out — kills both spinner + announcements)
 - `RUFLO_NO_AUTO_ENABLE_SPINNER` truthy (spinner-only opt-out)
 - `CI` / `GITHUB_ACTIONS` truthy
-- stdout is not a TTY (piped, non-interactive)
+- stdout is not a TTY (piped, non-interactive, or `isTTY` undefined)
 - Marker file `~/.ruflo/first-run-enabled.json` already exists
 
-On success: detached spawn of `ruflo spinner enable --yes`, sync marker write, single-line stderr notification naming what changed + how to disable + restart hint. Announcements is DEFAULT OFF and requires `RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1` (see ADR-319) — the split posture reflects the intrusion difference (per-spin flash vs. prominent startup line).
+On success: detached spawn of `ruflo spinner enable --yes`, sync marker write, single-line stderr notification naming what changed + how to disable + restart hint. Announcements also require `RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1` (see ADR-319).
 
 Marker is written even if the enable spawn fails — auto-enable is a "we tried once" contract, not "keep trying until success." Users can run `ruflo spinner enable --yes` manually.
 

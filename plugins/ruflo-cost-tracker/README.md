@@ -39,7 +39,7 @@ claude --plugin-dir plugins/ruflo-cost-tracker
 | `cost-health` | `/cost-health [--alert-acceleration 100] [--alert-outliers 1] [--skip burn,anomaly]` | **Composite CI gate** — runs budget+burn+anomaly+projection in parallel, returns `max(exit)`. One shell-out covers all four alert ladders. |
 | `cost-ledger` | `/cost-ledger [--since 7d] [--provider claude\|codex\|grok\|all]` | **Multi-provider** spend, tokens and cache hit ratio from the local Claude Code, Codex and Grok logs; unpriced models flagged, USD and credits never mixed. |
 | `cost-advise` | `/cost-advise [--since 7d]` | **Optimisation findings** from your own logs (cache discipline, 1h cache TTL, sub-agent tier, Codex reasoning share, context bloat) with what-if savings. |
-| `cost-openrouter` | `/cost-openrouter key\|generation <id>\|credits` | OpenRouter's own billed cost, key limits and credits. Network + key: asks first (`--yes`), key only from the environment. |
+| `cost-openrouter` | `/cost-openrouter key\|generation <id>\|credits` | OpenRouter's own billed cost, key limits and credits. Network + key: asks first (`--yes`); the key is `$OPENROUTER_API_KEY`, never an argument; a key stored as the sensitive option `openrouterApiKey` (credential store) is exported as `OPENROUTER_API_KEY` to the session's commands by the plugin's SessionStart hook when that variable is unset (ADR-506). |
 | `cost-local` | `/cost-local --tok-per-s <n> [--busy 0.25] [--compare <model>]` | Cost per 1M tokens on your own hardware (fixed + marginal) and the utilisation at which it beats a hosted model. |
 | `cost-conversation` | `/cost-conversation` | Per-conversation cost view (different lens from cost-report's per-agent / per-model) |
 | `cost-export` | `/cost-export [--prometheus <path>] [--webhook <url>]` | Emit cost data as Prometheus textfile or POST to a webhook |
@@ -48,6 +48,27 @@ claude --plugin-dir plugins/ruflo-cost-tracker
 | `cost-compact-context` | `/cost-compact-context <query>` | Wrap `getTokenOptimizer().getCompactContext()` for retrieval-compacted analysis (graceful fallback when agentic-flow not installed) |
 
 Grok prices are xAI list prices, not what a subscription bills; every Grok row is flagged **approximate** in the ledger output.
+
+## User-invoked skills (ADR-507)
+
+These skills carry `disable-model-invocation: true`: Claude does not pick them on its own, and they cost nothing in the per-turn skill listing. Type them to run them. Each is also a `/ruflo-cost` subcommand (for example `/ruflo-cost anomaly`).
+
+| Skill | Run it with |
+|---|---|
+| cost-anomaly | `/ruflo-cost-tracker:cost-anomaly` |
+| cost-benchmark | `/ruflo-cost-tracker:cost-benchmark` |
+| cost-burn | `/ruflo-cost-tracker:cost-burn` |
+| cost-conversation | `/ruflo-cost-tracker:cost-conversation` |
+| cost-counterfactual | `/ruflo-cost-tracker:cost-counterfactual` |
+| cost-diff | `/ruflo-cost-tracker:cost-diff` |
+| cost-export | `/ruflo-cost-tracker:cost-export` |
+| cost-federation | `/ruflo-cost-tracker:cost-federation` |
+| cost-health | `/ruflo-cost-tracker:cost-health` |
+| cost-projection | `/ruflo-cost-tracker:cost-projection` |
+| cost-report | `/ruflo-cost-tracker:cost-report` |
+| cost-session | `/ruflo-cost-tracker:cost-session` |
+| cost-summary | `/ruflo-cost-tracker:cost-summary` |
+| cost-trend | `/ruflo-cost-tracker:cost-trend` |
 
 ## Commands (23 subcommands)
 
@@ -96,11 +117,18 @@ See [ADR-0002](./docs/adrs/0002-agentic-flow-and-agent-booster-integration.md) f
 
 | Model | Input | Output | Cache Write (5m) | Cache Read |
 |-------|-------|--------|-------------|------------|
+| Haiku 5.5 (prompt ≤ 100K) | $0.10 | $0.50 | $0.125 | $0.01 |
+| Haiku 5.5 (prompt > 100K) | $0.50 | $2.50 | $0.625 | $0.05 |
 | Haiku 4.5 | $1.00 | $5.00 | $1.25 | $0.10 |
-| Sonnet 5.5 | $2.00 | $10.00 | $2.50 | $0.20 |
-| Opus 5.5 | $4.00 | $20.00 | $5.00 | $0.20 |
+| Sonnet 5.6, 5.5 | $2.00 | $10.00 | $2.50 | $0.10 |
+| Sonnet 5 | $2.00 | $10.00 | $2.50 | $0.20 |
+| Opus 5.6, 5.5 | $4.00 | $20.00 | $5.00 | $0.20 |
+| Opus 5, 4.5–4.8 | $5.00 | $25.00 | $6.25 | $0.50 |
+| Fable 5.2 | $8.00 | $40.00 | $10.00 | $0.20 |
+| Fable 5.1 | $10.00 | $50.00 | $12.50 | $0.25 |
+| Fable 5 | $10.00 | $50.00 | $12.50 | $1.00 |
 
-Rates live in `data/prices.json` (dated, sourced; `COST_PRICES` points at your own copy). 1-hour cache writes, per-model cache-read rates, OpenAI/Codex models and unpriced-model flagging are handled by the multi-provider ledger (`cost-ledger`).
+A selection; every version has its own row in `data/prices.json` (dated, sourced; `COST_PRICES` points at your own copy), with 1-hour cache writes at 2x input. `track`, `session` and the multi-provider ledger (`cost-ledger`) price each response at its own model's row, 1-hour writes included when the transcript splits them; the ledger also covers OpenAI/Codex models and flags unpriced ones.
 
 ## Budget Alert Thresholds
 

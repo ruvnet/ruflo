@@ -97,8 +97,12 @@ export interface TrajectoryOutcomeRow {
    * sum these for production cost accounting. `modelId` is repeated here
    * (also in the paired decision row) so cost computation needs only the
    * outcome row — no JOIN required for streaming aggregation.
+   *
+   * #5205 — cacheCreation/cacheRead are additive and optional: a cached
+   * Anthropic call reports these separately from `input`, priced at a
+   * discount (see `costUsd` in model-prices.ts), not at the full input rate.
    */
-  tokens?: { input: number; output: number };
+  tokens?: { input: number; output: number; cacheCreation?: number; cacheRead?: number };
   /** USD spend for this call. Computed at write time from `tokens` + the
    *  shared price table (model-prices.ts) so consumers get a canonical
    *  number even if prices change between write and read. */
@@ -262,7 +266,7 @@ export function recordTrajectoryOutcome(args: {
   scores?: Record<string, number>;
   source?: string;
   /** iter 31 — optional token usage from the underlying API call. */
-  tokens?: { input: number; output: number };
+  tokens?: { input: number; output: number; cacheCreation?: number; cacheRead?: number };
   /** iter 31 — concrete model id for cost computation against MODEL_PRICES. */
   modelId?: string;
 }): void {
@@ -271,8 +275,10 @@ export function recordTrajectoryOutcome(args: {
   // iter 31 — compute USD spend at write time using the canonical price
   // table. Cost is a first-class field so consumers don't need to JOIN
   // against the decision row (which may live in a rotated file).
+  // #5205 — forward cache tokens too, so a cached call isn't priced as if
+  // caching never happened (costUsd applies Anthropic's real multipliers).
   const cost_usd = args.tokens && (args.tokens.input > 0 || args.tokens.output > 0)
-    ? costUsd(args.modelId, args.tokens.input, args.tokens.output)
+    ? costUsd(args.modelId, args.tokens.input, args.tokens.output, args.tokens.cacheCreation, args.tokens.cacheRead)
     : undefined;
   const row: TrajectoryOutcomeRow = {
     v: 1, type: 'outcome',

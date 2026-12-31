@@ -2,12 +2,13 @@ import type { EngineInterface, On } from 'claude-code'
 import type { GuidanceHooks } from './guidance'
 
 import { detectBrain } from './grounding'
+import { hasRure } from './rure-offer'
 import { versionText } from './probe'
 import { HANDSHAKE_MARKER, ownedEvents } from './ownership'
 import type { ModOptions } from './options'
 import { ATTENTION_MAX_BYTES, ATTENTION_STATUS, attentionLine } from './attention'
 import { MAX_BYTES, PROTECTOR_STATUS, protectorLine } from './protector'
-import { redraw, report, under, type ModState } from './state'
+import { projectWrite, redraw, report, under, type ModState } from './state'
 import { runSelfCheck } from './selfcheck'
 import { bindToasts } from './toast'
 
@@ -103,7 +104,7 @@ export function registerSession(on: On, state: ModState, options: ModOptions, gu
       show: (line, options) => $.ui.toast(line, options),
       after: (ms, fn) => $.clock.after(ms, fn),
       read: path => $.fs.read(`${state.root}/${path}`),
-      write: (path, text) => $.fs.write(`${state.root}/${path}`, text),
+      write: (path, text) => projectWrite({ stat: p => $.fs.stat(p), write: (p, t) => $.fs.write(p, t) }, state)(under(state, path), text),
       exists: path => $.fs.exists(`${state.root}/${path}`),
     })
     // A user-scoped install loads in every project. Existing Ruflo state is
@@ -113,10 +114,13 @@ export function registerSession(on: On, state: ModState, options: ModOptions, gu
     const settings = await $.settings.read()
     if (options.selfCheck) await runSelfCheck({ read: path => $.fs.read(path), exists: path => $.fs.exists(path), home: () => $.env.get('HOME'), configDirEnv: () => $.env.get('CLAUDE_CONFIG_DIR') }, state, (settings as { enabledPlugins?: unknown } | null)?.enabledPlugins)
     state.owned = new Set(project ? ownedEvents(settings, await helperHonours($)) : [])
-    await $.env.set('RUFLO_MODS_OWNS', state.owned.size ? [...state.owned].join(',') : undefined)
+    // ADR-512: `learning-loop` tells the classic helper this mod records the turns, so it records none itself.
+    const announced = [...state.owned, ...(project && state.loop.enabled ? ['learning-loop'] : [])]
+    await $.env.set('RUFLO_MODS_OWNS', announced.length ? announced.join(',') : undefined)
     state.statusLine = options.statusLine && !hasClassicStatusLine(settings)
     if (state.probe.enabled) state.probe.version = versionText(await $.session.version().catch(() => undefined))
     if (state.grounding.enabled) state.grounding.status = await detectGrounding($, settings)
+    if (state.rureOffer.enabled) state.rureOffer.available = await $.tool.list().then(hasRure, () => false)
     guidance?.start()
     redraw(state)
     await $.command
@@ -124,7 +128,14 @@ export function registerSession(on: On, state: ModState, options: ModOptions, gu
       .catch(() => undefined)
     if (project) {
       const heartbeat = { startedAt: new Date().toISOString(), owned: [...state.owned], statusLine: state.statusLine, ...(state.probe.enabled ? { engine: state.probe.version ?? null, events: [...state.probe.registered].sort() } : {}) }
-      await $.fs.write(under(state, HEARTBEAT_PATH), `${JSON.stringify(heartbeat, null, 2)}\n`).catch(() => undefined)
+      // The heartbeat never follows a link out of the project (#4746); a refusal is dropped like any failed write, after a debug log.
+      await projectWrite({ stat: p => $.fs.stat(p), write: (p, t) => $.fs.write(p, t) }, state)(under(state, HEARTBEAT_PATH), `${JSON.stringify(heartbeat, null, 2)}\n`).catch((error: unknown) => {
+        try {
+          $.ui.log(`ruflo mods: heartbeat not written (${String((error as Error)?.message ?? error)})`, { to: 'debug' })
+        } catch {
+          // A refused log is swallowed: the heartbeat stays best-effort.
+        }
+      })
     }
     return next(e)
   }).catch(async ($, e, next) => {

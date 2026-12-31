@@ -363,6 +363,11 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
       return;
     }
 
+    // Detach from the domain pool before cancelling. cancelTask() releases a
+    // pool-owned agent and drains that domain's queue, which must not hand a
+    // new task to an agent that is being removed.
+    await this.detachAgentFromDomain(agentId);
+
     // Cancel any assigned tasks
     if (agent.currentTask) {
       await this.cancelTask(agent.currentTask.id);
@@ -377,6 +382,25 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
     this.state.agents.delete(agentId);
 
     this.emitEvent('agent.left', { agentId });
+  }
+
+  /**
+   * Remove a domain agent from its pool and domain map. This is deliberately
+   * separate from unregisterAgent(): cancellation/release paths use the
+   * domain map, so teardown must revoke pool membership first to prevent a
+   * released slot from being re-acquired for the same agent.
+   */
+  private async detachAgentFromDomain(agentId: string): Promise<void> {
+    const domain = this.agentDomainMap.get(agentId);
+    if (!domain) {
+      return;
+    }
+
+    const pool = this.domainPools.get(domain);
+    if (pool) {
+      await pool.remove(agentId);
+    }
+    this.agentDomainMap.delete(agentId);
   }
 
   getAgent(agentId: string): AgentState | undefined {
@@ -483,6 +507,7 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
     if (task.assignedTo) {
       await this.releaseDomainAgent(task.assignedTo.id);
     }
+    this.releaseStaleTaskOwners(taskId, task.assignedTo?.id);
   }
 
   getTask(taskId: string): TaskDefinition | undefined {
@@ -940,6 +965,7 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
       // duplicate/late completion cannot free an agent already working on a
       // reassigned task.
       void this.releaseDomainAgent(agentId);
+      this.releaseStaleTaskOwners(data.taskId, agentId);
     }
   }
 
@@ -956,8 +982,17 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
         agent.currentTask = undefined;
         agent.status = 'idle';
 
-        // Re-assign
-        this.assignTask(task);
+        // Re-assign. The failed agent is idle now, so assignTask() may hand
+        // the retry back to this same agent (keep its pool reservation) or to
+        // a different available agent. In the latter case the original domain
+        // reservation must be released, or that pool slot stays busy forever.
+        void this.assignTask(task).then(nextAgent => {
+          if (nextAgent?.id.id !== agentId) {
+            void this.releaseDomainAgent(agentId);
+          }
+        }).catch(() => {
+          void this.releaseDomainAgent(agentId);
+        });
       } else {
         task.status = 'failed';
         agent.status = 'idle';
@@ -977,6 +1012,7 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
         // which may hand the task back to the same agent, so releasing here
         // would race that re-assignment.
         void this.releaseDomainAgent(agentId);
+        this.releaseStaleTaskOwners(data.taskId, agentId);
       }
     }
   }
@@ -1009,9 +1045,18 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
     const timeout = this.config.heartbeatIntervalMs * 3;
 
     for (const [agentId, agent] of this.state.agents) {
+      // An idle agent has no heartbeat producer and no in-flight work to
+      // prove liveness with. Treating silence as failure made every idle
+      // agent flip to 'error' after 3 intervals (and oscillate back through
+      // auto-recovery), so `getAvailableAgents()` stopped offering healthy
+      // workers. Only agents that are actually working need a heartbeat.
+      if (agent.status === 'terminated' || (agent.status === 'idle' && !agent.currentTask)) {
+        continue;
+      }
+
       const timeSinceHeartbeat = now - agent.lastHeartbeat.getTime();
 
-      if (timeSinceHeartbeat > timeout && agent.status !== 'terminated') {
+      if (timeSinceHeartbeat > timeout) {
         agent.status = 'error';
         agent.health = Math.max(0, agent.health - 0.2);
 
@@ -1042,6 +1087,11 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
     agent.currentTask = undefined;
     agent.health = 1.0;
     agent.lastHeartbeat = new Date();
+
+    // Domain-pool ownership is separate from AgentState.status. Without this
+    // release the recovered agent stays in AgentPool.busy forever and queued
+    // domain tasks never drain, even though the shared state says idle.
+    await this.releaseDomainAgent(agentId);
   }
 
   private performHealthChecks(): void {
@@ -1719,6 +1769,26 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
     }
   }
 
+  /**
+   * A task can have more than one AgentState pointing at it after
+   * assignTaskToDomain() retargets a generic reservation: #4245 deliberately
+   * keeps the previous owner busy because a retarget does not prove that
+   * worker stopped executing. Once the task is terminal, however, no other
+   * owner can still be working on it; any remaining currentTask reference is
+   * stale and would keep that agent (and its domain-pool slot) reserved
+   * forever. Clear and release every owner except the terminal reporter.
+   */
+  private releaseStaleTaskOwners(taskId: string, exceptAgentId?: string): void {
+    for (const [agentId, agent] of this.state.agents) {
+      if (agentId === exceptAgentId) continue;
+      if (agent.currentTask?.id !== taskId) continue;
+
+      agent.status = 'idle';
+      agent.currentTask = undefined;
+      void this.releaseDomainAgent(agentId);
+    }
+  }
+
   // =============================================================================
   // MCP-Compatible API Methods (agentic-flow@alpha compatibility)
   // =============================================================================
@@ -1856,6 +1926,10 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
       };
     }
 
+    // Detach before the grace period so the pool cannot hand this agent a new
+    // domain task while termination is pending.
+    await this.detachAgentFromDomain(agentId);
+
     // If agent has active tasks and not forcing, wait or reassign
     let tasksReassigned = 0;
     if (agent.currentTask && !options?.force) {
@@ -1874,10 +1948,8 @@ export class UnifiedSwarmCoordinator extends EventEmitter implements IUnifiedSwa
       }
     }
 
-    // Remove from domain tracking
-    this.agentDomainMap.delete(agentId);
-
-    // Unregister the agent
+    // Unregister the agent; unregisterAgent() is also idempotent for the
+    // domain detach above.
     await this.unregisterAgent(agentId);
 
     this.emitEvent('agent.left', {

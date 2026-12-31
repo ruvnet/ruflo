@@ -13,6 +13,7 @@
  */
 
 import { type MCPTool, getProjectCwd } from './types.js';
+import { nullPrototypeRecords } from './record-store.js';
 import { validateIdentifier, validateText } from './validate-input.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,7 +80,7 @@ function activeChampionParams(): Record<string, unknown> {
 // command, because mcp-client statically imports this module. ensureEmbeddings()
 // keeps the exact same tier chain and degraded/fallback semantics, but only
 // pays the cost when a handler actually needs an embedding.
-// Tier 0 (ADR-089): ruvector@0.2.27 bundled ONNX (no sharp dep, fixes ADR-086's
+// Tier 0 (ADR-089): ruvector bundled ONNX (since 0.2.27) (no sharp dep, fixes ADR-086's
 //   silent-fallback bug at source; closes the chain described in ruvnet/ruvector#523).
 // Tier 1: agentic-flow v3 ReasoningBank (was Tier 1 — broken on darwin-arm64 without sharp)
 // Tier 2-3: @claude-flow/embeddings
@@ -116,7 +117,7 @@ function ensureEmbeddings(): Promise<void> {
         }
       } catch { /* not configured — fall through */ }
 
-      // Tier 0: ruvector@0.2.27 — bundled all-MiniLM-L6-v2 + parallel worker pool.
+      // Tier 0: ruvector (CLI dependency) — bundled all-MiniLM-L6-v2 + parallel worker pool.
       // Probe with isOnnxAvailable() and verify an actual embed succeeds (avoids
       // the type-load-success-but-runtime-fails trap from ADR-086). The probe now
       // runs on first embed request instead of at import time.
@@ -138,7 +139,7 @@ function ensureEmbeddings(): Promise<void> {
                 return Array.isArray(v) ? v : Array.from(v as ArrayLike<number>);
               },
             };
-            embeddingServiceName = 'ruvector@0.2.27 (bundled all-MiniLM-L6-v2)';
+            embeddingServiceName = 'ruvector (bundled all-MiniLM-L6-v2)';
           }
         } catch {
           // ruvector embed failed at runtime; fall through to next tier
@@ -151,7 +152,9 @@ function ensureEmbeddings(): Promise<void> {
       if (!realEmbeddings) {
         const rb = await import('agentic-flow/reasoningbank').catch(() => null);
         if (rb?.computeEmbedding) {
-          realEmbeddings = { embed: (text: string) => rb.computeEmbedding(text) };
+          // computeEmbedding returns a Float32Array; JSON.stringify writes that as
+          // {"0":…,"1":…}, so convert before it reaches the neural store.
+          realEmbeddings = { embed: async (text: string) => Array.from(await rb.computeEmbedding(text)) };
           embeddingServiceName = 'agentic-flow/reasoningbank';
         }
       }
@@ -263,12 +266,17 @@ function loadNeuralStore(): NeuralStore {
   try {
     const path = getNeuralPath();
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf-8'));
+      const parsed = JSON.parse(readFileSync(path, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed.models = nullPrototypeRecords(parsed.models);
+        parsed.patterns = nullPrototypeRecords(parsed.patterns);
+        return parsed;
+      }
     }
   } catch {
     // Return empty store
   }
-  return { models: {}, patterns: {}, version: '3.0.0' };
+  return { models: nullPrototypeRecords<NeuralStore['models']>(undefined), patterns: nullPrototypeRecords<NeuralStore['patterns']>(undefined), version: '3.0.0' };
 }
 
 /**
@@ -319,31 +327,44 @@ export function getNeuralStoreStats(): {
  * patterns are actually queryable, not just bundled in the `pretrain` namespace.
  * #2245.
  *
- * Returns the number of patterns written.
+ * Returns the number of patterns written, total items, and duplicates skipped.
  */
 export async function storeNeuralPatterns(items: Array<{
   name: string;
   type: string;
   content?: string;
   metadata?: Record<string, unknown>;
-}>): Promise<{ stored: number; total: number }> {
-  if (!items || items.length === 0) return { stored: 0, total: 0 };
+}>): Promise<{ stored: number; total: number; duplicates: number }> {
+  if (!items || items.length === 0) return { stored: 0, total: 0, duplicates: 0 };
   // realEmbeddings is initialised lazily by ensureEmbeddings() (invoked from
   // generateEmbedding()); it falls back to a hash-based embedding if no
   // provider is available.
   const store = loadNeuralStore();
+  // #5227: compare persisted values so repeated pretraining stays idempotent.
+  const storedKeys = new Set(Object.values(store.patterns ?? {}).map((p) =>
+    JSON.stringify([p.type, p.name, p.content ?? p.name])));
   let stored = 0;
+  let duplicates = 0;
   for (const item of items) {
     if (!item.name || !item.type) continue;
     const sourceText = item.content ?? item.name;
+    const name = String(item.name).slice(0, 200);
+    const type = String(item.type).slice(0, 64);
+    const content = typeof sourceText === 'string' ? sourceText.slice(0, 4096) : undefined;
+    const key = JSON.stringify([type, name, content ?? name]);
+    if (storedKeys.has(key)) {
+      duplicates++;
+      continue;
+    }
+    storedKeys.add(key);
     const embedding = await generateEmbedding(sourceText);
     const id = `pattern-${Date.now()}-${stored.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     store.patterns[id] = {
       id,
-      name: String(item.name).slice(0, 200),
-      type: String(item.type).slice(0, 64),
+      name,
+      type,
       embedding,
-      content: typeof sourceText === 'string' ? sourceText.slice(0, 4096) : undefined,
+      content,
       metadata: item.metadata ?? {},
       createdAt: new Date().toISOString(),
       usageCount: 0,
@@ -351,7 +372,7 @@ export async function storeNeuralPatterns(items: Array<{
     stored++;
   }
   saveNeuralStore(store);
-  return { stored, total: items.length };
+  return { stored, total: items.length, duplicates };
 }
 
 // Generate embedding - uses real ML embeddings if available, falls back to deterministic hash
@@ -957,7 +978,7 @@ export const neuralTools: MCPTool[] = [
       properties: {
         modelId: { type: 'string', description: 'Model ID to compress' },
         method: { type: 'string', enum: ['quantize', 'prune', 'distill'], description: 'Compression method' },
-        targetSize: { type: 'number', description: 'Target size reduction (0-1)' },
+        targetSize: { type: 'number', description: 'Not used: quantize (#4195) and prune (#4423) are unavailable, and distill merges by similarity' },
       },
     },
     handler: async (input) => {
@@ -965,7 +986,6 @@ export const neuralTools: MCPTool[] = [
 
       const store = loadNeuralStore();
       const method = (input.method as string) || 'quantize';
-      const targetReduction = (input.targetSize as number) || 0.5;
       const patterns = Object.values(store.patterns);
 
       if (patterns.length === 0) {
@@ -996,21 +1016,18 @@ export const neuralTools: MCPTool[] = [
       await ensureEmbeddings();
 
       if (method === 'prune') {
-        // Prune patterns with low usage count below threshold (targetReduction as min usage)
-        const threshold = targetReduction;
-        const toRemove: string[] = [];
-        for (const [id, pattern] of Object.entries(store.patterns)) {
-          if ((pattern.usageCount || 0) < threshold) toRemove.push(id);
-        }
-        for (const id of toRemove) delete store.patterns[id];
-        saveNeuralStore(store);
+        // #4423: prune deleted patterns with usageCount below targetSize, but
+        // nothing in the neural store records usage (patterns are written with
+        // 0 and only max-merged), so any targetSize > 0, including the old 0.5
+        // default, deleted and persisted every pattern. Refuse until usage is
+        // tracked, the same way quantize refuses (#4195). The store is untouched.
         return {
-          success: true, _real: true, method,
-          embeddingProvider: embeddingServiceName,
-          threshold,
-          patternsRemoved: toRemove.length,
+          success: false,
+          error: 'Pruning is unavailable: neural patterns do not record usage, so there is no signal to choose which to remove.',
+          method,
+          patternsRemoved: 0,
           patternsBefore: beforeCount,
-          patternsAfter: Object.keys(store.patterns).length,
+          patternsAfter: beforeCount,
         };
       }
 

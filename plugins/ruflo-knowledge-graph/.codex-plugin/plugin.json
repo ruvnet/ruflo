@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-knowledge-graph",
+  "description": "Knowledge graph construction — entity extraction, relation mapping, and pathfinder graph traversal. As a mod (ADR-445): keeps secrets out of the graph, confirms graph deletes, /kg-mod, and a status file the console shows. On this host the knowledge graph mod (the guard on graph writes, /kg-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.3.7",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

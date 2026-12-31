@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-agent",
+  "description": "Local WASM and managed cloud runtimes with bounded dynamic workflows, live capability discovery and session-local mod policy. On this host the agent mod (the guard on text sent into an agent runtime, /agent-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.4.4",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

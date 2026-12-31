@@ -29,8 +29,8 @@ import { decodeLedgerRecord, policyLedgerRecordLimit } from './policy-ledger-rec
 import { reverseArchiveRecords } from './policy-archive-scan.js';
 import { anchorEntries, appendedAnchorLog, type AtomicJsonSource } from './policy-anchor-log.js';
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, existsSync, mkdtempSync, chmodSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { appendFileSync, closeSync, constants as fsConstants, fstatSync, existsSync, mkdtempSync, chmodSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { AgenticPolicyEngine, canonicalizePolicy, type PolicyState } from '@claude-flow/security/policy/index';
 
@@ -64,10 +64,35 @@ export type AnchorAssessment =
 export type AnchorWriter = (file: string, value: unknown) => Promise<void>;
 export type StreamingAnchorWriter = (file: string, value: AtomicJsonSource) => Promise<void>;
 
-const LOG_FILE = 'ledger-anchors.json';
-const MIRROR_FILE = 'ledger-anchor-head.json';
+export const ANCHOR_LOG_FILE = 'ledger-anchors.json';
+export const ANCHOR_MIRROR_FILE = 'ledger-anchor-head.json';
+export const ANCHOR_RESET_LOG_FILE = 'ledger-anchor-resets.jsonl';
 
-export const anchorLogPath = (projectRoot: string): string => join(resolve(projectRoot), '.claude-flow', 'policy', LOG_FILE);
+export interface AnchorMirrorResetRecord {
+  ts: number;
+  event: 'anchor-mirror-reset';
+  by: string;
+  previousLength: number | null;
+  previousHeadHash: string | null;
+  archivedTo: string;
+  projectRoot: string;
+}
+
+/**
+ * Directory holding per-project policy state (`state.json`, `state.lock`,
+ * `ledger-anchors.json`, `receipts.ledger.jsonl`). Defaults to
+ * `<projectRoot>/.claude-flow/policy`, or `RUFLO_POLICY_DIR` (resolved against
+ * `projectRoot` when relative) for shared-volume / container deployments (#5123).
+ */
+export function resolvePolicyDir(projectRoot: string): string {
+  const override = process.env.RUFLO_POLICY_DIR?.trim();
+  if (override && !override.includes('\0')) {
+    return resolve(resolve(projectRoot), override);
+  }
+  return join(resolve(projectRoot), '.claude-flow', 'policy');
+}
+
+export const anchorLogPath = (projectRoot: string): string => join(resolvePolicyDir(projectRoot), ANCHOR_LOG_FILE);
 
 /**
  * The home directory trust material lives under: $HOME when it is an absolute path, else the account's home. An empty or relative
@@ -100,7 +125,69 @@ export function policyTrustRoot(): string {
 
 function mirrorPath(projectRoot: string): string {
   const id = createHash('sha256').update(realpathSync(projectRoot)).digest('hex');
-  return join(policyTrustRoot(), id, MIRROR_FILE);
+  return join(policyTrustRoot(), id, ANCHOR_MIRROR_FILE);
+}
+
+/**
+ * Archive an out-of-tree anchor mirror left behind by a deleted/re-created
+ * project at `projectRoot` (#5399) and record an audit event with the old
+ * ledger length. Only called from an explicit interactive `--establish-anchor`,
+ * and only when neither `state.json` nor `ledger-anchors.json` exists in the
+ * configured `policyDir`, so deleting the anchor log alone on an existing
+ * project cannot reset the mirror.
+ */
+export function resetOrphanedAnchorMirror(
+  projectRoot: string,
+  policyDir: string = resolvePolicyDir(projectRoot),
+  by: string = userInfo().username,
+): AnchorMirrorResetRecord | undefined {
+  const resolvedRoot = resolve(projectRoot);
+  const resolvedPolicyDir = resolve(policyDir);
+  if (existsSync(join(resolvedPolicyDir, 'state.json')) || existsSync(join(resolvedPolicyDir, ANCHOR_LOG_FILE))) {
+    return undefined;
+  }
+  let mirror: string;
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(resolvedRoot);
+    mirror = mirrorPath(resolvedRoot);
+  } catch {
+    return undefined;
+  }
+  if (!existsSync(mirror)) return undefined;
+
+  let previousLength: number | null = null;
+  let previousHeadHash: string | null = null;
+  try {
+    const raw = JSON.parse(readFileSync(mirror, 'utf8')) as { length?: unknown; headHash?: unknown };
+    if (typeof raw?.length === 'number' && Number.isFinite(raw.length)) previousLength = raw.length;
+    if (typeof raw?.headHash === 'string' || raw?.headHash === null) previousHeadHash = raw.headHash;
+  } catch {
+    // Corrupt or unreadable mirror: still archive it so recovery can proceed.
+  }
+
+  const ts = Date.now();
+  const trustDir = dirname(mirror);
+  let archivedTo = join(trustDir, `ledger-anchor-head.reset-${ts}.json`);
+  for (let n = 1; existsSync(archivedTo); n++) {
+    archivedTo = join(trustDir, `ledger-anchor-head.reset-${ts}-${n}.json`);
+  }
+  renameSync(mirror, archivedTo);
+
+  const record: AnchorMirrorResetRecord = {
+    ts,
+    event: 'anchor-mirror-reset',
+    by,
+    previousLength,
+    previousHeadHash,
+    archivedTo,
+    projectRoot: canonicalRoot,
+  };
+  appendFileSync(join(trustDir, ANCHOR_RESET_LOG_FILE), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  process.stderr.write(
+    `[policy] archived orphaned anchor mirror (previousLength=${previousLength ?? 'unknown'}) to ${archivedTo}\n`,
+  );
+  return record;
 }
 
 // Duplicated from policy-runtime.ts's RECEIPT_ARCHIVE_FILE rather than
@@ -108,7 +195,7 @@ function mirrorPath(projectRoot: string): string {
 // module) — same pattern already used by anchorLogPath above.
 const ARCHIVE_FILE = 'receipts.ledger.jsonl';
 function archiveLedgerPath(projectRoot: string): string {
-  return join(resolve(projectRoot), '.claude-flow', 'policy', ARCHIVE_FILE);
+  return join(resolvePolicyDir(projectRoot), ARCHIVE_FILE);
 }
 
 const TAIL_READ_INITIAL_BYTES = 64 * 1024;

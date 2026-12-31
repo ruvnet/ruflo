@@ -143,6 +143,7 @@ export type Actions = {
   navigator: NavActions
   /** Sets how the main nav spells its tabs (saved). */
   nav: (style: NavStyle) => void
+  /** ADR-546: native vector pictures or the terminal's cells, where the surface draws Svg (saved). */ desktopArt: (mode: 'rich' | 'cells') => void
   /** Sets whether to check for a newer published ruflo-console: ask first, update without asking, or never (saved). */
   updates: (mode: UpdatesMode) => void
   /** Checks now, whatever the daily gate or an off setting says (it still asks before installing, and skips a development checkout). */
@@ -169,6 +170,7 @@ export type Ctx = {
   columns: number
   /** Every picture of this view, by Raster key, already drawn for this frame. */
   pictures: Map<string, Grid>
+  /** ADR-546: this frame's native vector pictures (views/vector-art.ts), drawn interactive where the surface draws Svg. */ vectors?: ReadonlyMap<string, { width: number; height: number; draw: (alt: string) => string | null }>
   act: Actions
   /** True while the page is drawn in cards (views/card.ts): a section header then needs no blank row above it. */
   cards?: boolean
@@ -208,7 +210,7 @@ export const isBbs = (): boolean => look === 'bbs'
 export function tagChip(ctx: Ctx, text: string, color: string): RenderElement {
   const ground = look !== 'bbs' ? undefined : color === THEME.ok ? COST_CHIP.ok : color === THEME.info ? COST_CHIP.info : color === THEME.warn ? COST_CHIP.warn : color === THEME.bad ? COST_CHIP.bad : undefined
 
-  if (ground === undefined) return ctx.kit.Text({ bold: true, color, children: ` ${text}` })
+  if (ground === undefined) return ctx.kit.Text({ weight: 'semibold', color, children: ` ${text}` })
 
   return ctx.kit.Box({ flexDirection: 'row', children: [ctx.kit.Text({ children: ' ' }), ctx.kit.Text({ ...chip(ground), children: text })] })
 }
@@ -255,7 +257,7 @@ export function count(value: number | null | undefined): string {
 
 export const pct = (value: number | null | undefined): string => (value === null || value === undefined || !Number.isFinite(value) ? 'n/a' : `${Math.round(Math.min(1, Math.max(0, value)) * 100)}%`)
 
-export function text(ctx: Ctx, children: string, props: { color?: string; bold?: boolean; dimColor?: boolean; italic?: boolean } = {}): RenderElement {
+export function text(ctx: Ctx, children: string, props: { color?: string; weight?: 'regular' | 'medium' | 'semibold' | 'bold'; dimColor?: boolean; italic?: boolean } = {}): RenderElement {
   return ctx.kit.Text({ wrap: 'truncate-end', ...props, children: clip(children, Math.max(4, ctx.columns)) })
 }
 
@@ -263,7 +265,7 @@ export function text(ctx: Ctx, children: string, props: { color?: string; bold?:
  * Prose a person needs to read in full (an approval's text, a mission's objective): wrapped on word breaks into as many rows as it takes, each
  * continuation row indented by `indent`, so a narrow terminal (80 columns in tmux) shows all of it instead of cutting it at the edge with "…".
  */
-export function paragraph(ctx: Ctx, line: string, props: { color?: string; bold?: boolean; dimColor?: boolean; italic?: boolean } = {}, indent = ''): RenderElement[] {
+export function paragraph(ctx: Ctx, line: string, props: { color?: string; weight?: 'regular' | 'medium' | 'semibold' | 'bold'; dimColor?: boolean; italic?: boolean } = {}, indent = ''): RenderElement[] {
   const lead = line.match(/^ */)?.[0] ?? ''
   const width = Math.max(16, ctx.columns - Math.max(lead.length, indent.length))
   // A word longer than the row (an id, a path) is cut into row-sized pieces, so no character of it is lost to the edge.
@@ -324,7 +326,7 @@ export function rule(ctx: Ctx, title: string, right = ''): RenderElement {
     const tail = clip(right, room)
     const fill = Math.max(1, ctx.columns - head.length - tail.length - 2)
 
-    const line = row(ctx, [ctx.kit.Text({ bold: true, color: accentOf(ctx), wrap: 'truncate-end', children: head }), ctx.kit.Text({ color: accentOf(ctx), dimColor: true, children: `${'═'.repeat(fill)} ` }), ctx.kit.Text({ color: accentOf(ctx), wrap: 'truncate-end', children: tail })])
+    const line = row(ctx, [ctx.kit.Text({ weight: 'semibold', color: accentOf(ctx), wrap: 'truncate-end', children: head }), ctx.kit.Text({ color: accentOf(ctx), dimColor: true, children: `${'═'.repeat(fill)} ` }), ctx.kit.Text({ color: accentOf(ctx), wrap: 'truncate-end', children: tail })])
 
     // In a card the header is the card's first row; otherwise a blank line above each section, so the board breathes instead of packing every block together.
     return ctx.cards === true ? marked(HEADS, line) : marked(HEADS, col(ctx, [ctx.kit.Text({ children: ' ' }), line]))
@@ -334,7 +336,7 @@ export function rule(ctx: Ctx, title: string, right = ''): RenderElement {
   const tail = clip(right, Math.max(0, ctx.columns - name.length - 4))
   const fill = Math.max(1, ctx.columns - name.length - tail.length - 3)
 
-  return marked(HEADS, row(ctx, [ctx.kit.Text({ bold: true, color: THEME.head, wrap: 'truncate-end', children: name }), ctx.kit.Text({ dimColor: true, children: ` ${'─'.repeat(fill)} ` }), ctx.kit.Text({ dimColor: true, wrap: 'truncate-end', children: tail })]))
+  return marked(HEADS, row(ctx, [ctx.kit.Text({ weight: 'semibold', color: THEME.head, wrap: 'truncate-end', children: name }), ctx.kit.Text({ dimColor: true, children: ` ${'─'.repeat(fill)} ` }), ctx.kit.Text({ dimColor: true, wrap: 'truncate-end', children: tail })]))
 }
 
 /** A label and its value; the value dims when it is n/a. */
@@ -359,9 +361,12 @@ export function art(ctx: Ctx, grid: Grid | undefined, key: string, alt: string):
   if (grid === undefined) return null
   if (ctx.kit.Raster !== undefined) return ctx.kit.Raster(grid.toRaster(key))
   if (ctx.kit.Svg === undefined) return null
-
   // The words a picture falls back to say what it shows, but "needs a terminal" is not true of a surface that draws it.
   const label = alt.replace(/\s+needs? a terminal(?: that draws pictures)?/g, '').trim() || key
+  const vector = ctx.vectors?.get(key)
+  const rich = vector?.draw(label) ?? null
+  const fit = vector === undefined ? 1 : Math.min(1, (grid.columns * CELL_W) / Math.max(1, vector.width)) // never wider than the cell picture, already fitted to the pane
+  if (vector !== undefined && rich !== null) return ctx.kit.Box({ key: `svg-${key}`, children: [ctx.kit.Svg({ source: rich, alt: label, width: Math.round(vector.width * fit), height: Math.round(vector.height * fit), isInteractive: true })] })
   const source = gridToSvg(grid, label)
 
   return source === null ? null : ctx.kit.Box({ key: `svg-${key}`, children: [ctx.kit.Svg({ source, alt: label, width: grid.columns * CELL_W })] })
@@ -432,7 +437,7 @@ export function confirmRow(ctx: Ctx): RenderElement | null {
     return row(
       ctx,
       [
-        text(ctx, `⚠ An ask is waiting on ${where?.label ?? pending.view}: ${clip(askedBy(pending) + pending.label, Math.max(16, ctx.columns - 64))} `, { bold: true, color: THEME.warn }),
+        text(ctx, `⚠ An ask is waiting on ${where?.label ?? pending.view}: ${clip(askedBy(pending) + pending.label, Math.max(16, ctx.columns - 64))} `, { weight: 'semibold', color: THEME.warn }),
         button(ctx, 'confirm-go', 'Go there', () => ctx.act.view(pending.view as ViewId)),
         button(ctx, 'cancel', 'Cancel (n)', ctx.act.cancel, { hotkey: 'n' }),
       ],
@@ -455,12 +460,12 @@ export function confirmRow(ctx: Ctx): RenderElement | null {
     borderColor: THEME.warn,
     paddingX: 1,
     children: [
-      row(ctx, [ctx.kit.Text({ bold: true, color: THEME.warn, children: '▶ CONFIRM NEEDED' }), ctx.kit.Text({ dimColor: true, children: '  click Yes or press y' })]),
+      row(ctx, [ctx.kit.Text({ weight: 'semibold', color: THEME.warn, children: '▶ CONFIRM NEEDED' }), ctx.kit.Text({ dimColor: true, children: '  click Yes or press y' })]),
       text(inner, '─'.repeat(inner.columns), { dimColor: true }),
-      text(inner, `Confirm: ${askedBy(pending)}${pending.label.replace(/\?+$/, '')}?`, { bold: true, color: THEME.warn }),
+      text(inner, `Confirm: ${askedBy(pending)}${pending.label.replace(/\?+$/, '')}?`, { weight: 'semibold', color: THEME.warn }),
       // Wrapped, not clipped: the person says yes to the whole argv, so all of it shows (a JSON argument runs long).
       ctx.kit.Text({ dimColor: true, wrap: 'wrap', children: `runs: ${pending.shows ?? `ruflo ${pending.args.join(' ')}`}` }),
-      ...(pending.note !== undefined ? [ctx.kit.Text({ wrap: 'wrap', bold: hasMoney, color: hasMoney ? THEME.bad : THEME.warn, children: `Effect: ${pending.note}` })] : []),
+      ...(pending.note !== undefined ? [ctx.kit.Text({ wrap: 'wrap', weight: hasMoney ? 'semibold' : 'regular', color: hasMoney ? THEME.bad : THEME.warn, children: `Effect: ${pending.note}` })] : []),
       ctx.kit.Box({
         flexDirection: 'row',
         marginTop: 1,

@@ -21,7 +21,7 @@ The comms layer for multi-agent AI. Cross-installation agent federation with zer
 
 ## Budget & Circuit Breaker
 
-`/federation send` accepts optional cumulative-spend caps so a single delegation cannot spawn an unbounded fan-out:
+The standalone 1.0.8 CLI has no `send` subcommand. The following example illustrates the budget limits for integrations that support `/federation send`.
 
 ```bash
 /federation send <node-id> task-assignment '{"task":"…"}' \
@@ -46,7 +46,7 @@ Phase 1 enforces at the **send** side. Phase 2 (peer state machine: ACTIVE / SUS
 
 | Command | Description |
 |---------|-------------|
-| `/federation <subcommand>` | Dispatcher for `init`, `join`, `leave`, `peers`, `send`, `status`, `audit`, `trust`, `config` (see [`commands/federation.md`](commands/federation.md)) |
+| `/federation <subcommand>` | Dispatcher for `init`, `join`, `leave`, `peers`, `status`, `audit`, `trust`, `config` (see [`commands/federation.md`](commands/federation.md)) |
 
 ## Skills (auto-invoked by description)
 
@@ -55,6 +55,14 @@ Phase 1 enforces at the **send** side. Phase 2 (peer state machine: ACTIVE / SUS
 | `federation-init` | Initialize this node — generate keypair and configure peers |
 | `federation-status` | "is federation healthy?", "show peers", "federation status" |
 | `federation-audit` | Query audit logs with compliance / severity / date filters |
+
+## User-invoked skills (ADR-507)
+
+These skills carry `disable-model-invocation: true`: Claude does not pick them on its own, and they cost nothing in the per-turn skill listing. Type them to run them. One-shot setup that generates this node's keypair.
+
+| Skill | Run it with |
+|---|---|
+| federation-init | `/ruflo-federation:federation-init` |
 
 ## Agents
 
@@ -69,9 +77,15 @@ Phase 1 enforces at the **send** side. Phase 2 (peer state machine: ACTIVE / SUS
 
 ## Compatibility
 
-- **CLI:** pinned to `@claude-flow/cli` v3.6 major+minor.
-- **Federation runtime:** `@claude-flow/plugin-agent-federation` (resolved via `npx -y -p`).
+- **CLI:** the coordinator runs memory and hook commands with `@claude-flow/cli@latest`.
+- **Federation runtime:** `@claude-flow/plugin-agent-federation@1.0.8`. Run `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation --help` to list the available subcommands.
 - **Verification:** `bash plugins/ruflo-federation/scripts/smoke.sh` is the contract.
+
+Check the federation runtime before running the examples or updating its version.
+
+```bash
+npm view @claude-flow/plugin-agent-federation@1.0.8 repository.url dist.tarball dist.integrity
+```
 
 ## Alignment with the canonical 3-gate pattern
 
@@ -108,9 +122,9 @@ bash plugins/ruflo-federation/scripts/smoke.sh
 
 Since this version the plugin is also a function-hook mod (ADR-445 pattern; needs Claude Code 2.1.287 or later). It never calls the network or spawns a process, and it only tightens: it can refuse a call, never allow one.
 
-- **Guard** (default on): refuses outbound federation calls (`x_federation_publish`, `x_federation_channel_publish`, `x_federation_sync`, `federation_bbs_publish`, `federation_bbs_sync`, and `federation`-namespace memory writes) that hold a key, token or password or personal data (an SSN or a Luhn-valid card number). The reason names the kind of secret, never the value.
+- **Guard** (default on): refuses outbound federation calls (`x_federation_publish`, `x_federation_channel_publish`, `x_federation_sync`, `federation_bbs_publish`, `federation_bbs_sync`, and `federation`-namespace memory writes) that hold a key, token or password, or input too large to screen, or (while `piiGuard` is on) personal data (an SSN or a Luhn-valid card number). The reason names the kind of secret, never the value.
 - **`/federation-mod`**: answered locally, no model turn: `status`, `scan <text>` (would the guard refuse this?), and `tools` (the connected federation tools).
 - **Status file**: `.claude-flow/federation-mod/status.json` (`{version, updatedMs, guard, blocked}`), written at session start and when a call is blocked.
-- **Option**: `guard` (`on` | `off`, default `on`) in the plugin's `userConfig`.
+- **Options** (`userConfig`): `guard` (`on` | `off`, default `on`) and `piiGuard` (`on` | `off`, default `on`). `piiGuard: off` makes the SSN/card check informational only: personal data may leave, while secrets are still refused whenever `guard` is on (#4861).
 
 Test it: `claude plugin test plugins/ruflo-federation` and `bash plugins/ruflo-federation/scripts/smoke.sh`.

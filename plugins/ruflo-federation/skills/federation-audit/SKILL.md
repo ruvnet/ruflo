@@ -4,13 +4,14 @@ description: Query federation audit logs with compliance filtering
 allowed-tools: Bash(npx *) mcp__plugin_ruflo-core_ruflo__memory_search Read Grep
 argument-hint: "[--compliance hipaa|soc2|gdpr] [--since DATE] [--severity critical|error|warn|info]"
 ---
-Query structured federation audit logs. Supports compliance mode filtering (HIPAA, SOC2, GDPR) and severity filtering.
+Query structured federation audit logs.
 
 Steps:
-1. Parse compliance mode, date range, and severity from arguments
-2. `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation audit --compliance MODE --since DATE --severity LEVEL`
-3. Summarize findings: total events, PII detections, threat blocks, trust changes
-4. Highlight any critical or error-severity events
+1. Parse compliance mode, date range, and severity from arguments.
+2. `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation audit --since DATE` (omit `--since DATE` if no start date was given).
+3. Version 1.0.8 queries by date and limit. Apply any requested compliance or severity filter to the returned events only if they include the relevant field. Otherwise report that the filter is unavailable.
+4. Summarize the events, PII detections, threat blocks and trust changes.
+5. Highlight any critical or error-severity events.
 
 | Compliance Mode | What's Logged |
 |----------------|---------------|

@@ -813,6 +813,13 @@ jobs:
     # so direct-to-main changes (rare) are caught.
     name: Supply-chain audit (#2046)
     runs-on: ubuntu-latest
+    env:
+      # npm audit reads the lockfile graph; it never loads onnxruntime. The
+      # nested onnxruntime-node under agentic-flow's transformers postinstalls
+      # a CUDA tarball from microsoft/onnxruntime releases v1.21.0, which no
+      # longer exists (404 since 2026-11-18), failing the browser install.
+      ONNXRUNTIME_NODE_INSTALL: skip
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
     steps:
       - name: Checkout code
@@ -838,6 +845,12 @@ jobs:
 
       - name: Test audit script itself
         run: node scripts/__tests__/audit-supply-chain.test.mjs
+
+      - name: Test release provenance gate (ADR-545)
+        run: node --test scripts/__tests__/verify-npm-provenance.test.mjs
+
+      - name: Test npm README URL rewrite
+        run: node scripts/__tests__/readme-absolute-urls.test.mjs
 
   dependency-review:
     # GitHub's official dependency-review-action — runs only on PRs and
@@ -1731,7 +1744,8 @@ jobs:
     # peer, (B) no bare-stable peer range that can't resolve a 3.x prerelease
     # publish, (C) every main/module/exports path is covered by `files`,
     # (D) after building each plugin, every main/module/exports path exists on
-    # disk (#1904). The build step is what makes check D live.
+    # disk (#1904). The build step is what makes check D live. Also runs the
+    # ADR-506 plugin secrets audit (sensitive userConfig, no literal secrets).
     name: Plugin package install-safety (#1902/#1903/#1904)
     runs-on: ubuntu-latest
 
@@ -1783,6 +1797,12 @@ jobs:
       - name: Run plugin package audit
         shell: bash
         run: node scripts/audit-plugin-packages.mjs
+
+      - name: Run plugin secrets audit (ADR-506)
+        # A credential-named userConfig option must be "sensitive": true (credential store, masked),
+        # and no plugin.json / hooks.json may carry a literal secret (the mods' screen shapes).
+        shell: bash
+        run: node scripts/audit-plugin-secrets.mjs
 
       - name: Run package dep-overlap audit (#1147 / #2018)
         # Static guard for the "Invalid Version: " npm 11.x crash. Any package
@@ -1838,6 +1858,19 @@ jobs:
         # workspace source, which is exactly what makes it easy to miss.
         shell: bash
         run: node scripts/audit-leaf-package-publish.mjs
+
+      - name: Run leaf-versions-published audit (#4303)
+        # audit-wrapper-dep-ranges.mjs and audit-leaf-package-publish.mjs above
+        # only check that the CLI's pin and the leaf's own workspace version
+        # agree with EACH OTHER. #4303 slipped through both: #4279 bumped
+        # @claude-flow/memory to 3.0.6 in the workspace and pinned the CLI to
+        # match, so both audits were green — but nobody ran the standalone
+        # `npm publish` for memory, so @claude-flow/cli@3.57.2 shipped
+        # depending on a version that didn't exist, and every fresh install
+        # failed with ETARGET. This queries the live npm registry so a pin
+        # bump that outruns its own publish fails CI instead of shipping.
+        shell: bash
+        run: node scripts/audit-leaf-versions-published.mjs
 
       - name: Run better-sqlite3 override audit (#2219)
         # agentdb pins better-sqlite3 as an OPTIONAL dep at ^11.8.1, which has
@@ -2281,43 +2314,6 @@ jobs:
             echo "$HISTORY not present — skipping temporal diff"
           fi
 
-  publish:
-    name: Publish to npm (alpha)
-    runs-on: ubuntu-latest
-    needs: [build, smoke-install-no-bsqlite, plugin-hooks-smoke, witness-verify]
-    if: github.ref == 'refs/heads/v3' && github.event_name == 'push'
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
-          cache-dependency-path: v3/pnpm-lock.yaml
-
-      - name: Install dependencies
-        working-directory: v3
-        run: pnpm install --frozen-lockfile
-
-      - name: Build
-        working-directory: v3
-        run: pnpm build
-
-      - name: Publish alpha
-        working-directory: v3
-        run: pnpm publish:alpha
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
   init-bundle-invariants-smoke:
     # Regression guard for ruvnet/ruflo#2095 — ADR-128 Phase 5.
     #
@@ -2742,8 +2738,8 @@ jobs:
     #
     # #2206: mcp-generator registered the server under key 'ruflo', causing all
     #        33 ruflo plugins to fail with "Unknown tool mcp__claude-flow__*".
-    #        The key must be 'claude-flow'; the command args (ruflo@latest) are
-    #        correct and must NOT change.
+    #        The key must be 'claude-flow'; the command args run the ruflo
+    #        wrapper (pinned per ADR-545, ruflo@latest on --channel latest).
     #
     # #2207: detectExistingRufloMCP only checked for 'ruflo' in mcpServers.
     #        After #2206, the key becomes 'claude-flow', so the detector would
@@ -2789,10 +2785,12 @@ jobs:
             || { echo "::error::mcp-generator writes 'ruflo' server key — breaks mcp__claude-flow__* tool naming (#2206)"; exit 1; }
           echo "ok: bare 'ruflo' server key absent"
 
-          echo "Checking command args still invoke ruflo@latest (must NOT change)..."
-          grep -q "ruflo@latest" v3/@claude-flow/cli/src/init/mcp-generator.ts \
-            || { echo "::error::mcp-generator no longer invokes ruflo@latest — command args must be preserved (#2206)"; exit 1; }
-          echo "ok: ruflo@latest invocation present"
+          # ADR-545: the args run the `ruflo` wrapper pinned to this CLI's
+          # version (ruflo@latest on --channel latest) via ourSpec('ruflo', …).
+          echo "Checking command args still invoke the ruflo wrapper package..."
+          grep -q "ourSpec('ruflo'" v3/@claude-flow/cli/src/init/mcp-generator.ts \
+            || { echo "::error::mcp-generator no longer invokes the ruflo package via ourSpec('ruflo', …) — command args must run the wrapper (#2206, ADR-545)"; exit 1; }
+          echo "ok: ruflo wrapper invocation present"
 
           echo "Guard 1 passed."
 

@@ -9,7 +9,7 @@
  *   2. Public bind without `MCP_AUTH_TOKEN` calls `process.exit(1)` at boot (Phase 1b)
  *   3. `requireAuth` middleware exists and is mounted with `app.use(requireAuth)` (Phase 1c)
  *   4. `requireAuth` uses `timingSafeEqual` (constant-time compare)
- *   5. `executeTool` denies terminal_execute unless `MCP_ENABLE_TERMINAL === "true"` (Phase 1d + 2a)
+ *   5. `executeTool` refuses any tool the capability policy (tool-policy.js) does not allow (Phase 1d + 2a)
  *   6. CORS respects `MCP_CORS_ORIGIN` allowlist (Phase 3b)
  *   9. Both production images use the supported Node 24 LTS line (#2847)
  *
@@ -54,9 +54,9 @@ const CHECKS = [
     hint: "auth compare must use timingSafeEqual (Phase 1c)",
   },
   {
-    id: "5. terminal-gate-server-side",
-    rx: /MCP_ENABLE_TERMINAL[\s\S]*?executeTool[\s\S]*?TOOL_DISABLED|executeTool[\s\S]*?MCP_ENABLE_TERMINAL[\s\S]*?TOOL_DISABLED/,
-    hint: "terminal_execute must be denied at executeTool unless MCP_ENABLE_TERMINAL=true (Phase 1d + 2a)",
+    id: "5. capability-gate-server-side",
+    rx: /import\s*\{\s*createToolPolicy\s*\}\s*from\s*["']\.\/tool-policy\.js["'][\s\S]*?if \(!toolPolicy\.allows\(backendName, t\._originalName\)\) continue;[\s\S]*?async function executeTool\(name, args\) \{\s*(?:await waitForBackends\(\);\s*)?\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*if \(!isToolPermitted\(name\)\) \{[\s\S]*?TOOL_DISABLED/,
+    hint: "executeTool must refuse, as its first step, any tool the capability policy does not allow, and getActiveTools must filter by it (Phase 1d + 2a)",
   },
   {
     id: "6. cors-allowlist-respected",
@@ -73,6 +73,16 @@ const CHECKS = [
     rx: /Mcp-Session-Id/,
     hint: "Mcp-Session-Id header must be echoed on /mcp* responses (#2425)",
   },
+  {
+    id: "10. outbound-url-guard-resolves-dns",
+    rx: /import\s*\{\s*assertPublicUrl\s*\}\s*from\s*["']\.\/url-guard\.js["'][\s\S]*?async function callCloudFunction[\s\S]*?await assertPublicUrl\(url\)[\s\S]*?redirect:\s*["']error["']/,
+    hint: "callCloudFunction must await assertPublicUrl (./url-guard.js) and refuse redirects",
+  },
+  {
+    id: "11. backends-do-not-inherit-bridge-token",
+    rx: /delete env\.MCP_AUTH_TOKEN[\s\S]*?env:\s*backendEnv\(\)/,
+    hint: "spawned backends must not receive MCP_AUTH_TOKEN",
+  },
 ];
 
 let hardFail = false;
@@ -85,6 +95,14 @@ for (const bridge of BRIDGES) {
   const src = fs.readFileSync(bridge, "utf-8");
   const rel = path.relative(path.join(HERE, "..", ".."), bridge);
   console.log(`\n# ${rel}`);
+  const tagged = src.match(/["'`][\w@/.-]+@(?:alpha|beta|next|latest|canary)["'`]/g);
+  if (tagged) {
+    console.log(`  ✗ 12. no-dist-tag-backend-specs: ${tagged.join(", ")}`);
+    console.log("    hint: a backend spec must be a bare first-party name or an exact version, never a moving dist-tag");
+    hardFail = true;
+  } else {
+    console.log("  ✓ 12. no-dist-tag-backend-specs");
+  }
   for (const check of CHECKS) {
     if (check.rx.test(src)) {
       console.log(`  ✓ ${check.id}`);
@@ -105,6 +123,20 @@ for (const dockerfile of DOCKERFILES) {
   const source = fs.readFileSync(dockerfile, "utf-8");
   const rel = path.relative(path.join(HERE, "..", ".."), dockerfile);
   console.log(`\n# ${rel}`);
+  if (/^COPY\s+tool-policy\.js\s/m.test(source)) {
+    console.log("  ✓ 14. image-includes-tool-policy");
+  } else {
+    console.log("  ✗ 14. image-includes-tool-policy");
+    console.log("    hint: the image must COPY tool-policy.js or the bridge fails to start");
+    hardFail = true;
+  }
+  if (/^COPY\s+url-guard\.js\s/m.test(source)) {
+    console.log("  ✓ 13. image-includes-url-guard");
+  } else {
+    console.log("  ✗ 13. image-includes-url-guard");
+    console.log("    hint: the image must COPY url-guard.js or the bridge fails to start");
+    hardFail = true;
+  }
   if (/^FROM\s+node:24(?:[.-][^\s]+)?\s*$/m.test(source)) {
     console.log("  ✓ 9. supported-node-lts-runtime (#2847)");
   } else {

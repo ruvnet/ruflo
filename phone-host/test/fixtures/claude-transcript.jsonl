@@ -1,0 +1,9 @@
+{"type":"permission-mode","permissionMode":"default","sessionId":"SESSION"}
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"List the files here"},"uuid":"u-1","timestamp":"2026-11-30T10:00:00.000Z","sessionId":"SESSION"}
+{"parentUuid":"u-1","type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"I should run ls."}],"stop_reason":null},"uuid":"a-1","timestamp":"2026-11-30T10:00:01.000Z"}
+{"parentUuid":"a-1","type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}],"stop_reason":"tool_use"},"uuid":"a-2","timestamp":"2026-11-30T10:00:02.000Z"}
+{"parentUuid":"a-2","type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"README.md\nsrc","is_error":false}]},"uuid":"u-2","timestamp":"2026-11-30T10:00:03.000Z"}
+{"parentUuid":"u-2","type":"user","isMeta":true,"message":{"role":"user","content":"<system-reminder>internal</system-reminder>"},"uuid":"u-3","timestamp":"2026-11-30T10:00:03.500Z"}
+{"parentUuid":"u-3","type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"There are two entries: README.md and src."}],"stop_reason":"end_turn"},"uuid":"a-3","timestamp":"2026-11-30T10:00:04.000Z"}
+{"parentUuid":"a-3","type":"user","message":{"role":"user","content":"<pasted_content>\nsome pasted text\n</pasted_content>"},"uuid":"u-4","timestamp":"2026-11-30T10:00:05.000Z"}
+{"parentUuid":"u-4","type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"interruptedMessageId":"msg_3","uuid":"u-5","timestamp":"2026-11-30T10:00:06.000Z"}

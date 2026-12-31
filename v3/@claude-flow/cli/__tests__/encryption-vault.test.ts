@@ -12,6 +12,10 @@ import { randomBytes } from 'node:crypto';
 
 import {
   MAGIC,
+  MAGIC_V2,
+  encryptBufferV1,
+  rotateBlob,
+  hasVaultMagic,
   decodeKey,
   decryptBuffer,
   encryptBuffer,
@@ -113,6 +117,34 @@ describe('vault (ADR-096 Phase 1)', () => {
       process.env.CLAUDE_FLOW_ENCRYPTION_KEY = 'c'.repeat(64);
       expect(getKey().length).toBe(32);
     });
+
+    it('keeps the original message on the default (encrypt) path', () => {
+      process.env.CLAUDE_FLOW_ENCRYPT_AT_REST = '1';
+      delete process.env.CLAUDE_FLOW_ENCRYPTION_KEY;
+      expect(() => getKey()).toThrow(/is set but/);
+    });
+
+    it('does not claim the flag is set on the decrypt path (#3212)', () => {
+      delete process.env.CLAUDE_FLOW_ENCRYPT_AT_REST;
+      delete process.env.CLAUDE_FLOW_ENCRYPTION_KEY;
+      expect(() => getKey('decrypt')).not.toThrow(/is set but/);
+      expect(() => getKey('decrypt')).toThrow(/is required but not set/);
+    });
+
+    it('echoes the flag actual value and on-disk state on the decrypt path', () => {
+      delete process.env.CLAUDE_FLOW_ENCRYPT_AT_REST;
+      delete process.env.CLAUDE_FLOW_ENCRYPTION_KEY;
+      expect(() => getKey('decrypt')).toThrow(
+        /CLAUDE_FLOW_ENCRYPT_AT_REST=unset.*RFE1-encrypted/,
+      );
+      process.env.CLAUDE_FLOW_ENCRYPT_AT_REST = '0';
+      expect(() => getKey('decrypt')).toThrow(/CLAUDE_FLOW_ENCRYPT_AT_REST=0/);
+    });
+
+    it('warns a new key will not decrypt the existing store', () => {
+      delete process.env.CLAUDE_FLOW_ENCRYPTION_KEY;
+      expect(() => getKey('decrypt')).toThrow(/will not decrypt it/);
+    });
   });
 
   describe('encrypt / decrypt round-trip', () => {
@@ -155,8 +187,8 @@ describe('vault (ADR-096 Phase 1)', () => {
   });
 
   describe('wire format', () => {
-    it('begins with the RFE1 magic', () => {
-      const blob = encryptBuffer(Buffer.from('x', 'utf-8'), randomBytes(32));
+    it('begins with the RFE1 magic when the legacy format is requested', () => {
+      const blob = encryptBufferV1(Buffer.from('x', 'utf-8'), randomBytes(32));
       expect(blob.subarray(0, 4)).toEqual(MAGIC);
     });
 
@@ -264,5 +296,72 @@ describe('vault (ADR-096 Phase 1)', () => {
       const blob = encryptBuffer(Buffer.from('x'), key);
       expect(() => decryptBuffer(blob, randomBytes(16))).toThrow(/32-byte/);
     });
+  });
+});
+
+describe('vault RFE2 (ADR-547)', () => {
+  const key = randomBytes(32);
+  const pt = Buffer.from('secret session state');
+
+  it('writes RFE2 by default and round-trips', () => {
+    const blob = encryptBuffer(pt, key);
+    expect(blob.subarray(0, 4)).toEqual(MAGIC_V2);
+    expect(isEncryptedBlob(blob)).toBe(true);
+    expect(hasVaultMagic(blob)).toBe(true);
+    expect(decryptBuffer(blob, key)).toEqual(pt);
+  });
+
+  it('still decrypts RFE1 blobs', () => {
+    expect(decryptBuffer(encryptBufferV1(pt, key), key)).toEqual(pt);
+  });
+
+  it('honours CLAUDE_FLOW_ENCRYPT_FORMAT=rfe1', () => {
+    process.env.CLAUDE_FLOW_ENCRYPT_FORMAT = 'rfe1';
+    try {
+      expect(encryptBuffer(pt, key).subarray(0, 4)).toEqual(MAGIC);
+    } finally {
+      delete process.env.CLAUDE_FLOW_ENCRYPT_FORMAT;
+    }
+  });
+
+  it('never reuses an IV and never leaks plaintext', () => {
+    const a = encryptBuffer(pt, key);
+    const b = encryptBuffer(pt, key);
+    expect(a.equals(b)).toBe(false);
+    expect(a.includes(pt)).toBe(false);
+  });
+
+  it('rejects a wrong key with a key-id error', () => {
+    expect(() => decryptBuffer(encryptBuffer(pt, key), randomBytes(32))).toThrow(/key id mismatch/);
+  });
+
+  it('authenticates the header: flipping a kid, iv, ciphertext or tag byte fails', () => {
+    const blob = encryptBuffer(pt, key);
+    for (const i of [5, 9, 20, blob.length - 1]) {
+      const bad = Buffer.from(blob);
+      bad[i] ^= 0x01;
+      expect(() => decryptBuffer(bad, key)).toThrow();
+    }
+  });
+
+  it('binds the optional context as AAD', () => {
+    const blob = encryptBuffer(pt, key, 'store-a');
+    expect(decryptBuffer(blob, key, 'store-a')).toEqual(pt);
+    expect(() => decryptBuffer(blob, key, 'store-b')).toThrow();
+    expect(() => decryptBuffer(blob, key)).toThrow();
+  });
+
+  it('rotates a blob to a new key', () => {
+    const next = randomBytes(32);
+    const rotated = rotateBlob(encryptBuffer(pt, key, 'c'), key, next, 'c');
+    expect(decryptBuffer(rotated, next, 'c')).toEqual(pt);
+    expect(() => decryptBuffer(rotated, key, 'c')).toThrow();
+  });
+
+  it('does not use the master key as the cipher key (HKDF separation)', () => {
+    // An RFE1 reader given an RFE2 body with the master key must not authenticate.
+    const blob = encryptBuffer(pt, key);
+    const forged = Buffer.concat([MAGIC, blob.subarray(8)]);
+    expect(() => decryptBuffer(forged, key)).toThrow();
   });
 });

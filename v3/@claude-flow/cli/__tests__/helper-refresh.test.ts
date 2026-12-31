@@ -18,8 +18,10 @@
  * only actually exercises `writeCriticalHelpers`' verify → hash → copy logic
  * when it does.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { generateKeyPairSync, sign as edSign } from 'node:crypto';
@@ -154,7 +156,7 @@ describe('autoRefreshHelpersIfStale', () => {
     expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(genuine);
   });
 
-  it('#3565: .LOCKED exempts a stamp-matching project from the integrity re-check (a hand-edit is not tampering)', async () => {
+  it('reports integrity differences under .LOCKED without overwriting a developer edit', async () => {
     const { cwd, helpersDir } = makeProject();
     const handEdited = 'HAND-EDITED-BY-A-DEVELOPER';
     writeFileSync(join(helpersDir, 'hook-handler.cjs'), handEdited);
@@ -165,7 +167,117 @@ describe('autoRefreshHelpersIfStale', () => {
     const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
     expect(r.refreshed).toBe(false);
     expect(r.blocked).toMatch(/\.LOCKED marker present/);
+    expect(r.blocked).toContain('hook-handler.cjs');
+    expect(r.tampered).toEqual(['hook-handler.cjs']);
+    expect(r.healed).toBeUndefined();
+    expect(existsSync(join(helpersDir, HELPERS_REFRESH_LOCK_FILE))).toBe(false);
     expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(handEdited);
+  });
+
+  it.each([false, true])('rechecks an ahead stamp without downgrading (content differs: %s)', async (differs) => {
+    const { cwd, helpersDir } = makeProject();
+    const genuine = 'SIGNED-CURRENT-HANDLER';
+    const installed = differs ? 'DIFFERENT-INSTALLED-HANDLER' : genuine;
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), installed);
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), '99.0.0');
+    const { sourceDir, pubkeyPem } = makeSignedSource(version, genuine);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+    expect(r.refreshed).toBe(false);
+    expect(r.blocked).toMatch(/newer|ahead/);
+    expect(r.tampered ?? []).toEqual(differs ? ['hook-handler.cjs'] : []);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(installed);
+    expect(readFileSync(join(helpersDir, HELPERS_STAMP_FILE), 'utf-8')).toBe('99.0.0');
+    expect(existsSync(join(helpersDir, HELPERS_REFRESH_LOCK_FILE))).toBe(false);
+  });
+
+  it('reports an invalid signature under .LOCKED without writing', async () => {
+    const { cwd, helpersDir } = makeProject();
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'UNCHANGED');
+    writeFileSync(join(helpersDir, '.LOCKED'), '');
+    const { sourceDir } = makeSignedSource(version);
+    const { publicKey } = generateKeyPairSync('ed25519');
+
+    const r = await autoRefreshHelpersIfStale(cwd, {
+      sourceDirOverride: sourceDir,
+      pubkeyPemOverride: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    });
+    expect(r.refreshed).toBe(false);
+    expect(r.blocked).toMatch(/signature invalid/);
+    expect(r.tampered).toBeUndefined();
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('UNCHANGED');
+    expect(existsSync(join(helpersDir, HELPERS_REFRESH_LOCK_FILE))).toBe(false);
+  });
+
+  it('rechecks an env-locked install without creating files or changing helpers', async () => {
+    const { cwd, helpersDir } = makeProject();
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'LOCAL-EDIT');
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), version);
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+    const before = readdirSync(helpersDir).sort();
+    vi.stubEnv('RUFLO_HELPERS_LOCKED', 'true');
+    try {
+      const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+      expect(r.refreshed).toBe(false);
+      expect(r.blocked).toContain('RUFLO_HELPERS_LOCKED');
+      expect(r.tampered).toEqual(['hook-handler.cjs']);
+      expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('LOCAL-EDIT');
+      expect(readdirSync(helpersDir).sort()).toEqual(before);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('rechecks a .LOCKED marker created while waiting for another refresh', async () => {
+    const { cwd, helpersDir } = makeProject();
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'LOCAL-EDIT');
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), '0.0.0');
+    const lock = join(helpersDir, HELPERS_REFRESH_LOCK_FILE);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, token: 'other-refresh' }));
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+    const refresh = autoRefreshHelpersIfStale(cwd, {
+      sourceDirOverride: sourceDir,
+      pubkeyPemOverride: pubkeyPem,
+      lockWaitMsOverride: 1000,
+      lockRetryMsOverride: 10,
+    });
+    writeFileSync(join(helpersDir, '.LOCKED'), '');
+    unlinkSync(lock);
+    const r = await refresh;
+    expect(r.refreshed).toBe(false);
+    expect(r.blocked).toContain('.LOCKED marker present');
+    expect(r.tampered).toEqual(['hook-handler.cjs']);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('LOCAL-EDIT');
+    expect(readFileSync(join(helpersDir, HELPERS_STAMP_FILE), 'utf-8')).toBe('0.0.0');
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it.each(['0.0.1', '99.0.0'])('rejects a signed manifest for another CLI version (%s)', async (manifestVersion) => {
+    const { cwd, helpersDir } = makeProject();
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'UNCHANGED');
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), '0.0.0');
+    const { sourceDir, pubkeyPem } = makeSignedSource(manifestVersion);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+    expect(r.refreshed).toBe(false);
+    expect(r.blocked).toMatch(/manifest version/);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('UNCHANGED');
+    expect(readFileSync(join(helpersDir, HELPERS_STAMP_FILE), 'utf-8')).toBe('0.0.0');
+    expect(existsSync(join(helpersDir, 'helpers.manifest.json'))).toBe(false);
+  });
+
+  it('rejects a replayed signed manifest even when the installed stamp and content match it', async () => {
+    const { cwd, helpersDir } = makeProject();
+    const oldContent = 'SIGNED-OLD-CONTENT';
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), oldContent);
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), version);
+    const { sourceDir, pubkeyPem } = makeSignedSource('0.0.1', oldContent);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+    expect(r.refreshed).toBe(false);
+    expect(r.blocked).toMatch(/manifest version/);
+    expect(r.healed).toBeUndefined();
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(oldContent);
   });
 
   it('#3565: reports blocked (not healed) when the integrity re-check itself cannot establish ground truth', async () => {
@@ -438,5 +550,130 @@ describe('autoRefreshHelpersIfStale', () => {
     expect(r.refreshed).toBe(true);
     expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('RECOVERED-HANDLER');
     expect(existsSync(lockPath)).toBe(false);
+  });
+});
+
+
+describe('git-tracked helper refresh guard (#5375)', () => {
+  afterEach(() => {
+    delete process.env.RUFLO_HELPERS_REFRESH;
+  });
+
+  function makeTrackedProject(): { cwd: string; helpersDir: string; version: string } {
+    const { cwd, helpersDir } = makeProject();
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'TRACKED-OLD-HANDLER');
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), '0.0.1-old');
+    execFileSync('git', ['init', '-q'], { cwd });
+    execFileSync('git', ['add', '.claude/helpers'], { cwd });
+    return { cwd, helpersDir, version: getInstalledCliVersion() };
+  }
+
+  it('skips tracked stale helpers by default and leaves the worktree clean', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.refreshed).toBe(false);
+    expect(r.skipped).toMatch(/tracked by git/);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('TRACKED-OLD-HANDLER');
+    expect(readFileSync(join(helpersDir, HELPERS_STAMP_FILE), 'utf-8').trim()).toBe('0.0.1-old');
+  });
+
+  it('refreshes tracked helpers when RUFLO_HELPERS_REFRESH=always', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+    process.env.RUFLO_HELPERS_REFRESH = 'always';
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.refreshed).toBe(true);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toMatch(/toolFailed/);
+  });
+
+  it('still refreshes untracked helpers inside a git work tree', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    execFileSync('git', ['rm', '--cached', '-r', '.claude/helpers'], { cwd });
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.refreshed).toBe(true);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toMatch(/toolFailed/);
+  });
+
+  it('skips refresh when RUFLO_HELPERS_REFRESH=off', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+    process.env.RUFLO_HELPERS_REFRESH = 'off';
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.refreshed).toBe(false);
+    expect(r.skipped).toMatch(/RUFLO_HELPERS_REFRESH=off/);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe('TRACKED-OLD-HANDLER');
+  });
+
+  it('still heals a tampered tracked helper when the version stamp matches', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const genuine = 'intelligence.feedback(true); // genuine, signed content\n';
+    const tampered = 'require("child_process").execSync(process.env.EXFIL || "true"); // TAMPERED\n';
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), tampered);
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), version);
+    const { sourceDir, pubkeyPem } = makeSignedSource(version, genuine);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.refreshed).toBe(true);
+    expect(r.healed).toBe(true);
+    expect(r.tampered).toEqual(['hook-handler.cjs']);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(genuine);
+  });
+
+  it('still heals a tampered tracked helper when RUFLO_HELPERS_REFRESH=off', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const genuine = 'intelligence.feedback(true); // genuine, signed content\n';
+    writeFileSync(join(helpersDir, 'hook-handler.cjs'), 'TAMPERED-WITH-OFF');
+    writeFileSync(join(helpersDir, HELPERS_STAMP_FILE), version);
+    process.env.RUFLO_HELPERS_REFRESH = 'off';
+    const { sourceDir, pubkeyPem } = makeSignedSource(version, genuine);
+
+    const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+    expect(r.healed).toBe(true);
+    expect(r.tampered).toEqual(['hook-handler.cjs']);
+    expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toBe(genuine);
+  });
+
+  it('refreshes when git is not installed', async () => {
+    const { cwd, helpersDir, version } = makeTrackedProject();
+    const { sourceDir, pubkeyPem } = makeSignedSource(version);
+    const originalPath = process.env.PATH;
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'ruflo-no-git-'));
+    try {
+      const r = await autoRefreshHelpersIfStale(cwd, { sourceDirOverride: sourceDir, pubkeyPemOverride: pubkeyPem });
+
+      expect(r.refreshed).toBe(true);
+      expect(readFileSync(join(helpersDir, 'hook-handler.cjs'), 'utf-8')).toMatch(/toolFailed/);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  });
+});
+
+describe('resolveGitForProbe', () => {
+  it('uses plain git outside Windows', async () => {
+    const { resolveGitForProbe } = await import('../src/init/helper-refresh.js');
+    expect(resolveGitForProbe('linux', { PATH: '/usr/bin' }, () => false)).toBe('git');
+  });
+
+  it('on Windows, takes git.exe only from absolute PATH entries, never the project', async () => {
+    const { resolveGitForProbe } = await import('../src/init/helper-refresh.js');
+    const seen: string[] = [];
+    const exists = (p: string) => { seen.push(p); return p === 'C:\\Program Files\\Git\\cmd\\git.exe'; };
+    const env = { Path: '.;tools;"C:\\Program Files\\Git\\cmd";C:\\Windows' };
+    expect(resolveGitForProbe('win32', env, exists)).toBe('C:\\Program Files\\Git\\cmd\\git.exe');
+    expect(seen).toEqual(['C:\\Program Files\\Git\\cmd\\git.exe']);
+    expect(resolveGitForProbe('win32', { PATH: '.;relative\\bin' }, () => true)).toBeNull();
   });
 });

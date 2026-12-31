@@ -9,10 +9,14 @@ import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
 import { join, dirname } from 'path';
+import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { createRequire } from 'module';
 import { createHash } from 'crypto';
 import { ownInstallAncestors } from '../plugins/own-install.js';
 import { checkNativeAddonHeaders } from './doctor-native-addon.js';
+import { checkProjectAutoApproveSettings } from './doctor-auto-approve.js';
+import { checkProvenance } from './doctor-provenance.js';
 import { execSync, exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import { decodeKey, isEncryptionEnabled } from '../encryption/vault.js';
@@ -205,7 +209,7 @@ async function checkStaleSettingsNpx(): Promise<HealthCheck> {
   // Look in both project-local and home-dir settings.
   const candidates = [
     join(process.cwd(), '.claude', 'settings.json'),
-    join(process.env.HOME ?? '', '.claude', 'settings.json'),
+    join(homedir(), '.claude', 'settings.json'),
   ].filter((p, i, a) => p && a.indexOf(p) === i);
 
   const offenders: Array<{ path: string; where: string }> = [];
@@ -279,7 +283,7 @@ export async function checkHelperIntegrity(opts: {
   const { verifyInstalledCriticalHelpers } = await import('../init/helper-integrity.js');
   const { CRITICAL_HELPERS, findPackageHelpersDir } = await import('../init/helper-refresh.js');
   const envLocked = /^(1|true|on|yes)$/i.test(String(process.env.RUFLO_HELPERS_LOCKED || ''));
-  const home = opts.homeDir ?? process.env.HOME ?? '';
+  const home = opts.homeDir ?? homedir();
   const dirs = [
     join(opts.cwd ?? process.cwd(), '.claude', 'helpers'),
     ...(home ? [join(home, '.claude', 'helpers')] : []),
@@ -1440,7 +1444,7 @@ async function checkFederationBreaker(): Promise<HealthCheck> {
         status: 'warn',
         message:
           '@claude-flow/plugin-agent-federation loaded but FederationNodeState export missing — version older than ADR-097 Phase 2',
-        fix: 'Upgrade: npm install @claude-flow/plugin-agent-federation@alpha',
+        fix: 'Upgrade: npm install @claude-flow/plugin-agent-federation@latest',
       };
     }
     return {
@@ -1455,7 +1459,7 @@ async function checkFederationBreaker(): Promise<HealthCheck> {
       status: 'pass',
       message:
         'Federation plugin not installed (optional) — install only if you need cross-installation peering',
-      fix: 'npm install --save @claude-flow/plugin-agent-federation@alpha',
+      fix: 'npm install --save @claude-flow/plugin-agent-federation@latest',
     };
   }
 }
@@ -1661,15 +1665,20 @@ async function checkDiskSpace(): Promise<HealthCheck> {
 // Check TypeScript/build (async with proper env inheritance)
 async function checkBuildTools(): Promise<HealthCheck> {
   try {
-    const tscVersion = await runCommand('npx tsc --version', 10000); // tsc can be slow
-    if (!tscVersion || tscVersion.includes('not found')) {
-      return { name: 'TypeScript', status: 'warn', message: 'Not installed locally', fix: 'npm install -D typescript' };
-    }
-    return { name: 'TypeScript', status: 'pass', message: tscVersion.replace('Version ', 'v') };
+    // Read the version; running `npx tsc` would execute the project's own binary.
+    const pkg = createRequire(join(process.cwd(), 'package.json')).resolve('typescript/package.json');
+    const { version } = JSON.parse(readFileSync(pkg, 'utf-8')) as { version: string };
+    return { name: 'TypeScript', status: 'pass', message: `v${version}` };
   } catch {
     return { name: 'TypeScript', status: 'warn', message: 'Not installed locally', fix: 'npm install -D typescript' };
   }
 }
+
+/**
+ * Registry query behind Version Freshness. Releases go to the `latest` dist-tag
+ * (the one the fix advice installs); `alpha` is frozen (ADR-513, #5079).
+ */
+export const VERSION_FRESHNESS_QUERY = 'npm view @claude-flow/cli@latest version';
 
 // Check for stale npx cache (version freshness)
 async function checkVersionFreshness(): Promise<HealthCheck> {
@@ -1716,10 +1725,9 @@ async function checkVersionFreshness(): Promise<HealthCheck> {
                   process.env.npm_execpath?.includes('npx') ||
                   process.cwd().includes('_npx');
 
-    // Query npm for latest version (using alpha tag since that's what we publish to)
     let latestVersion = currentVersion;
     try {
-      const npmInfo = await runCommand('npm view @claude-flow/cli@alpha version', 5000);
+      const npmInfo = await runCommand(VERSION_FRESHNESS_QUERY, 5000);
       latestVersion = npmInfo.trim();
     } catch {
       // Can't reach npm registry - skip check
@@ -1755,8 +1763,8 @@ async function checkVersionFreshness(): Promise<HealthCheck> {
 
     if (isOutdated) {
       const fix = isNpx
-        ? 'rm -rf ~/.npm/_npx/* && npx -y @claude-flow/cli@latest'
-        : 'npm update @claude-flow/cli';
+        ? 'rm -rf ~/.npm/_npx/* && npx -y ruflo@latest'
+        : 'npm update ruflo';
 
       return {
         name: 'Version Freshness',
@@ -2284,14 +2292,16 @@ async function checkMetaharnessDeclaredPackages(): Promise<HealthCheck> {
     }
     if (!root) return { name: NAME, status: 'warn', message: 'could not locate the @claude-flow/cli package root' };
 
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { optionalDependencies?: Record<string, string> };
-    const declared = Object.keys(pkg.optionalDependencies ?? {}).filter((n) => n === 'metaharness' || n.startsWith('@metaharness/'));
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
+    // ADR-526: @metaharness/darwin is a regular dependency; the rest stay optional.
+    const declared = Object.keys({ ...(pkg.dependencies ?? {}), ...(pkg.optionalDependencies ?? {}) })
+      .filter((n) => n === 'metaharness' || n.startsWith('@metaharness/'));
     if (declared.length === 0) {
       return {
         name: NAME,
         status: 'fail',
-        message: 'no @metaharness/* packages declared in optionalDependencies — the dependency contract regressed (peer-only declarations are never installed)',
-        fix: 'Restore @metaharness/darwin, @metaharness/flywheel, @metaharness/radio, @metaharness/turn-credit to optionalDependencies in @claude-flow/cli',
+        message: 'no @metaharness/* packages declared in dependencies or optionalDependencies — the dependency contract regressed (peer-only declarations are never installed)',
+        fix: 'Restore @metaharness/darwin to dependencies and @metaharness/flywheel, @metaharness/radio, @metaharness/turn-credit to optionalDependencies in @claude-flow/cli',
       };
     }
 
@@ -2389,6 +2399,25 @@ async function checkMods(): Promise<HealthCheck> {
     : { name: 'ruflo mods (ADR-404)', status: 'warn', message: warnings.map((f) => `${f.name}: ${f.message}`).join('; '), fix: 'ruflo mods doctor' };
 }
 
+// ADR-510: do ruflo mods run under `claude -p --plugin-dir` here? Spawns a
+// real (cheap) model call, so `--component headless-plugins` only.
+async function checkHeadlessPlugins(): Promise<HealthCheck> {
+  const { checkHeadlessPlugins: run } = await import('../mods/headless-check.js');
+  return run();
+}
+
+// #4581 / ADR-502: ruflo-mods learning loop — is it recording, and do its verified outcomes reach SONA? Warn-only.
+async function checkLearningLoop(): Promise<HealthCheck> {
+  const { learningLoopHealth } = await import('../memory/verified-outcomes.js');
+  return { name: 'Learning loop (#4581)', ...learningLoopHealth(process.cwd()) };
+}
+
+// ADR-505: ruflo-mods compaction snapshots hold conversation text; warn when they exist and git does not ignore them.
+async function checkCompactSnapshots(): Promise<HealthCheck> {
+  const { compactSnapshotHealth } = await import('../mods/compact-snapshots.js');
+  return { name: 'Compaction snapshots (ADR-505)', ...compactSnapshotHealth(process.cwd()) };
+}
+
 // Opt-in @ruvector/typesafe task router (optional peer). `--component typesafe` only.
 async function checkTypesafeRouter(): Promise<HealthCheck> {
   const name = '@ruvector/typesafe router';
@@ -2396,7 +2425,6 @@ async function checkTypesafeRouter(): Promise<HealthCheck> {
   const cfg = readTypesafeConfig();
   const gate = cfg.enabled ? `enabled (${cfg.embedder === 'hash' ? 'hash embedder, uncalibrated' : 'onnx embedder'})` : 'disabled (set CLAUDE_FLOW_ROUTER_TYPESAFE=1)';
   try {
-    const { createRequire } = await import('module');
     const pj = createRequire(import.meta.url)('@ruvector/typesafe/package.json') as { version?: string };
     return { name, status: 'pass', message: `v${pj.version ?? '?'} installed; ${gate}` };
   } catch {
@@ -2604,7 +2632,7 @@ export const doctorCommand: Command = {
     {
       name: 'component',
       short: 'c',
-      description: 'Check specific component (version, node, npm, config, daemon, memory, api, git, mcp, mcp-overhead, claude, browser, disk, typescript, agentic-flow, encryption, federation, funnel, proxy, auth, typesafe, mods, metaharness)',
+      description: 'Check specific component (version, node, npm, config, daemon, memory, api, git, mcp, mcp-overhead, claude, browser, disk, typescript, agentic-flow, encryption, federation, funnel, proxy, auth, typesafe, mods, headless-plugins, provenance, metaharness)',
       type: 'string'
     },
     {
@@ -2633,6 +2661,7 @@ export const doctorCommand: Command = {
     { command: 'claude-flow doctor --json -c node', description: 'Emit machine-readable health checks' },
     { command: 'claude-flow doctor', description: 'Run full health check' },
     { command: 'claude-flow doctor --fix', description: 'Print suggested fix commands (does not auto-apply)' },
+    { command: 'claude-flow doctor -c provenance', description: 'Check SLSA provenance of the pinned ruflo packages (ADR-545)' },
     { command: 'claude-flow doctor --install', description: 'Auto-install missing dependencies' },
     { command: 'claude-flow doctor -c version', description: 'Check for stale npx cache' },
     { command: 'claude-flow doctor -c claude', description: 'Check Claude Code CLI only' },
@@ -2659,6 +2688,10 @@ export const doctorCommand: Command = {
     // on display names or on whether the full or component suite was selected.
     const helperCheck = () => checkHelperIntegrity();
     const nativeAddonCheck = () => checkNativeAddonHeaders();
+    // ADR-509 — one wrapper so component map, default suite, and JSON ID map share identity.
+    const autoApproveCheck = () => checkProjectAutoApproveSettings();
+    // ADR-545 — network-bound, so only via --component provenance.
+    const provenanceCheck = () => checkProvenance();
 
     // #2677: `--component memory` now runs the whole memory-health suite,
     // not just the existence check. Values can be a single check or an
@@ -2677,6 +2710,7 @@ export const doctorCommand: Command = {
       'browser': checkAgentBrowserVersion,
       'config': checkConfigFile,
       'stale-settings': checkStaleSettingsNpx, // #2448
+      'auto-approve': autoApproveCheck, // ADR-509
       'helpers': helperCheck, // #3565
       'daemon': checkDaemonStatus,
       get memory() { return [
@@ -2714,6 +2748,10 @@ export const doctorCommand: Command = {
       'auth': checkAuth, // ADR-306
       'typesafe': checkTypesafeRouter, // opt-in @ruvector/typesafe task router
       'mods': checkMods, // ADR-404 — ruflo as a Claude Code mod
+      'learning-loop': checkLearningLoop, // #4581 — verified-outcome learning loop
+      'compact-snapshots': checkCompactSnapshots, // ADR-505 — snapshots must be gitignored
+      'headless-plugins': checkHeadlessPlugins, // ADR-510 — mods under claude -p (spawns claude; not in bare doctor)
+      'provenance': provenanceCheck, // ADR-545 — registry SLSA provenance (network; not in bare doctor)
     };
 
     if (component !== undefined && !Object.hasOwn(componentMap, component)) {
@@ -2811,6 +2849,7 @@ export const doctorCommand: Command = {
       checkGitRepo,
       checkConfigFile,
       checkStaleSettingsNpx, // #2448/#2677 — runaway `npx @latest` in settings
+      autoApproveCheck, // ADR-509 — project auto-approve keys
       helperCheck, // #3565 — installed signed helpers vs manifest
       checkDaemonStatus,
       checkMemoryDatabase,
@@ -2836,6 +2875,8 @@ export const doctorCommand: Command = {
       checkProxySponsoredConsent, // ADR-313 — Meta LLM Proxy sponsored-downtime health
       checkAuth, // ADR-306 — Cognitum identity (warn-only; never fails bare `ruflo doctor`)
       checkMods, // ADR-404 — Claude Code mod path (warn-only)
+      checkLearningLoop, // #4581 — verified outcomes reach SONA (warn-only)
+      checkCompactSnapshots, // ADR-505 — compaction snapshots gitignored (warn-only)
     ];
 
     let checksToRun = allChecks;
@@ -2851,7 +2892,7 @@ export const doctorCommand: Command = {
       [checkNpmVersion, 'npm'], [checkClaudeCode, 'claude'],
       [checkAgentBrowserVersion, 'browser'], [checkGit, 'git'],
       [checkGitRepo, 'git-repo'], [checkConfigFile, 'config'],
-      [checkStaleSettingsNpx, 'stale-settings'], [helperCheck, 'helpers'],
+      [checkStaleSettingsNpx, 'stale-settings'], [autoApproveCheck, 'auto-approve'], [helperCheck, 'helpers'],
       [checkDaemonStatus, 'daemon'], [checkMemoryDatabase, 'memory-presence'],
       [checkMemoryStructuralIntegrity, 'memory-structural'],
       [checkMemoryIntegrity, 'memory-integrity'],
@@ -2873,6 +2914,8 @@ export const doctorCommand: Command = {
       [checkProxyBinary, 'proxy-binary'], [checkProxyProcess, 'proxy-process'],
       [checkProxyBindAddress, 'proxy-bind'], [checkAuth, 'auth'],
       [checkTypesafeRouter, 'typesafe'], [checkMods, 'mods'],
+      [checkLearningLoop, 'learning-loop'], [checkHeadlessPlugins, 'headless-plugins'],
+      [checkCompactSnapshots, 'compact-snapshots'], [provenanceCheck, 'provenance'],
     ]);
     nativeAgentDbChecks.forEach((check, index) => {
       // The path distinguishes simultaneous authority files; normalize separators.

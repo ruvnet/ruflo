@@ -21,8 +21,15 @@
 // surface this module uses, so the swap is transparent to callers and to
 // any persisted hashes.
 import * as bcrypt from 'bcryptjs';
+import { argon2idHash, argon2idVerify, argon2idNeedsRehash, isArgon2idHash } from './argon2id.js';
 
 export interface PasswordHasherConfig {
+  /**
+   * Algorithm for NEW hashes. Default: 'argon2id' (ADR-547 phase 5). Existing bcrypt hashes still
+   * verify, and needsRehash() reports true for them so callers can upgrade on the next login.
+   */
+  algorithm?: 'argon2id' | 'bcrypt';
+
   /**
    * Number of bcrypt rounds (cost factor).
    * Default: 12 (recommended minimum for production)
@@ -100,6 +107,7 @@ export class PasswordHasher {
 
   constructor(config: PasswordHasherConfig = {}) {
     this.config = {
+      algorithm: config.algorithm ?? 'argon2id',
       rounds: config.rounds ?? 12,
       minLength: config.minLength ?? 8,
       maxLength: config.maxLength ?? 128,
@@ -187,6 +195,7 @@ export class PasswordHasher {
     }
 
     try {
+      if (this.config.algorithm === 'argon2id') return await argon2idHash(password);
       // bcrypt automatically generates a random salt per hash
       return await bcrypt.hash(password, this.config.rounds);
     } catch (error) {
@@ -208,6 +217,10 @@ export class PasswordHasher {
   async verify(password: string, hash: string): Promise<boolean> {
     if (!password || !hash) {
       return false;
+    }
+
+    if (isArgon2idHash(hash)) {
+      try { return await argon2idVerify(password, hash); } catch { return false; }
     }
 
     // Validate hash format (bcrypt hashes start with $2a$, $2b$, or $2y$)
@@ -232,6 +245,12 @@ export class PasswordHasher {
    * @returns True if hash should be updated
    */
   needsRehash(hash: string): boolean {
+    if (isArgon2idHash(hash)) {
+      return this.config.algorithm === 'bcrypt' ? false : argon2idNeedsRehash(hash);
+    }
+    if (this.config.algorithm === 'argon2id') {
+      return true; // bcrypt (or unrecognised) -> migrate on the next successful login
+    }
     if (!this.isValidBcryptHash(hash)) {
       return true;
     }

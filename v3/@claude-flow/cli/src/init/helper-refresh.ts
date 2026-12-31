@@ -16,6 +16,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import * as semver from 'semver';
@@ -23,6 +24,7 @@ import {
   verifyHelpersManifest, sha256Hex, HELPERS_MANIFEST_FILE, type HelpersManifest,
 } from './helper-signing.js';
 import { ensureCommonJsCompanions } from './helper-companions.js';
+import { isProjectWritePathSafe } from './project-write-guard.js';
 import { verifyInstalledCriticalHelpers } from './helper-integrity.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -62,6 +64,59 @@ const DEFAULT_LOCK_WAIT_MS = 2_000;
 const DEFAULT_LOCK_RETRY_MS = 10;
 const DEFAULT_MALFORMED_LOCK_STALE_MS = 5 * 60_000;
 let tempFileCounter = 0;
+type HelpersRefreshMode = 'untracked' | 'always' | 'off';
+
+function getHelpersRefreshMode(): HelpersRefreshMode {
+  const value = (process.env.RUFLO_HELPERS_REFRESH ?? '').trim().toLowerCase();
+  if (value === 'always' || value === 'off' || value === 'untracked') return value;
+  return 'untracked';
+}
+
+/**
+ * The git binary the startup probe runs. On Windows, a bare program name is
+ * looked up in the child's working directory before PATH, and this probe runs
+ * inside whatever project the CLI was started in. Resolve git.exe from
+ * absolute PATH entries instead, so a file in the project is never chosen.
+ * Returns null when no git.exe is found (treated like a missing git).
+ */
+export function resolveGitForProbe(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } },
+): string | null {
+  if (platform !== 'win32') return 'git';
+  const pathValue = env.PATH ?? env.Path ?? Object.entries(env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '';
+  for (const raw of pathValue.split(';')) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir || !path.win32.isAbsolute(dir)) continue;
+    const candidate = path.win32.join(dir, 'git.exe');
+    if (exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+function gitTracksHelpers(cwd: string, helpersDir: string): boolean | null {
+  // LC_ALL=C keeps git's "not a git repository" message in English. Treat a
+  // missing git binary as "not tracked" so those installs keep refreshing.
+  const git = resolveGitForProbe();
+  if (git === null) return false;
+  const env = { ...process.env, LC_ALL: 'C', NoDefaultCurrentDirectoryInExePath: '1' };
+  const probe = spawnSync(git, ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8', env });
+  if (probe.error) {
+    // Missing git binary → not tracked (same as outside a work tree).
+    return (probe.error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
+  }
+  if (probe.status !== 0) {
+    // Outside a git work tree the refresh keeps its previous behaviour.
+    return /not a git repository/i.test(probe.stderr ?? '') ? false : null;
+  }
+  if ((probe.stdout ?? '').trim() !== 'true') return false;
+
+  const relative = path.relative(cwd, helpersDir).split(path.sep).join('/');
+  const listed = spawnSync(git, ['ls-files', '-z', '--', relative], { cwd, encoding: 'utf-8', env });
+  if (listed.error || listed.status !== 0) return null;
+  return (listed.stdout ?? '').length > 0;
+}
 interface RefreshOptions {
   sourceDirOverride?: string;
   pubkeyPemOverride?: string;
@@ -78,13 +133,16 @@ interface RefreshResult {
   from?: string;
   to?: string;
   blocked?: string;
+  /** Set when an automatic project-helper refresh was skipped without changing
+   *  files (for example because git tracks the helpers or the mode is off). */
+  skipped?: string;
   /** Set when `refreshed` was caused by #3565 healing, not a version bump —
    *  the stamp already matched but one or more critical helpers failed
    *  on-disk integrity verification and were re-copied from the verified
    *  source. */
   healed?: boolean;
-  /** Critical helper names that failed integrity verification, present only
-   *  alongside `healed: true`. */
+  /** Critical helper names differing from this CLI's signed manifest. A locked
+   *  or newer install reports these without replacing its content. */
   tampered?: string[];
 }
 
@@ -106,6 +164,17 @@ export const CRITICAL_HELPERS = [
   // ("latest" -> tester). ADR-389 / #3401. It is CommonJS, so it ships as
   // `.cjs`: a `.js` copy cannot load in a `"type":"module"` project (#3555).
   'router.cjs',
+  // learning-loop.cjs is the classic-hooks learning loop hook-handler.cjs loads (ADR-512),
+  // bundled from the ruflo-mods loop source; here so every install records verified turns
+  // and sees lessons on its next `ruflo` command, not only with the mod.
+  'learning-loop.cjs',
+  // session.cjs and memory.cjs are required by hook-handler.cjs on every hook,
+  // so they carry the same trust as the rest of this list (#4746): the refresh
+  // verifies them against the signed manifest and heals a tampered copy.
+  // `ruflo init` still generates them from the CLI's own generators; the
+  // signed copy wins on the next refresh.
+  'session.cjs',
+  'memory.cjs',
 ];
 
 function errorCode(error: unknown): string | undefined {
@@ -283,6 +352,9 @@ async function writeCriticalHelpers(
       );
     } catch { trusted = null; }
     if (!trusted) return { wrote: false, blocked: 'signed helpers manifest missing or signature invalid' };
+    if (trusted.version !== version) {
+      return { wrote: false, blocked: `signed helpers manifest version ${trusted.version} does not match installed CLI ${version}` };
+    }
 
     // 2. Verify EVERY source helper's hash before copying ANYTHING (atomic gate).
     const toCopy: string[] = [];
@@ -377,36 +449,54 @@ async function writeCriticalHelpers(
  * signed fixture and get real, deterministic coverage of the verify → hash →
  * copy logic without depending on that.
  *
- * #3565: also re-verifies on every stamp-match call (see helper-integrity.ts)
- * and heals a mismatch via this same verify-then-copy path.
+ * Also checks locked and ahead-stamped installs read-only; only an eligible
+ * same-version install may heal a mismatch through the verify-then-copy path.
  */
+function inspectProtectedHelpers(
+  helpersDir: string,
+  version: string,
+  opts: RefreshOptions,
+): RefreshResult | null {
+  const locked = fs.existsSync(path.join(helpersDir, '.LOCKED'));
+  const envLocked = /^(1|true|on|yes)$/i.test(String(process.env.RUFLO_HELPERS_LOCKED || ''));
+  let stamped = '';
+  try { stamped = fs.readFileSync(path.join(helpersDir, HELPERS_STAMP_FILE), 'utf-8').trim(); } catch { /* unstamped */ }
+  const ahead = stamped !== version && semver.valid(stamped) && semver.valid(version) && semver.gte(stamped, version);
+  if (!locked && !envLocked && !ahead) return null;
+
+  const source = opts.sourceDirOverride ?? findPackageHelpersDir();
+  const integrity = verifyInstalledCriticalHelpers(helpersDir, source, CRITICAL_HELPERS, opts.pubkeyPemOverride, version);
+  const reasons: string[] = [];
+  if (locked) reasons.push('.LOCKED marker present — refresh skipped (delete to re-enable)');
+  if (envLocked) reasons.push('RUFLO_HELPERS_LOCKED env — refresh skipped');
+  if (ahead) reasons.push(`helpers stamp ${stamped} is ahead of or semver-equal to installed CLI ${version} — downgrade skipped`);
+  if (integrity.blocked) reasons.push(integrity.blocked);
+  if (!source) reasons.push('installed helper integrity could not be verified — package helpers source unavailable');
+  if (integrity.tampered.length) reasons.push(`installed helpers differ from this CLI's signed manifest: ${integrity.tampered.join(', ')}`);
+  return {
+    refreshed: false,
+    blocked: reasons.join('; '),
+    ...(integrity.tampered.length ? { tampered: integrity.tampered } : {}),
+  };
+}
+
 async function refreshOneHelpersDirLocked(
   helpersDir: string,
   version: string,
   opts: RefreshOptions,
+  tamperOnly = false,
 ): Promise<RefreshResult> {
   if (!fs.existsSync(path.join(helpersDir, 'hook-handler.cjs'))) return { refreshed: false };
 
-  // .LOCKED marker: users developing ruflo itself (or any project with
-  // hand-maintained helpers) can place a `.LOCKED` file at
-  // `.claude/helpers/.LOCKED` to opt out of auto-refresh entirely. Fixes the
-  // observed-live concurrent-session clobber where a sibling Claude Code
-  // session running a stale cached CLI would overwrite hand-edited helpers
-  // on this repo (CLAUDE.md "Concurrent-session helper corruption"). The
-  // existing semver.gte guard below still fires for normal installs — this
-  // is the escape hatch for the small set of users editing helpers directly.
-  // Applies to whichever dir this call is refreshing (project or global),
-  // and also exempts it from the #3565 integrity re-check below — a
-  // deliberate local edit is not "tampering".
-  if (fs.existsSync(path.join(helpersDir, '.LOCKED'))) {
-    return { refreshed: false, blocked: '.LOCKED marker present — refresh skipped (delete to re-enable)' };
-  }
+  // A marker or newer stamp may have appeared while this caller waited.
+  const protectedResult = inspectProtectedHelpers(helpersDir, version, opts);
+  if (protectedResult) return protectedResult;
 
   let stamped = '';
   try { stamped = fs.readFileSync(path.join(helpersDir, HELPERS_STAMP_FILE), 'utf-8').trim(); } catch { /* pre-feature: unstamped */ }
   if (stamped === version) {
     const source = opts.sourceDirOverride ?? findPackageHelpersDir();
-    const integrity = verifyInstalledCriticalHelpers(helpersDir, source, CRITICAL_HELPERS, opts.pubkeyPemOverride);
+    const integrity = verifyInstalledCriticalHelpers(helpersDir, source, CRITICAL_HELPERS, opts.pubkeyPemOverride, version);
     if (integrity.blocked) return { refreshed: false, blocked: integrity.blocked };
     if (integrity.tampered.length === 0) return { refreshed: false }; // up to date AND verified intact
 
@@ -423,11 +513,7 @@ async function refreshOneHelpersDirLocked(
       ? { refreshed: true, healed: true, tampered: integrity.tampered, from: stamped, to: version }
       : { refreshed: false };
   }
-  if (stamped && semver.valid(stamped) && semver.valid(version) && semver.gte(stamped, version)) {
-    // Stamped version is already >= what this binary reports — refreshing
-    // would silently DOWNGRADE the helpers. Skip, untouched.
-    return { refreshed: false };
-  }
+  if (tamperOnly) return { refreshed: false };
   await opts.beforeWriteOverride?.();
   const res = await writeCriticalHelpers(helpersDir, version, {
     sourceDirOverride: opts.sourceDirOverride,
@@ -442,26 +528,31 @@ async function refreshOneHelpersDir(
   helpersDir: string,
   version: string,
   opts: RefreshOptions,
+  tamperOnly = false,
 ): Promise<RefreshResult> {
   if (!fs.existsSync(path.join(helpersDir, 'hook-handler.cjs'))) return { refreshed: false };
-  // Respect the repository opt-out before creating even a transient lock file
-  // in a directory whose helpers are intentionally maintained by hand. Keep
-  // the check in the locked path too in case the marker appears while waiting.
-  if (fs.existsSync(path.join(helpersDir, '.LOCKED'))) {
-    return { refreshed: false, blocked: '.LOCKED marker present — refresh skipped (delete to re-enable)' };
-  }
+  // Verify protected installs without creating even a transient refresh lock.
+  const protectedResult = inspectProtectedHelpers(helpersDir, version, opts);
+  if (protectedResult) return protectedResult;
+  let stampMatches = false;
   try {
-    if (fs.readFileSync(path.join(helpersDir, HELPERS_STAMP_FILE), 'utf-8').trim() === version) {
-      // #3565: re-hash before trusting a stamp match (helper-integrity.ts).
-      // Read-only — no lock needed unless something's actually wrong; the
-      // (rare) heal path below re-verifies under lock.
-      const source = opts.sourceDirOverride ?? findPackageHelpersDir();
-      const integrity = verifyInstalledCriticalHelpers(helpersDir, source, CRITICAL_HELPERS, opts.pubkeyPemOverride);
-      if (integrity.blocked) return { refreshed: false, blocked: integrity.blocked };
-      if (integrity.tampered.length === 0) return { refreshed: false };
-      // else: tampering found — fall through to acquire the lock and heal.
-    }
-  } catch { /* unstamped: continue to the locked path */ }
+    stampMatches = fs.readFileSync(path.join(helpersDir, HELPERS_STAMP_FILE), 'utf-8').trim() === version;
+  } catch { /* unstamped: treat as a mismatch */ }
+  if (stampMatches) {
+    // #3565: re-hash before trusting a stamp match (helper-integrity.ts).
+    // Read-only — no lock needed unless something's actually wrong; the
+    // (rare) heal path below re-verifies under lock.
+    const source = opts.sourceDirOverride ?? findPackageHelpersDir();
+    const integrity = verifyInstalledCriticalHelpers(helpersDir, source, CRITICAL_HELPERS, opts.pubkeyPemOverride, version);
+    if (integrity.blocked) return { refreshed: false, blocked: integrity.blocked };
+    if (integrity.tampered.length === 0) return { refreshed: false };
+    // else: tampering found — fall through to acquire the lock and heal.
+  } else if (tamperOnly) {
+    // Version refresh is suppressed (e.g. git-tracked helpers); a stale stamp
+    // cannot be integrity-checked against the installed manifest, so leave the
+    // directory untouched.
+    return { refreshed: false };
+  }
 
   const releaseLock = await acquireRefreshLock(helpersDir, opts);
   if (!releaseLock) return { refreshed: false, blocked: 'helper refresh already in progress' };
@@ -469,7 +560,7 @@ async function refreshOneHelpersDir(
   try {
     // Re-read the stamp and .LOCKED marker under the cross-process lock. A
     // concurrent newer CLI may have completed while this caller waited.
-    return await refreshOneHelpersDirLocked(helpersDir, version, opts);
+    return await refreshOneHelpersDirLocked(helpersDir, version, opts, tamperOnly);
   } finally {
     releaseLock();
   }
@@ -531,18 +622,55 @@ export async function autoRefreshHelpersIfStale(
   opts: RefreshOptions = {},
 ): Promise<RefreshResult & { global?: RefreshResult }> {
   try {
-    // Env-level opt-out — applies to BOTH project and global passes.
-    if (/^(1|true|on|yes)$/i.test(String(process.env.RUFLO_HELPERS_LOCKED || ''))) {
-      return { refreshed: false, blocked: 'RUFLO_HELPERS_LOCKED env — refresh skipped' };
-    }
-
     const version = opts.versionOverride ?? getInstalledCliVersion();
     const projectDir = path.join(cwd, '.claude', 'helpers');
-    const projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+    const mode = getHelpersRefreshMode();
+    let projectResult: RefreshResult;
+
+    // The project may be a cloned repo: refuse a .claude or .claude/helpers
+    // that links out of it, or the lock, temp files and helpers land outside.
+    // (The global ~/.claude/helpers below may legitimately be a link.)
+    if (!isProjectWritePathSafe(cwd, projectDir)) {
+      projectResult = { refreshed: false, blocked: '.claude/helpers links outside the project — refresh skipped' };
+    } else if (!fs.existsSync(path.join(projectDir, 'hook-handler.cjs'))) {
+      projectResult = { refreshed: false };
+    } else {
+      let skipReason: string | undefined;
+      if (mode === 'off') {
+        skipReason = 'helper refresh disabled by RUFLO_HELPERS_REFRESH=off';
+      } else if (mode === 'untracked') {
+        // Only probe git when the project actually has a stale stamp: the
+        // probe costs two git processes and most CLI startups are up to date.
+        let stampMatches = false;
+        try {
+          stampMatches = fs.readFileSync(path.join(projectDir, HELPERS_STAMP_FILE), 'utf-8').trim() === version;
+        } catch { /* unstamped: stale */ }
+        if (!stampMatches) {
+          const trackedByGit = gitTracksHelpers(cwd, projectDir);
+          if (trackedByGit === null) {
+            skipReason = 'git could not report whether the project helpers are tracked';
+          } else if (trackedByGit) {
+            skipReason = 'project helpers are tracked by git (set RUFLO_HELPERS_REFRESH=always to refresh)';
+          }
+        }
+      }
+
+      if (skipReason) {
+        // #3565 tamper healing must not be bypassed by a suppressed version
+        // refresh: still verify a same-version stamp and heal if tampered.
+        projectResult = await refreshOneHelpersDir(projectDir, version, opts, true);
+        if (!projectResult.refreshed && !projectResult.blocked && !projectResult.tampered?.length) {
+          projectResult = { ...projectResult, skipped: skipReason };
+        }
+      } else {
+        projectResult = await refreshOneHelpersDir(projectDir, version, opts);
+      }
+    }
 
     // Global pass — opt-in only; test callers omit alsoRefreshGlobal to avoid
-    // touching the developer's real ~/.claude/helpers.
-    if (opts.alsoRefreshGlobal) {
+    // touching the developer's real ~/.claude/helpers. RUFLO_HELPERS_REFRESH=off
+    // still disables the global pass entirely.
+    if (opts.alsoRefreshGlobal && mode !== 'off') {
       const globalDir = path.join(os.homedir(), '.claude', 'helpers');
       // Skip if project === global (e.g. someone invoked ruflo from $HOME
       // and $HOME happens to be a ruflo project — refreshing twice is

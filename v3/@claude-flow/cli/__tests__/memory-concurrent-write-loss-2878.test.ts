@@ -108,7 +108,7 @@ describe('concurrent memory.db writes (#2878)', () => {
     expect(listed.total).toBe(7);
   }, 60_000);
 
-  it('serializes getEntry access_count bumps instead of losing them', async () => {
+  it('does not persist access_count bumps on getEntry reads (#4734)', async () => {
     await storeEntry({
       key: 'read-me',
       value: 'seed',
@@ -117,17 +117,18 @@ describe('concurrent memory.db writes (#2878)', () => {
       generateEmbeddingFlag: false,
     });
 
-    // getEntry rewrites the whole image to bump access_count, so N concurrent
-    // reads are N concurrent writers. Every bump must land.
+    // #4734: a get is a pure read. Concurrent reads no longer become writers
+    // racing over the whole image; accessCount is display-only (stored + 1).
     const N = 8;
     const reads = await Promise.all(
       Array.from({ length: N }, () => getEntry({ key: 'read-me', namespace: 'concurrency', dbPath }))
     );
     expect(reads.every((r) => r.success && r.found)).toBe(true);
+    expect(reads.every((r) => r.entry?.accessCount === 1)).toBe(true);
 
     const final = await getEntry({ key: 'read-me', namespace: 'concurrency', dbPath });
-    // N concurrent bumps + this one; a lost update would leave it lower.
-    expect(final.entry?.accessCount).toBe(N + 1);
+    // No bump was ever persisted, so the stored count is still 0.
+    expect(final.entry?.accessCount).toBe(1);
   }, 60_000);
 
   it('does not resurrect concurrently deleted entries', async () => {

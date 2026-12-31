@@ -163,11 +163,14 @@ interface PersistedModel {
     // calls (P_i = probSums[i] / probSamples). Optional: older files lack it.
     probSums?: number[];
     probSamples?: number;
+ fix-5491
     // Learned per-expert selection bias from biasBalancing mode. Optional:
     // files saved before this mode existed lack it; loadWeights() then
     // starts the bias at all-zero (identical to biasBalancing never having
     // run), not an error.
     expertBias?: number[];
+
+ main
   };
   metadata: {
     savedAt: string;
@@ -496,6 +499,7 @@ export class MoERouter {
       this.probSums[i] += this.probs[i];
     }
     this.probSamples++;
+ fix-5491
 
     // DeepSeek-style (arXiv:2408.15664) decoupled bias update: sign-based,
     // non-differentiable, computed from observed load (routingCounts/
@@ -514,6 +518,8 @@ export class MoERouter {
         }
       }
     }
+
+ main
 
     // Cache for gradient computation
     this.lastInput = new Float32Array(input);
@@ -799,6 +805,7 @@ export class MoERouter {
         typeof model.stats.probSamples === 'number';
       this.probSums = hasProbSums ? new Float64Array(probSums) : new Float64Array(NUM_EXPERTS);
       this.probSamples = hasProbSums ? (model.stats.probSamples as number) : 0;
+ fix-5491
       // Files saved before biasBalancing existed lack expertBias entirely --
       // starts at all-zero, identical to the mode never having run.
       const expertBias = model.stats.expertBias;
@@ -806,6 +813,8 @@ export class MoERouter {
         Array.isArray(expertBias) && expertBias.length === NUM_EXPERTS
           ? new Float32Array(expertBias)
           : new Float32Array(NUM_EXPERTS);
+
+ main
 
       return true;
     } catch (err) {
@@ -860,7 +869,10 @@ export class MoERouter {
           totalRoutings: this.totalRoutings,
           probSums: Array.from(this.probSums),
           probSamples: this.probSamples,
+ fix-5491
           expertBias: Array.from(this.expertBias),
+
+ main
         },
         metadata: {
           savedAt: new Date().toISOString(),

@@ -1,0 +1,12 @@
+{
+  "name": "ruflo-aidefence",
+  "description": "AI safety scanning, PII detection, prompt injection defense, and adaptive threat learning. On this host the AIDefence mod (the guard on what aidefence_learn teaches, /aidefence-mod, the status file) needs Claude Code's function-hook engine and does not load, so its guard does not run.",
+  "version": "0.3.5",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "hooks": "./hooks/codex-hooks.json"
+}

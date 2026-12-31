@@ -13,6 +13,7 @@ export {
   hasConsent,
   readConsents,
   recordConsent,
+  recordConsentPersisted,
   revokeConsent,
 } from './consent.js';
 export {
@@ -22,6 +23,7 @@ export {
   promoEligible,
   recordDisclosureAccepted,
   recordDisclosureDeclined,
+  recordDisclosureDeclinedPersisted,
   recordDisclosureReenabled,
   recordDisclosureShown,
   selectDisclosureMessage,
@@ -39,8 +41,11 @@ export {
 export {
   DEFAULT_MESSAGES_ENDPOINT,
   getRemoteMessages,
+  funnelUserAgent,
+  launchSurface,
   refreshRemoteMessages,
 } from './message-transport.js';
+export { flushEvents } from './event-transport.js';
 export {
   PROMO_REPEAT_CAP_MS,
   PROMO_SLOT_MODULO,

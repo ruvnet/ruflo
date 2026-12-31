@@ -11,6 +11,7 @@ import { askActions } from './ask-claude'
 import { loopActions } from './loops'
 import { optimizerActions } from './optimizer'
 import { navActions } from './nav-state'
+import { setDesktopArt } from './desktop-art'
 import { roomActions } from './room'
 import { roomPages } from './views/room'
 import { watchActions } from './watch'
@@ -125,6 +126,7 @@ export function actionsOf(state: State, host: Host, runner: Runner, steps: Steps
       void host.storeSet(NAV_KEY, style).catch(() => undefined)
       host.invalidate()
     },
+    desktopArt: mode => setDesktopArt(state, host, mode),
     updates: mode => {
       state.updates = mode
       void host.storeSet(UPDATES_KEY, mode).catch(() => undefined)
@@ -411,7 +413,7 @@ export function actionsOf(state: State, host: Host, runner: Runner, steps: Steps
     evolve: evolveActions(state, host, text => actions.term.ask('claude', text)),
     themes: themeActions(state, host, (agent, text) => actions.term.ask(agent, text)),
     settings: settingsActions(state, host, runner, (agent, text) => actions.term.ask(agent, text), () => CLI_PREFIXES[state.options.cli], () => pluginNames(state, (catalogOf(state).plugins ?? []).filter(plugin => plugin.options.length > 0).map(plugin => plugin.name))),
-    mission: { ...missionActions(state, host, runner), ...claudeActions(state, host, runner) },
+    mission: { ...missionActions(state, host, runner, freshRead), ...claudeActions(state, host, runner) },
     ask: askActions(state, host, runner, () => actions),
     ruhelp: helpActions(state, host, runner, () => actions),
     loops: loopActions(state, host, runner),

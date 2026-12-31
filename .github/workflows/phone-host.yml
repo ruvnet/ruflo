@@ -1,0 +1,39 @@
+name: Phone host (@claude-flow/phone-host)
+# The opt-in phone add-on has its own dependencies and runs its tests with node:test,
+# so the root vitest run skips them (scripts/ci-test-excluded.txt). This job is their gate.
+on:
+  pull_request:
+    paths:
+      - 'phone-host/**'
+      - '.github/workflows/phone-host.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'phone-host/**'
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: ['20', '24']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: phone-host
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Packed tarball holds only bin, src, bundle, README and NOTICE
+        run: |
+          npm pack --dry-run --json > ../pack.json
+          node -e 'const f=JSON.parse(require("fs").readFileSync("../pack.json","utf8"))[0].files.map(x=>x.path);const bad=f.filter(p=>!/^(bin|src|bundle)\/|^(README\.md|NOTICE|package\.json)$/.test(p));if(bad.length){console.error("unexpected files:",bad);process.exit(1)}console.log(f.length+" files ok")'

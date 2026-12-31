@@ -436,6 +436,31 @@ export class RvfaReader {
     return Buffer.from(raw);
   }
 
+  /** Per-section integrity, in header order. */
+  verifyChecksums(): Array<{ section: string; valid: boolean }> {
+    return this.header.sections.map((sec) => {
+      if (sec.offset < 0 || sec.size < 0 || sec.offset + sec.size > this.buf.length - SHA256_SIZE) {
+        return { section: sec.id, valid: false };
+      }
+      const raw = this.buf.subarray(sec.offset, sec.offset + sec.size);
+      return { section: sec.id, valid: sha256(raw) === sec.sha256 };
+    });
+  }
+
+  /** True when the trailing SHA256 equals the hash of all section bytes in order. */
+  verifyFooter(): boolean {
+    if (this.buf.length < SHA256_SIZE) return false;
+    const parts: Buffer[] = [];
+    for (const sec of this.header.sections) {
+      if (sec.offset < 0 || sec.size < 0 || sec.offset + sec.size > this.buf.length - SHA256_SIZE) {
+        return false;
+      }
+      parts.push(this.buf.subarray(sec.offset, sec.offset + sec.size));
+    }
+    const expected = sha256Bytes(Buffer.concat(parts));
+    return expected.equals(this.buf.subarray(this.buf.length - SHA256_SIZE));
+  }
+
   /**
    * Verify the integrity of the RVFA image.
    *

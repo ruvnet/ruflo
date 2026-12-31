@@ -36,7 +36,7 @@ Three signals make this the right time to commit a broader integration:
 Every integration in this ADR, and every future ADR that extends it, must satisfy:
 
 1. **Removable**: ruflo's `npm ls` with all `@metaharness/*` packages removed must still produce a working CLI. The triple-gate pattern used for `@metaharness/router` (env flag + artifact + import success) is the reference implementation.
-2. **Optional in `package.json`**: `@metaharness/*` packages MUST appear in `optionalDependencies` or `peerDependencies` (optional), never in `dependencies`.
+2. **Optional in `package.json`**: `@metaharness/*` packages MUST appear in `optionalDependencies` or `peerDependencies` (optional), never in `dependencies`. *Amended by [ADR-526](ADR-526-metaharness-darwin-regular-dependency.md): `@metaharness/darwin` is a regular dependency of `@claude-flow/cli`; this rule still applies to every other MetaHarness package.*
 3. **Graceful degradation**: every code path that imports a `@metaharness/*` symbol must catch `MODULE_NOT_FOUND` and fall back to a built-in path (or a clearly-degraded but functional state).
 4. **CI coverage of the absent path**: at least one CI job must run `--ignore-optional` (or equivalent) and assert ruflo still passes its smoke contract. This is the only structural defense against accidentally promoting an optional dep to required.
 
@@ -580,6 +580,35 @@ All other ruflo code reaches MetaHarness exclusively through the
 workflow continually enforces this with both a static grep (every
 package.json) and a runtime drill (each skill against an unresolvable
 npm registry, asserting graceful degradation).
+
+### Signed SIM handoff ingestion (metaharness#524)
+
+`ruflo metaharness sim-ingest status|ingest|query|revoke-event|revoke-key|audit`
+consumes `metaharness.sim.handoff.v2` envelopes produced by
+`@metaharness/darwin` (`signSimHandoff`, upstream ADR-325). It honours the
+invariant above: verification (`src/metaharness/sim-handoff-verify.ts`) is an
+independent Node-crypto implementation, not an import, and the two sides
+are kept in lockstep by a signed fixture committed to both repositories
+(`__tests__/fixtures/sim-handoff-v2`, public keys only).
+
+- **Opt-in:** without `.claude-flow/sim/trusted-keys.json` containing
+  `"enabled": true`, every operation reports `disabled` and writes nothing.
+- **Trust:** a payload is accepted only if its Ed25519 key is listed in
+  that file AND bound there to the tenant the payload names. The envelope's
+  own tenant claim authorizes nothing. Unsigned, malformed, unknown-key,
+  revoked, expired and tampered payloads are rejected with a typed reason.
+- **Isolation:** evidence goes to namespace `sim:<owner>/<repo>` in a
+  dedicated `.claude-flow/sim/sim-memory.db`, never `.swarm/memory.db`, so
+  task-agent `memory search` cannot see optimizer memory. Isolation is
+  enforced by the adapter at namespace level; the store has no ACLs.
+- **Idempotency and revocation:** the event id is content-derived and
+  verified, so redelivery writes once. Retention runs from the producer's
+  `createdAt`, so a replay after it elapses is rejected. Revoking an event leaves a tombstone,
+  and revoking a key deletes its events. Reads re-verify each row against
+  the current key set. Decisions are appended to
+  `.claude-flow/sim/audit.jsonl` (ids and hashes only).
+- **No promotion:** nothing is forwarded anywhere. Core Memory promotion
+  is a manual issue/PR workflow (ruvnet/core-memory#227).
 
 ## References
 

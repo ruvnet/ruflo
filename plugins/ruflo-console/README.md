@@ -1,6 +1,6 @@
 # ruflo-console
 
-ruflo's cockpit inside Claude Code: the `/ruflo` command, its pages, and a band above the prompt. It reads ruflo's own files; anything it cannot measure reads `n/a`. Design notes: ADR-407 (cockpit), ADR-448 (the Room), ADR-446 (plugin mods).
+ruflo's cockpit inside Claude Code: the `/ruflo` command, its pages, and a band above the prompt. Shared records come from the session's connected Ruflo MCP in shared mode. Terminals, transcripts, local Claude workflows and project files come from the host. See the [shared MCP specification and rollout SOP](docs/shared-mcp.md). Design notes: ADR-407 (cockpit), ADR-448 (the Room), ADR-446 (plugin mods).
 
 ## Drive the console from the command line
 
@@ -13,6 +13,8 @@ RUFLO_E2E_LIVE=1 bash plugins/ruflo-console/scripts/drive.sh \
 ```
 
 Output is one `CALL <tool> <input>` and one `RESULT <tool> <text>` line per console call (each result cut at 4000 characters), then `COST <usd> CALLS <n>`, then one `EXPECT ok|FAIL /regex/` line per `--expect`.
+
+For managed sessions, `console_state` with `filter: "managed"` lists exact session-bound palette ids such as `managed-inspect-sesn_abc`, `managed-interrupt-sesn_abc` and `managed-terminate-sesn_abc`. Pass a listed id to `console_run`; text arguments cannot select another session. The selected Workflows run is listed first. Inspect requires the `manage` control level; interrupt and terminate require `full` under the existing conservative action classifier. All use the console confirmation gate, and destructive actions still await the person in auto mode. At execution the managed control backend checks current provider state and host policy; displayed progress or verification claims grant no permission. `console_state` reports the current page as bounded text, so open Workflows, Cost or Learning before reading its managed facts.
 
 | Exit | Meaning |
 |------|---------|
@@ -44,6 +46,16 @@ CONSOLE_DRIVE_INSTALL="$PWD:ruflo-mods@ruflo" RUFLO_E2E_LIVE=1 bash plugins/rufl
 - **Writing them.** *propose* takes the next number and the style your ADRs already use (override in Settings: ADR style, ADR file name pattern). Accept, reject, deprecate or supersede from a record's detail. Each shows the exact file and the diff, writes only that on your Yes, and leaves a file that changed since alone.
 - **Missions, loops, swarms.** Attach ADRs to the active mission (the page suggests some from the goal's words; you decide). Claude's mission context, each task's instruction and spawned swarm agents (ruflo-swarm 0.3.5) are told the accepted decisions, masked and capped. At *verify*, changed files are compared with the paths the attached accepted ADRs name: a warning in the mission record. **That compares paths only. It does not prove a change follows or breaks a decision, and it never blocks.** When a mission is done, *draft an ADR from this mission* prepares a proposed record from its goal and tasks; the decision is yours to write.
 - **For Claude.** `/ruflo run adr-propose <title>`, `adr-accept <n>`, `adr-supersede <old> <new>`, `adr-attach <n>` and the rest are palette entries, so Claude reaches them through `console_run` at the *write* control level (reading the page is *read*); a change still waits for your Yes on the diff.
+
+## Look inside a file without running it: ruRE (ADR-494)
+
+**TOOLS → ruRE** is the page for the six static-analysis tools of ruflo-rure: type a file or folder **inside your project** in the *sample* field and press a row.
+
+- **JavaScript and Electron.** *APP MAP* (imports and Electron boundaries per module) and *FIND FEATURE* (where a feature lives, in words) read a folder of source; *UNPACK .ASAR* extracts an app archive to a temp folder outside the project, so it asks first, and you copy that folder in to map it.
+- **Native, .NET, EVM.** *NATIVE BINARY* reads ELF, PE and Mach-O; *.NET ASSEMBLY* reads metadata only; *EVM BYTECODE* takes a file of hex or raw bytes and lists selectors, risky opcodes and proxies.
+- **Parse only.** Nothing is executed. Names and strings in a result are the file’s own text: shown cleaned (no escape sequence reaches the terminal) and to be treated as untrusted. A risky opcode or import is an inventory fact, not a finding.
+- **For Claude.** Every row is a palette id: `/ruflo run dt-re-bin tools/app.exe`, `dt-re-js`, `dt-re-find`, `dt-re-net`, `dt-re-evm`, `dt-re-asar`. The tools ship in a ruflo newer than 3.59.17; on an older one the rows say `update ruflo`.
+- **Limits.** Only project-relative paths are accepted (a symlink inside the project that points outside is still followed by the tool). Dynamic analysis is not part of this page.
 
 ## In a terminal of its own: `ruflo tui` (ADR-489)
 
@@ -144,3 +156,38 @@ The terminal color picker provides swatches and exact `#RRGGBB` entry for headin
 Imports are limited to 4096 characters and a strict version 1 data schema. Status labels and actual check results remain unchanged. Saving requires at least 3:1 foreground/background contrast; the generator aims for 4.5:1.
 
 Theme Studio uses focused Colors, Motion and AI tabs. At 100 content columns it places the editor beside a persistent globe and routing preview; narrower panes stack both panels with a compact routing strip. A single color role picker replaces the repeated swatch lists. Minimum contrast is shown before saving, and Discard draft changes restores the active palette without deleting saved themes.
+
+
+## Managed workflow execution and learning
+
+The Workflows page includes managed sessions alongside native workflows and
+Ruflo swarms. It reads bounded local observations from
+`.claude-flow/managed-workflows/snapshot.json`; it never starts a provider poll.
+A session's phases/workers, provider state, observed failures, budget and list
+cost are displayed with stale and partial markers. At most six managed sessions
+and 60 workers per session are retained in the visible model. Larger totals
+remain explicit. Unknown cost is n/a, never zero.
+
+Provider finished, worker inspection and independent acceptance are separate
+states. A local file claiming `verified: true` or acceptance success cannot
+produce a green correctness badge. Inspect every worker through the runtime and
+independently test artifacts before using learning evidence.
+
+Inspect, Interrupt and Terminate buttons use the existing confirmation runner
+with fixed argv to `managed_agent_control`. They pass only session ID and action.
+The control handler must fetch fresh provider state and recheck current host
+policy when it executes. A snapshot, even a fresh one, never grants authority.
+No blanket remote approval button is exposed. An interrupt only requests a pause;
+termination is only confirmed by the runtime's fresh result.
+
+Cost shows managed session budgets separately from local session totals.
+Approvals shows remote budget and permission blockers with an explicit Inspect
+control. Learning reads the advisory summary at
+`.claude-flow/managed-learning/summary.json`, up to 64 KB, and shows reported
+quarantine/training/heldout counts, the recommended strategy, measured efficiency,
+latency and evidence hashes. It does not revalidate signatures or promote defaults.
+The runtime must revalidate evidence for routing; console summaries are untrusted
+display evidence only.
+
+Warm snapshots reuse both the existing file cache and parsed facts. View renders
+are bounded to visible rows and make zero provider requests while inactive.

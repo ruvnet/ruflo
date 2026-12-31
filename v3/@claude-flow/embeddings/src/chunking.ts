@@ -133,12 +133,15 @@ function chunkByCharacter(
       tokenCount: Math.ceil(chunkText.length / 4),
     });
 
+    // This chunk reached the end; stepping back by the overlap would only
+    // emit tails already contained in it.
+    if (endPos === text.length) {
+      break;
+    }
+
     // Move position with overlap, ensuring forward progress
     const nextPos = endPos - overlap;
     pos = nextPos <= pos ? pos + 1 : nextPos;
-    if (pos >= text.length) {
-      break;
-    }
     index++;
   }
 
@@ -146,7 +149,8 @@ function chunkByCharacter(
 }
 
 /**
- * Sentence-aware chunking - keeps sentences intact
+ * Sentence-aware chunking - keeps sentences intact unless a single sentence
+ * is longer than maxChunkSize
  */
 function chunkBySentence(
   text: string,
@@ -165,6 +169,38 @@ function chunkBySentence(
 
   for (const sentence of sentences) {
     const trimmedSentence = sentence.trim();
+
+    // If single sentence exceeds max, fall back to character chunking
+    if (trimmedSentence.length > maxChunkSize) {
+      if (currentChunk.length > 0) {
+        chunks.push({
+          text: currentChunk.trim(),
+          index,
+          startPos: currentStart,
+          endPos: textPos,
+          length: currentChunk.length,
+          tokenCount: Math.ceil(currentChunk.length / 4),
+        });
+        index++;
+      }
+
+      // Chunk the large sentence by character
+      const subChunks = chunkByCharacter(trimmedSentence, config);
+      for (const subChunk of subChunks) {
+        chunks.push({
+          ...subChunk,
+          index,
+          startPos: textPos + subChunk.startPos,
+          endPos: textPos + subChunk.endPos,
+        });
+        index++;
+      }
+
+      currentChunk = '';
+      textPos += trimmedSentence.length + 1;
+      currentStart = textPos;
+      continue;
+    }
 
     // If adding this sentence exceeds max size, save current chunk
     if (currentChunk.length + trimmedSentence.length > maxChunkSize && currentChunk.length >= minChunkSize) {

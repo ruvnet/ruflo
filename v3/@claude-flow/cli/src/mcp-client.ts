@@ -16,6 +16,7 @@ import { swarmTools } from './mcp-tools/swarm-tools.js';
 import { memoryTools } from './mcp-tools/memory-tools.js';
 import { configTools } from './mcp-tools/config-tools.js';
 import { hooksTools } from './mcp-tools/hooks-tools.js';
+import { fastApplyTools } from './mcp-tools/fast-apply-tools.js';
 import { taskTools } from './mcp-tools/task-tools.js';
 import { sessionTools } from './mcp-tools/session-tools.js';
 import { hiveMindTools } from './mcp-tools/hive-mind-tools.js';
@@ -36,6 +37,9 @@ import { performanceTools } from './mcp-tools/performance-tools.js';
 import { githubTools } from './mcp-tools/github-tools.js';
 import { daaTools } from './mcp-tools/daa-tools.js';
 import { coordinationTools } from './mcp-tools/coordination-tools.js';
+// ruRE Phase 1 (plugins/ruflo-rure ADR-0001/0002) — JS/Electron static
+// analysis. Always registered: pure-TS, no native engine dependency.
+import { rureTools } from './mcp-tools/rure-tools.js';
 import { browserTools } from './mcp-tools/browser-tools.js';
 import { browserSessionTools } from './mcp-tools/browser-session-tools.js';
 // ADR-175 — page-agent natural-language intent layer (browser_act). Always
@@ -79,6 +83,10 @@ import { businessPodTools } from './mcp-tools/business-pod-tools.js';
 // + auth headers; opt-in via CLAUDE_FLOW_HTTP_FETCH_ALLOW_PRIVATE / _AUTH=1.
 import { httpFetchTools } from './mcp-tools/http-fetch-tools.js';
 import { missionTools } from './mcp-tools/mission-tools.js';
+// ADR-402 — host-agnostic Agent Teams bus (team_create/send/inbox/spawn/…)
+import { teamTools } from './mcp-tools/team-tools.js';
+// Phone pairing via the opt-in @claude-flow/phone-host package (loaded lazily from ~/.ruflo/phone-host)
+import { phoneTools } from './mcp-tools/phone-tools.js';
 // #1916: coverage-aware routing tools — defined in ruvector/coverage-tools.ts
 // but were never registered, so the `ruflo hooks coverage-*` CLI subcommands
 // failed with `Tool not found: hooks_coverage-route`.
@@ -137,6 +145,7 @@ registerTools([
   ...memoryTools,
   ...configTools,
   ...hooksTools,
+  ...fastApplyTools,
   ...taskTools,
   ...sessionTools,
   ...hiveMindTools,
@@ -159,6 +168,7 @@ registerTools([
   ...githubTools,
   ...daaTools,
   ...coordinationTools,
+  ...rureTools,
   ...getBrowserTools(),
   ...getBrowserSessionTools(),
   ...getBrowserIntentTools(),
@@ -194,6 +204,10 @@ registerTools([
   ...httpFetchTools,
   // ADR-406 — mission semantic operations (create/plan/get/events/request_action)
   ...missionTools,
+  // ADR-402 — host-agnostic Agent Teams (9 tools)
+  ...teamTools,
+  // Phone pairing (6 tools; report not-installed until `ruflo phone setup`)
+  ...phoneTools,
 ]);
 
 // The capability brain consumes the completed live registry. This is injected
@@ -277,7 +291,7 @@ export async function callMCPTool<T = unknown>(
     // exact behaviour while the call site is exercised by tests and
     // adopters. Telemetry from the screen lands in the shared
     // GuardrailEvent sink (P5).
-    return applyContentBoundaryGuardrail(toolName, result) as T;
+    return (await applyContentBoundaryGuardrail(toolName, result)) as T;
   } catch (error) {
     // Wrap and re-throw with context
     throw new MCPClientError(
@@ -301,29 +315,56 @@ export async function callMCPTool<T = unknown>(
  * cost of `@claude-flow/security` does not hit every CLI invocation. Once
  * P5 wires structured telemetry, this also publishes a `GuardrailEvent`.
  */
-let _guardrailInstance: { scanAndEnforce: (s: string) => { content: string; action: string; result: { severity: string; category: string; pattern: string } } } | null = null;
-function applyContentBoundaryGuardrail(toolName: string, result: unknown): unknown {
+interface ContentBoundaryGuardrail {
+  scanAndEnforce: (s: string) => {
+    content: string;
+    action: string;
+    result: {
+      findings: Array<{ severity: string; category: string }>;
+      highest: string;
+    };
+  };
+}
+
+let _guardrailPromise: Promise<ContentBoundaryGuardrail | null> | null = null;
+
+/**
+ * Resolve the optional `@claude-flow/security` package lazily.
+ *
+ * This package is ESM ("type": "module"), so the bare `require()` this used to
+ * call is not defined in the shipped build: it threw a ReferenceError on every
+ * strict-mode invocation, and the old `catch` returned the unscreened result.
+ * A dynamic `import()` works in the ESM build, in CJS consumers, and in Vitest
+ * (where the package is aliased to workspace source).
+ */
+async function getContentBoundaryGuardrail(): Promise<ContentBoundaryGuardrail | null> {
+  if (_guardrailPromise === null) {
+    _guardrailPromise = import('@claude-flow/security')
+      .then((sec) => {
+        const create = (sec as { createToolOutputGuardrail?: () => ContentBoundaryGuardrail })
+          .createToolOutputGuardrail;
+        return typeof create === 'function' ? create() : null;
+      })
+      .catch(() => null); // security package not installed in this consumer — fail open
+  }
+  return _guardrailPromise;
+}
+
+function rejectionMarker(
+  toolName: string,
+  result: { findings: Array<{ severity: string; category: string }>; highest: string },
+): string {
+  // `highest` is a severity, not a category. Surface the category of the
+  // finding that produced it instead of writing `category=undefined`.
+  const worst = result.findings.find((finding) => finding.severity === result.highest);
+  return `<rejected-by-guardrail tool=${JSON.stringify(toolName)} category=${worst?.category ?? result.highest}>`;
+}
+
+async function applyContentBoundaryGuardrail(toolName: string, result: unknown): Promise<unknown> {
   if (process.env.CLAUDE_FLOW_STRICT_GUARDRAIL !== 'true') return result;
   if (typeof result !== 'object' || result === null) return result;
 
-  // Lazy-resolve the guardrail singleton to avoid hot-path import cost.
-  if (_guardrailInstance === null) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const sec = require('@claude-flow/security') as {
-        createToolOutputGuardrail?: (cfg?: unknown) => typeof _guardrailInstance;
-      };
-      if (sec?.createToolOutputGuardrail) {
-        _guardrailInstance = sec.createToolOutputGuardrail();
-      } else {
-        return result; // module shape unexpected — fail open
-      }
-    } catch {
-      return result; // security package not installed in this consumer — fail open
-    }
-  }
-
-  const guardrail = _guardrailInstance;
+  const guardrail = await getContentBoundaryGuardrail();
   if (!guardrail) return result;
 
   // Walk the result object one level deep. We do not deeply traverse because
@@ -335,7 +376,7 @@ function applyContentBoundaryGuardrail(toolName: string, result: unknown): unkno
     if (typeof v === 'string' && v.length > 0) {
       const decision = guardrail.scanAndEnforce(v);
       if (decision.action === 'reject') {
-        out[k] = `<rejected-by-guardrail tool=${JSON.stringify(toolName)} category=${decision.result.category}>`;
+        out[k] = rejectionMarker(toolName, decision.result);
         mutated = true;
         continue;
       }

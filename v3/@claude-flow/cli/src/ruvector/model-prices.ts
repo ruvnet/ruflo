@@ -65,7 +65,14 @@ export function blendedPrice(modelId: string): number {
 
 /**
  * Compute USD spend for a single call. Cost = (input × $/Mtok_in +
- * output × $/Mtok_out) / 1_000_000.
+ * output × $/Mtok_out) / 1_000_000, plus any cache write/read tokens priced
+ * at Anthropic's documented multipliers of the model's input rate (cache
+ * writes 1.25x, cache reads 0.1x — same convention as the standalone
+ * `@claude-flow/providers` package's `anthropic-provider.ts`, #5205).
+ *
+ * `cacheCreationTokens`/`cacheReadTokens` are optional and additive: omit
+ * them (or pass 0/undefined) for a non-cached call or a non-Anthropic
+ * model, and the result is byte-identical to the pre-#5205 formula.
  *
  * Returns 0 on missing usage and falls back to a conservative blended
  * estimate when the model is unknown — never returns undefined.
@@ -74,10 +81,19 @@ export function costUsd(
   modelId: string | undefined,
   inputTokens: number | undefined,
   outputTokens: number | undefined,
+  cacheCreationTokens?: number,
+  cacheReadTokens?: number,
 ): number {
-  if (!inputTokens && !outputTokens) return 0;
+  if (!inputTokens && !outputTokens && !cacheCreationTokens && !cacheReadTokens) return 0;
   const p: ModelPrice = (modelId ? MODEL_PRICES[modelId] : undefined) ?? { in: 1.0, out: 1.0 };
   const inT = inputTokens ?? 0;
   const outT = outputTokens ?? 0;
-  return (inT * p.in + outT * p.out) / 1_000_000;
+  const cacheCreateT = cacheCreationTokens ?? 0;
+  const cacheReadT = cacheReadTokens ?? 0;
+  return (
+    inT * p.in +
+    outT * p.out +
+    cacheCreateT * p.in * 1.25 +
+    cacheReadT * p.in * 0.1
+  ) / 1_000_000;
 }

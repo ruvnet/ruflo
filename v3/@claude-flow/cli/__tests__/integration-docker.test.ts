@@ -120,8 +120,10 @@ describe('Docker Compose Configuration', () => {
     expect(nginxBlock).toContain('mcp-bridge');
   });
 
-  it('nginx publishes port 3000', () => {
-    expect(composeContent).toMatch(/"3000:3000"/);
+  it('nginx publishes port 3000 on localhost only', () => {
+    // #5236: the chat UI has no sign-in, so the port is bound to 127.0.0.1.
+    expect(composeContent).toContain('"127.0.0.1:3000:3000"');
+    expect(composeContent).not.toMatch(/-\s*"3000:3000"/);
   });
 
   it('nginx has a healthcheck', () => {
@@ -621,7 +623,7 @@ describe('Cross-Service Port Consistency', () => {
     const dockerfile = readFile(NGINX_DOCKERFILE);
     const compose = readFile(COMPOSE_PATH);
     expect(dockerfile).toContain('EXPOSE 3000');
-    expect(compose).toContain('"3000:3000"');
+    expect(compose).toContain('"127.0.0.1:3000:3000"');
   });
 });
 

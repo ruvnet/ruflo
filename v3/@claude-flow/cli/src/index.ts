@@ -19,7 +19,7 @@ import { dirname, join } from 'path';
 import type { Command, CommandContext, CommandResult, V3Config, CLIError } from './types.js';
 import { CommandParser, commandParser } from './parser.js';
 import { OutputFormatter, output } from './output.js';
-import { resolveTargetCommand } from './command-resolution.js';
+import { findUnknownSubcommand, resolveTargetCommand } from './command-resolution.js';
 import { commands, commandsByCategory, getCommandsByCategory, commandRegistry, getCommand, getCommandAsync, getCommandNames, getLazyCommandNames, hasCommand } from './commands/index.js';
 import { suggestCommand } from './suggest.js';
 import { runStartupUpdateCheck } from './update/index.js';
@@ -40,6 +40,13 @@ function getPackageVersion(): string {
 }
 
 export const VERSION = getPackageVersion();
+
+/** Commands that only observe the running system and must not start or write anything. */
+export const OBSERVE_ONLY_COMMANDS: ReadonlySet<string> = new Set(['harness']);
+
+export function isObserveOnlyCommand(name: string | undefined): boolean {
+  return name !== undefined && OBSERVE_ONLY_COMMANDS.has(name);
+}
 
 export interface CLIOptions {
   name?: string;
@@ -112,7 +119,10 @@ export class CLI {
         this.output.setColorEnabled(false);
       }
 
-      if (flags.version || flags.V) {
+      // A subcommand may declare its own string --version (`plugins install --version 1.2.3`,
+      // `phone setup --version 1.0.0`); only a bare --version asks for the CLI version.
+      const commandVersionValue = typeof flags.version === 'string' && commandPath.length > 0;
+      if ((flags.version || flags.V) && !commandVersionValue) {
         this.showVersion();
         return;
       }
@@ -132,8 +142,14 @@ export class CLI {
         this.output.printDebug(`CWD: ${process.cwd()}`);
       }
 
+      // Observe-only commands (e.g. `harness`, run from SessionStart hooks)
+      // report on the running system, so they must not change it: no update
+      // check, no policy migration, no helper refresh, no proven-config
+      // adoption, no daemon autostart.
+      const observeOnly = isObserveOnlyCommand(commandPath[0] ?? positional[0]);
+
       // Run startup update check (non-blocking, silent on skip)
-      if (!flags.noUpdate && flags.update !== false && commandPath[0] !== 'update' && !(commandPath[0] === 'doctor' && flags.json)) {
+      if (!flags.noUpdate && flags.update !== false && commandPath[0] !== 'update' && !(commandPath[0] === 'doctor' && flags.json) && !observeOnly) {
         this.checkForUpdatesOnStartup().catch(() => {/* silent */});
       }
 
@@ -143,7 +159,7 @@ export class CLI {
       // command can't exit before the copy lands; the fast path is a single
       // stamp read + string compare (sub-ms), and the copy runs at most once per
       // version bump. Best-effort + silent — never blocks or fails a command.
-      if (commandPath[0] !== 'init' && commandPath[0] !== 'update') {
+      if (commandPath[0] !== 'init' && commandPath[0] !== 'update' && !observeOnly) {
         // ADR-324: existing installations acquire a versioned policy state on
         // first use. Migration is additive and starts in legacy mode, so older
         // AgentDB, MCP, hooks, and swarm workflows keep their exact behavior.
@@ -185,6 +201,8 @@ export class CLI {
             this.output.printWarning(`Detected tampered critical helper(s) in .claude/helpers (${(r.tampered || []).join(', ')}) — restored verified content from the installed package. If this wasn't expected, find out what modified them.`);
           } else if (r.refreshed && this.output.isVerbose()) {
             this.output.printDebug(`Refreshed .claude/helpers (${r.from} → ${r.to})`);
+          } else if (r.skipped && this.output.isVerbose()) {
+            this.output.printDebug(`Skipped .claude/helpers auto-refresh — ${r.skipped}`);
           }
           if (r.global?.healed) {
             this.output.printWarning(`Detected tampered critical helper(s) in ~/.claude/helpers (${(r.global.tampered || []).join(', ')}) — restored verified content.`);
@@ -289,6 +307,24 @@ export class CLI {
       const resolved = resolveTargetCommand(command, commandPath, positional);
       const targetCommand = resolved.target;
       const subcommandArgs = resolved.args;
+
+      const unknownSubcommand = findUnknownSubcommand(targetCommand, subcommandArgs, Boolean(flags.start));
+      if (unknownSubcommand) {
+        const resolvedPath = commandPath.length > 1
+          ? commandPath
+          : [...commandPath, ...positional.slice(0, positional.length - subcommandArgs.length)];
+        const typedPath = [...resolvedPath, ...unknownSubcommand.path];
+        this.output.printError(`Unknown subcommand: ${typedPath.join(' ')} ${unknownSubcommand.word}`);
+        const availableSubcommands = unknownSubcommand.target.subcommands!
+          .filter((subcommand) => !subcommand.hidden)
+          .map((subcommand) => subcommand.name);
+        const { message, suggestions } = suggestCommand(unknownSubcommand.word, availableSubcommands);
+        if (suggestions.length > 0) {
+          this.output.writeln(this.output.dim(`  ${message}`));
+        }
+        this.output.writeln(this.output.dim(`  Run "${this.name} ${typedPath.join(' ')} --help" for available subcommands.`));
+        process.exit(1);
+      }
 
       // Validate flags
       const validationErrors = this.parser.validateFlags(flags, targetCommand);
@@ -532,7 +568,7 @@ export class CLI {
    */
   private async checkForUpdatesOnStartup(): Promise<void> {
     try {
-      const result = await runStartupUpdateCheck({ autoUpdate: true });
+      const result = await runStartupUpdateCheck({});
 
       // Show notifications for available updates that weren't auto-applied
       if (result.checked && result.updatesAvailable.length > 0) {
@@ -789,3 +825,10 @@ export type {
 
 // Default export
 export default CLI;
+
+// Bounded, provider-neutral context delegation. Hosts retain policy and budget authority.
+export { planContextRead, delegateContextRead, DEFAULT_CONTEXT_LIMITS } from './services/context-delegation.js';
+export type { ContextMode, ContextIntent, ContextRead, ContextLimits, ContextPlan, ContextSource, ContextEvidence, ContextWorkerRequest, ContextWorkerReply, ContextAdapter, ContextReceipt, ContextResult } from './services/context-delegation.js';
+
+export { createAnthropicContextAdapter } from './services/anthropic-context-adapter.js';
+export type { AnthropicContextAdapterOptions, AnthropicContextAuthorization, AnthropicContextPricing, AnthropicContextUsage, AnthropicContextCallReceipt, GovernedAnthropicContextAdapter } from './services/anthropic-context-adapter.js';

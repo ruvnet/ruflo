@@ -5,6 +5,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
 import type {
   MCPTool,
   JSONSchema,
@@ -23,6 +24,77 @@ interface ToolMetadata {
   lastCalled?: Date;
   avgExecutionTime: number;
   errorCount: number;
+  definitionHash: string;
+  /** Hash of the first definition registered under this name; survives overrides. */
+  pinnedHash: string;
+  driftDetected: boolean;
+  driftFields?: string[];
+}
+
+// Fields that make up a tool's "definition" for rug-pull / tool-poisoning
+// detection (OWASP MCP03:2025 Tool Poisoning / CSA tool-definition hash
+// pinning): everything a caller would have reviewed before trusting the
+// tool, excluding the opaque `handler` function and purely operational
+// metadata (registeredAt/callCount/etc). `MCPTool` in this package has no
+// outputSchema/annotations fields (unlike MCPResource) so only the fields
+// actually present are hashed.
+const DEFINITION_FIELDS = [
+  'name',
+  'description',
+  'inputSchema',
+  'category',
+  'tags',
+  'version',
+  'deprecated',
+  'cacheable',
+  'cacheTTL',
+  'timeout',
+] as const satisfies ReadonlyArray<keyof MCPTool>;
+
+/**
+ * Deterministic, key-order-independent JSON serialization so that two
+ * logically-identical definitions (e.g. an inputSchema object rebuilt with
+ * keys in a different order) never hash differently and trigger a false
+ * drift positive.
+ */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value === undefined ? null : value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableStringify(v)).join(',')}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  const body = keys
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .join(',');
+  return `{${body}}`;
+}
+
+function toolDefinitionSnapshot(tool: MCPTool): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {};
+  for (const field of DEFINITION_FIELDS) {
+    const value = tool[field];
+    snapshot[field] = field === 'tags' && Array.isArray(value) ? [...value].sort() : value ?? null;
+  }
+  return snapshot;
+}
+
+function computeToolDefinitionHash(tool: MCPTool): string {
+  return createHash('sha256').update(stableStringify(toolDefinitionSnapshot(tool))).digest('hex');
+}
+
+function diffToolDefinitions(before: MCPTool, after: MCPTool): string[] {
+  const beforeSnapshot = toolDefinitionSnapshot(before);
+  const afterSnapshot = toolDefinitionSnapshot(after);
+  const changed: string[] = [];
+  for (const field of DEFINITION_FIELDS) {
+    if (stableStringify(beforeSnapshot[field]) !== stableStringify(afterSnapshot[field])) {
+      changed.push(field);
+    }
+  }
+  return changed;
 }
 
 interface ToolSearchOptions {
@@ -82,12 +154,47 @@ export class ToolRegistry extends EventEmitter {
     const previous = this.tools.get(tool.name);
     if (previous) this.removeFromIndexes(previous.tool);
 
+    const definitionHash = computeToolDefinitionHash(tool);
+    // Drift is judged against the first-registered (pinned) definition, so a
+    // second identical override (A -> B -> B) cannot clear the flag.
+    const pinnedHash = previous?.pinnedHash ?? definitionHash;
+    const driftDetected = definitionHash !== pinnedHash;
+    let driftFields: string[] | undefined = driftDetected ? previous?.driftFields : undefined;
+
+    // A previously-registered tool whose definition changed under the same
+    // name is exactly the "MCP rug pull" / Tool Poisoning shape (OWASP
+    // MCP03:2025, CSA tool-definition hash-pinning guidance): a caller that
+    // already reviewed/approved the old definition would silently inherit
+    // the new one. Detect and surface it; do not block the re-registration
+    // by default (a legitimate server update/restart must not start
+    // failing closed without an explicit opt-in — see tool:drift-detected).
+    if (previous && previous.definitionHash !== definitionHash) {
+      const changedFields = diffToolDefinitions(previous.tool, tool);
+      if (driftDetected) driftFields = changedFields;
+      this.logger.warn('Tool definition drift detected on re-registration', {
+        name: tool.name,
+        previousHash: previous.definitionHash,
+        newHash: definitionHash,
+        changedFields,
+      });
+      this.emit('tool:drift-detected', {
+        name: tool.name,
+        previousHash: previous.definitionHash,
+        newHash: definitionHash,
+        changedFields,
+      });
+    }
+
     const metadata: ToolMetadata = {
       tool,
       registeredAt: new Date(),
       callCount: 0,
       avgExecutionTime: 0,
       errorCount: 0,
+      definitionHash,
+      pinnedHash,
+      driftDetected,
+      driftFields,
     };
 
     this.tools.set(tool.name, metadata);
@@ -430,6 +537,23 @@ export class ToolRegistry extends EventEmitter {
 
   getMetadata(name: string): ToolMetadata | undefined {
     return this.tools.get(name);
+  }
+
+  /** True if `name`'s current definition differs from what was first registered under that name. */
+  hasDrifted(name: string): boolean {
+    return this.tools.get(name)?.driftDetected === true;
+  }
+
+  /** Which definition fields changed on the most recent re-registration, if any drifted. */
+  getDriftFields(name: string): string[] | undefined {
+    return this.tools.get(name)?.driftFields;
+  }
+
+  /** Names of every currently-registered tool whose definition has drifted since first registration. */
+  listDrifted(): string[] {
+    return Array.from(this.tools.entries())
+      .filter(([, metadata]) => metadata.driftDetected)
+      .map(([name]) => name);
   }
 
   getStats(): {

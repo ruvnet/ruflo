@@ -1,6 +1,12 @@
 import express from "express";
 import { spawn } from "child_process";
 import { randomUUID, timingSafeEqual } from "crypto";
+import { assertPublicUrl } from "./url-guard.js";
+import { createToolPolicy } from "./tool-policy.js";
+
+// Capability allowlist (tool-policy.js). Decides which tools are listed and
+// callable; anything it does not know is denied.
+const toolPolicy = createToolPolicy(process.env);
 
 // =============================================================================
 // CONFIGURATION
@@ -84,10 +90,10 @@ const TOOL_GROUPS = {
     prefixes: ["neural_", "daa_"],
   },
 
-  // --- Agentic Flow (agentic-flow@alpha) ---
+  // --- Agentic Flow (agentic-flow, pinned in BACKEND_VERSIONS) ---
   "agentic-flow": {
     enabled: process.env.MCP_GROUP_AGENTIC_FLOW === "true",
-    description: "Execute 66+ specialized agents, batch code editing, AgentDB patterns (agentic-flow)",
+    description: "Agent catalog lookup and AgentDB reasoning-pattern search (agentic-flow)",
     source: "agentic-flow",
     prefixes: ["agentic_flow_", "agent_booster_", "agentdb_"],
   },
@@ -122,6 +128,15 @@ if (process.env.MCP_GROUP_CODEX === "true") {
 // STDIO MCP CLIENT — Connects to external MCP servers via child process
 // =============================================================================
 
+// Backends inherit the provider keys they need, but not the bridge's own
+// bearer token: a backend has no use for it, and holding it would let a
+// compromised backend call the bridge as an authenticated client.
+function backendEnv() {
+  const env = { ...process.env };
+  delete env.MCP_AUTH_TOKEN;
+  return env;
+}
+
 class StdioMcpClient {
   constructor(name, command, args = []) {
     this.name = name;
@@ -139,7 +154,7 @@ class StdioMcpClient {
       try {
         this.process = spawn(this.command, this.args, {
           stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env },
+          env: backendEnv(),
         });
 
         this.process.stdout.on("data", (data) => this._onData(data.toString()));
@@ -152,9 +167,17 @@ class StdioMcpClient {
           this.ready = false;
           resolve(false);
         });
+        // A write to a backend that has exited raises EPIPE on stdin; without
+        // a listener that error is uncaught and takes the whole bridge down.
+        this.process.stdin.on("error", (err) => {
+          console.error(`[${this.name}] stdin error:`, err.message);
+        });
         this.process.on("exit", (code) => {
           console.log(`[${this.name}] exited with code ${code}`);
           this.ready = false;
+          this.process = null;
+          for (const [, p] of this.pending) p.reject(new Error(`${this.name} process exited`));
+          this.pending.clear();
         });
 
         this._send("initialize", {
@@ -211,7 +234,7 @@ class StdioMcpClient {
 
   _send(method, params) {
     return new Promise((resolve, reject) => {
-      if (!this.process || this.process.killed) {
+      if (!this.process || this.process.killed || this.process.exitCode !== null || !this.process.stdin.writable) {
         return reject(new Error(`${this.name} process not running`));
       }
       const id = randomUUID();
@@ -228,7 +251,7 @@ class StdioMcpClient {
   }
 
   _notify(method, params) {
-    if (!this.process || this.process.killed) return;
+    if (!this.process || this.process.killed || !this.process.stdin.writable) return;
     this.process.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
   }
 
@@ -255,16 +278,37 @@ class StdioMcpClient {
 // BACKEND REGISTRY
 // =============================================================================
 
+// Exact versions for backends that are third-party or were tracking a
+// pre-release tag, so a new upload cannot change what the bridge executes.
+// ruvector and ruflo are first-party and follow `latest`. Keep these in step
+// with the Dockerfile's pre-install lines.
+const BACKEND_VERSIONS = {
+  "agentic-flow": "3.5.4", // stable; 3.0.0-alpha.2 pulled protobufjs@6 via @xenova/transformers (ADR-513)
+  "gemini-mcp-server": "1.2.2",
+};
+
 const BACKEND_DEFS = [
   { name: "ruvector",       command: "npx", args: ["-y", "ruvector", "mcp", "start"],   groups: ["intelligence"] },
   { name: "ruflo",          command: "npx", args: ["-y", "ruflo", "mcp", "start"],      groups: ["agents", "memory", "devtools", "security", "browser", "neural"] },
-  { name: "agentic-flow",   command: "npx", args: ["-y", "agentic-flow@alpha", "mcp", "start"], groups: ["agentic-flow"] },
+  { name: "agentic-flow",   command: "npx", args: ["-y", `agentic-flow@${BACKEND_VERSIONS["agentic-flow"]}`, "mcp", "start"], groups: ["agentic-flow"] },
   { name: "claude",         command: "claude", args: ["mcp", "serve"],                  groups: ["claude-code"] },
-  { name: "gemini-mcp",     command: "npx", args: ["-y", "gemini-mcp-server"],          groups: ["gemini"] },
+  { name: "gemini-mcp",     command: "npx", args: ["-y", `gemini-mcp-server@${BACKEND_VERSIONS["gemini-mcp-server"]}`],          groups: ["gemini"] },
 ];
 
 const mcpBackends = new Map();
 let allBackendTools = []; // all tools from all backends (pre-filter)
+
+// Backends start after the port opens, so a request that arrives first would
+// see only the built-in tools, and MCP clients cache that short list. Tool
+// listing and execution wait for start-up, capped so one hung backend cannot
+// hold requests forever.
+let backendsReady = Promise.resolve();
+const BACKEND_READY_WAIT_MS = Number(process.env.MCP_BACKEND_READY_WAIT_MS) || 120000;
+function waitForBackends() {
+  let timer;
+  const cap = new Promise((resolve) => { timer = setTimeout(resolve, BACKEND_READY_WAIT_MS); });
+  return Promise.race([backendsReady, cap]).finally(() => clearTimeout(timer));
+}
 
 function isBackendNeeded(backendDef) {
   return backendDef.groups.some(g => TOOL_GROUPS[g]?.enabled);
@@ -291,6 +335,9 @@ function getActiveTools() {
   for (const [backendName, client] of mcpBackends) {
     const accepted = filterToolsByGroups(client.tools, backendName);
     for (const t of accepted) {
+      // A tool the policy does not allow is never listed, so it cannot be
+      // resolved by executeTool either.
+      if (!toolPolicy.allows(backendName, t._originalName)) continue;
       filtered.push({ ...t, name: `${backendName}__${t._originalName}` });
     }
   }
@@ -316,7 +363,18 @@ async function initBackends() {
   );
 
   allBackendTools = getActiveTools();
-  console.log(`MCP backends: ${mcpBackends.size} active, ${allBackendTools.length} tools (filtered by groups)`);
+  console.log(`MCP backends: ${mcpBackends.size} active, ${allBackendTools.length} tools (filtered by groups and capability policy)`);
+  const withheld = {};
+  for (const [backendName, client] of mcpBackends) {
+    for (const t of filterToolsByGroups(client.tools, backendName)) {
+      if (toolPolicy.allows(backendName, t._originalName)) continue;
+      const why = toolPolicy.reason(backendName, t._originalName);
+      withheld[why] = (withheld[why] || 0) + 1;
+    }
+  }
+  if (Object.keys(withheld).length > 0) {
+    console.log(`Capability policy withheld tools: ${JSON.stringify(withheld)} (allowed: ${toolPolicy.allowed.join(", ")})`);
+  }
 }
 
 process.on("SIGTERM", () => { for (const [, c] of mcpBackends) c.stop(); process.exit(0); });
@@ -326,7 +384,7 @@ process.on("SIGINT", () => { for (const [, c] of mcpBackends) c.stop(); process.
 // BUILT-IN TOOLS (core group — always on)
 // =============================================================================
 
-const BUILTIN_TOOLS = [
+const BUILTIN_TOOL_DEFS = [
   {
     name: "search",
     description: "Search your knowledge base for relevant information.",
@@ -371,6 +429,7 @@ const BUILTIN_TOOLS = [
     },
   },
 ];
+const BUILTIN_TOOLS = BUILTIN_TOOL_DEFS.filter(t => toolPolicy.allowsBuiltin(t.name));
 
 // =============================================================================
 // GUIDANCE ENGINE — AI-facing instruction system
@@ -554,22 +613,22 @@ Neural network operations and Decentralized Autonomous Agents.
 - Autonomous agent workflows
 - Knowledge transfer between agents`,
 
-    "agentic-flow": `# Agentic Flow Group (agentic-flow@alpha)
+    "agentic-flow": `# Agentic Flow Group (agentic-flow)
 
-Execute 66+ specialized agents with boosted code editing and AgentDB.
+Look up agentic-flow's agent catalog and search AgentDB reasoning patterns.
 
 ## Key Tools
-- **agentic-flow__agentic_flow_agent** — Execute any of 66+ specialized agents
 - **agentic-flow__agentic_flow_list_agents** — List available agent types
-- **agentic-flow__agent_booster_edit_file** — 352x faster code editing
-- **agentic-flow__agent_booster_batch_edit** — Multi-file refactoring
-- **agentic-flow__agentdb_pattern_store** — Store reasoning patterns
-- **agentic-flow__agentdb_pattern_search** — Search similar patterns
+- **agentic-flow__agentic_flow_list_all_agents** — List package and local custom agents, with source
+- **agentic-flow__agentic_flow_agent_info** — Show an agent's source, category and system-prompt preview
+- **agentic-flow__agentic_flow_check_conflicts** — Find local agents that shadow package agents
+- **agentic-flow__agentdb_pattern_search** — Search past reasoning patterns by task description
+- **agentic-flow__agentdb_pattern_stats** — Aggregated stats and critique summary for a task's patterns
+- **agentic-flow__agentdb_stats** — AgentDB table counts and memory usage
 
 ## When to Use
-- Complex code generation with specialized agents
-- Batch code refactoring across files
-- Agent selection when you need the right specialist`,
+- Choosing the right specialist agent for a task
+- Recalling how similar tasks were approached before`,
 
     "claude-code": `# Claude Code Group
 
@@ -635,36 +694,25 @@ Unavailable: current Codex CLI has no MCP server mode (#3509). This group is dis
 // SSRF GUARD — Reject requests to private/loopback ranges (CWE-918)
 // =============================================================================
 
-const PRIVATE_IP_RE = /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|127\.|0\.|::1|fc|fd)/i;
-
-function assertSafeUrl(rawUrl) {
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error(`SSRF guard: invalid URL — ${rawUrl}`);
-  }
-  if (parsed.protocol !== "https:") {
-    throw new Error(`SSRF guard: only HTTPS URLs are permitted, got ${parsed.protocol}`);
-  }
-  const host = parsed.hostname;
-  if (PRIVATE_IP_RE.test(host) || host === "localhost" || host.endsWith(".local")) {
-    throw new Error(`SSRF guard: private/loopback host rejected — ${host}`);
-  }
-}
+// Implemented in ./url-guard.js so it can be unit-tested (test-url-guard.mjs).
 
 // =============================================================================
 // HELPER — Call a backend Cloud Function / API
 // =============================================================================
 
 async function callCloudFunction(url, payload, timeoutMs = 25000) {
-  // Validate the URL before making any network request.
-  assertSafeUrl(url);
+  // Validate the URL, and what it resolves to, before any network request.
+  try {
+    await assertPublicUrl(url);
+  } catch (err) {
+    return { error: err.message };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, {
       method: "POST",
+      redirect: "error", // a redirect could point somewhere the guard never saw
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -765,25 +813,24 @@ async function executeGoapSearch(query, args) {
 
 // ADR-166 §6 Phase 1d + 2a — server-side tool gate.
 // Enforced HERE (not just in the autopilot handler) so /mcp, /mcp/:group,
-// autopilot, and any future path share ONE denial gate. Was the missing
-// link that made the disclosed unauthenticated-RCE chain reach shell.
-const DANGEROUS_TOOLS = Object.freeze(new Set([
-  "terminal_execute",
-  "ruflo__terminal_execute",
-  "devtools__terminal_execute",
-]));
-function isTerminalTool(name) {
-  return DANGEROUS_TOOLS.has(name) || /terminal_execute/i.test(name);
+// autopilot, and any future path share ONE denial gate. The decision is the
+// capability policy's (tool-policy.js): a built-in must be allowed by it, and a
+// backend tool must be in the policy-filtered list from getActiveTools(). A
+// tool it does not know is refused here, before any backend sees the call.
+function isToolPermitted(name) {
+  if (typeof name !== "string") return false;
+  if (BUILTIN_TOOL_DEFS.some(t => t.name === name)) return toolPolicy.allowsBuiltin(name);
+  return getActiveTools().some(t => t.name === name);
 }
-const MCP_ENABLE_TERMINAL = process.env.MCP_ENABLE_TERMINAL === "true";
 
 async function executeTool(name, args) {
-  // Deny dangerous tools unless the operator explicitly opted in.
-  // Enforced on every path (not just autopilot) — root cause of ADR-166 V2/V3.
-  if (isTerminalTool(name) && !MCP_ENABLE_TERMINAL) {
+  await waitForBackends();
+  // Deny every tool the capability policy does not allow, on every path.
+  // Root cause of ADR-166 V2/V3; the policy replaced a name-pattern check.
+  if (!isToolPermitted(name)) {
     return {
       error:
-        `Tool "${name}" is disabled by default. Set MCP_ENABLE_TERMINAL=true to allow.`,
+        `Tool "${name}" is not available. Unknown tools are denied, and tools that run commands, touch files or reach the network need the operator to allow that capability (MCP_ALLOW_CAPABILITIES).`,
       code: "TOOL_DISABLED",
     };
   }
@@ -872,6 +919,10 @@ const GROUP_DISPLAY_NAMES = {
 
 const app = express();
 app.use(express.json({ limit: "10mb" }));
+
+// Express 4 does not catch a rejected async handler; an uncaught rejection
+// exits the process and takes every tool offline. Route it to next() instead.
+const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 // ---------- MCP Streamable HTTP session (#2425 djimit) ----------
 // Streamable-HTTP clients (Codex/RMCP) send `DELETE /mcp` with an
@@ -973,6 +1024,7 @@ function createMcpHandler(groupName) {
             },
           });
         case "tools/list": {
+          await waitForBackends();
           const tools = getToolsForGroup(groupName);
           return res.json({ jsonrpc: "2.0", id, result: { tools } });
         }
@@ -1010,14 +1062,14 @@ function createMcpSseHandler(groupName) {
 
 // ---------- Register per-group endpoints ----------
 for (const groupName of Object.keys(TOOL_GROUPS)) {
-  app.post(`/mcp/${groupName}`, createMcpHandler(groupName));
+  app.post(`/mcp/${groupName}`, asyncRoute(createMcpHandler(groupName)));
   app.get(`/mcp/${groupName}`, createMcpSseHandler(groupName));
   // #2425 djimit — streamable-HTTP session cleanup
   app.delete(`/mcp/${groupName}`, (_, res) => res.sendStatus(204));
 }
 
 // ---------- Catch-all /mcp — serves ALL enabled tools (backwards-compatible) ----------
-app.post("/mcp", async (req, res) => {
+app.post("/mcp", asyncRoute(async (req, res) => {
   const { method, id, params } = req.body;
   try {
     switch (method) {
@@ -1031,6 +1083,7 @@ app.post("/mcp", async (req, res) => {
           },
         });
       case "tools/list": {
+        await waitForBackends();
         const activeTools = getActiveTools();
         return res.json({ jsonrpc: "2.0", id, result: { tools: [...BUILTIN_TOOLS, ...activeTools] } });
       }
@@ -1052,7 +1105,7 @@ app.post("/mcp", async (req, res) => {
     console.error(`MCP error [${method}]:`, err);
     return res.json({ jsonrpc: "2.0", id, error: { code: -32603, message: err.message } });
   }
-});
+}));
 
 app.get("/mcp", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
@@ -1401,7 +1454,6 @@ const AUTOPILOT_BLOCKED_PATTERNS = [
   /^security_delete/,
   /^browser_fill$/,
   /^browser_click$/,
-  /terminal_execute/,
 ];
 
 function isBlockedTool(name) {
@@ -1475,14 +1527,17 @@ async function handleAutopilot(req, res, provider, body) {
       break;
     }
 
-    const choice = aiResult.choices?.[0];
+    const choice = aiResult?.choices?.[0];
     if (!choice) {
       sendAutopilotEvent(res, { type: 'autopilot_error', error: 'No response from AI' });
       break;
     }
 
     // 2. Check for tool calls
-    const toolCalls = choice.message?.tool_calls;
+    const rawToolCalls = choice.message?.tool_calls;
+    const toolCalls = Array.isArray(rawToolCalls)
+      ? rawToolCalls.filter(tc => tc && typeof tc.function?.name === 'string')
+      : [];
 
     if (!toolCalls || toolCalls.length === 0) {
       // Final text response — send it
@@ -1631,7 +1686,16 @@ app.get('/autopilot/detail/:token', (req, res) => {
 // CHAT COMPLETIONS PROXY
 // =============================================================================
 
-app.post("/chat/completions", async (req, res) => {
+app.post("/chat/completions", asyncRoute(async (req, res) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    return res.status(400).json({ error: { message: "Request body must be a JSON object" } });
+  }
+  if (req.body.messages !== undefined && !Array.isArray(req.body.messages)) {
+    return res.status(400).json({ error: { message: "messages must be an array" } });
+  }
+  if (req.headers['x-autopilot'] === 'true' && !Array.isArray(req.body.messages)) {
+    return res.status(400).json({ error: { message: "autopilot requires a messages array" } });
+  }
   const model = req.body?.model;
   const providerName = resolveProvider(model);
   const provider = PROVIDER_ROUTES[providerName];
@@ -1714,7 +1778,7 @@ app.post("/chat/completions", async (req, res) => {
     console.error(`Proxy error [${providerName}/${model}]:`, err.message);
     res.status(502).json({ error: { message: `Upstream error: ${err.message}` } });
   }
-});
+}));
 
 // =============================================================================
 // MODELS & HEALTH
@@ -1788,11 +1852,12 @@ async function main() {
     // ADR-166 §6 — startup posture banner
     console.log(
       `[security] bind=${BIND_HOST} auth=${process.env.MCP_AUTH_TOKEN ? "bearer" : "off (local-only)"} ` +
-      `terminal=${MCP_ENABLE_TERMINAL ? "ENABLED (⚠ opt-in)" : "disabled"}`,
+      `capabilities=${toolPolicy.allowed.join(",")}`,
     );
-    if (MCP_ENABLE_TERMINAL) {
+    const risky = toolPolicy.allowed.filter(c => ["network", "file", "shell"].includes(c));
+    if (risky.length > 0) {
       console.warn(
-        "[security] WARNING: terminal_execute is enabled. This tool grants shell access " +
+        `[security] WARNING: ${risky.join(", ")} tools are enabled. They grant command, file or network access ` +
         "inside the bridge container to any client the auth layer accepts. Ensure " +
         "MCP_AUTH_TOKEN is set on any non-loopback bind. See ADR-166 §6 Phase 1d.",
       );
@@ -1802,8 +1867,20 @@ async function main() {
   const anyBackendNeeded = BACKEND_DEFS.some(isBackendNeeded);
   if (anyBackendNeeded) {
     console.log("Initializing MCP backends...");
-    await initBackends();
+    backendsReady = initBackends();
+    await backendsReady;
   }
 }
+
+// Errors from asyncRoute handlers land here: log, never echo internals.
+app.use((err, req, res, _next) => {
+  console.error("Route error:", req.method, req.path, err);
+  if (res.headersSent) return res.end();
+  res.status(err.status === 400 ? 400 : 500).json({ error: { message: err.status === 400 ? "Bad request" : "Internal error" } });
+});
+
+process.on("unhandledRejection", (err) => {
+  console.error("Unhandled rejection (bridge kept running):", err);
+});
 
 main().catch(err => { console.error("Fatal:", err); process.exit(1); });

@@ -1,6 +1,7 @@
 import type { CommandSpec, HookStream, PaneOpenArgs, ProcessRunResult, ProcessSpawnChunk, ProcessSpawnResult, Timer, UiBlitArgs } from 'claude-code'
 
-import type { ReaderFs } from './data/files'
+import type { ConnectedReply } from './data/connected-mcp'
+import type { WriterFs } from './data/write-via'
 import type { ToastLevel } from './toast-policy'
 import type { RufloRoute, RufloSnapshot } from '../types'
 
@@ -13,7 +14,7 @@ export type OpenResult = { isPlaced: boolean; reason?: string } | void
  * removed the affordance, a policy mod said no): every caller catches, and a refusal is a missing fact, never a crash.
  */
 export type Host = {
-  fs: ReaderFs
+  fs: WriterFs
   every: (ms: number, fn: () => void) => Timer
   after: (ms: number, fn: () => void) => Timer
   storeGet: (key: string) => Promise<unknown>
@@ -36,6 +37,11 @@ export type Host = {
   panes: () => Promise<readonly { id: string; isShown: boolean; isFocused: boolean }[]>
   registerCommand: (spec: CommandSpec) => Promise<unknown>
   run: (argv: readonly string[], timeoutMs: number, stdin?: string) => Promise<ProcessRunResult>
+  /** Connected, permission-checked Ruflo tools. No CLI or disk fallback on a missing connection. */
+  sharedRuflo?: (tool: string, args: Record<string, unknown>) => Promise<ConnectedReply>
+  sharedToolName?: (tool: string) => string | undefined
+  /** Prepare from the host tick that actually submits the prompt. */
+  submitSharedPrompt?: (prepare: () => Promise<string>) => Promise<void>
   /** Starts a command and streams what it writes; `input` goes to its stdin, which is then closed. */
   spawn: (argv: readonly string[], input?: string) => HookStream<ProcessSpawnChunk, ProcessSpawnResult>
   usage: () => Promise<{ costUsd?: number; contextPercent?: number }>
@@ -44,6 +50,8 @@ export type Host = {
   settings: () => Promise<unknown>
   home: () => Promise<string | undefined>
   configDir: () => Promise<string | undefined>
+  /** One environment variable of the engine's process, or undefined when unset. Windows has no `printenv`, so a key is read through this there. */
+  env?: (name: string) => Promise<string | undefined>
   /** This plugin's folder: where its own files (the command catalog) are. */
   pluginRoot: string
   rufloSnapshot: () => Promise<RufloSnapshot>

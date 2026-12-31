@@ -105,10 +105,12 @@ describe('listEntries includeEmbedding (sql.js path, fixture store)', () => {
     await run({ embeddings: true, format: 'table' });
     spy.mockRestore();
 
-    const [without, withVec] = printed as { embeddingQ8?: { dims: number } }[][];
+    const [without, withVec] = printed as { embeddingQ8?: { dims: number }; content?: string }[][];
 
     expect(without?.every(e => e.embeddingQ8 === undefined)).toBe(true);
+    expect(without?.[0]?.content).toBeUndefined();
     expect(withVec?.[0]?.embeddingQ8?.dims).toBeGreaterThan(1);
+    expect(withVec?.[0]?.content).toBe('some value');
     expect(printed).toHaveLength(2);
   });
 });

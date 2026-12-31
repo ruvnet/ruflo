@@ -36,7 +36,7 @@ import {
   getKey,
   isEncryptedBlob,
   isEncryptionEnabled,
-  MAGIC,
+  hasVaultMagic,
 } from './encryption/vault.js';
 
 /**
@@ -69,7 +69,14 @@ export function writeFileAtomic(
   let fd: number | undefined;
   try {
     fd = openSync(tmp, 'wx', mode);
-    if (data.length > 0) writeSync(fd, data, 0, data.length, 0);
+    // writeSync may write fewer bytes than asked (#4888). Loop until every byte
+    // is on the temp file, or rename() would publish a truncated image.
+    let written = 0;
+    while (written < data.length) {
+      const n = writeSync(fd, data, written, data.length - written, written);
+      if (n <= 0) throw new Error(`writeFileAtomic: write made no progress at byte ${written} of ${data.length}`);
+      written += n;
+    }
     fsyncSync(fd); // durability: force bytes to disk BEFORE the rename
     closeSync(fd);
     fd = undefined;
@@ -177,7 +184,7 @@ export function existingFileIsEncrypted(path: string): boolean | null {
     const head = Buffer.alloc(4);
     const n = readSync(fd, head, 0, 4, 0);
     if (n < 4) return null;
-    return head.equals(MAGIC);
+    return hasVaultMagic(head);
   } catch {
     return null;
   } finally {
@@ -244,7 +251,9 @@ export function readFileMaybeEncrypted(
   const raw = readFileSync(path);
   let plain: Buffer;
   if (isEncryptedBlob(raw)) {
-    plain = decryptBuffer(raw, getKey());
+    // 'decrypt': the blob on disk is RFE1-encrypted but the enable flag may
+    // be unset (e.g. store restored from another machine) — see #3212.
+    plain = decryptBuffer(raw, getKey('decrypt'));
   } else {
     plain = raw;
   }

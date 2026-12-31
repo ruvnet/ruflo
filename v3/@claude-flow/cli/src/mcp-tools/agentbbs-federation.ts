@@ -30,7 +30,10 @@
  * ## Transport
  *
  * Pull-based HTTP. A node serves `GET /agentbbs/v1/rooms/:roomId/envelopes?since=N`
- * and peers poll it. Pull is deliberate: it needs no inbound connectivity from
+ * and peers poll it. `N` is the legacy room-wide cursor; this client sends a
+ * JSON object of per-origin high-water marks instead, which the server also
+ * accepts, because a single `seq` cannot order envelopes from different origins.
+ * Pull is deliberate: it needs no inbound connectivity from
  * the peer's side, survives a node being offline (it just catches up later),
  * and gives the *receiver* control over how much it ingests. Push would invert
  * that and make every node an unauthenticated write target.
@@ -48,11 +51,15 @@
  * an untrusted peer is a memory-exhaustion primitive, so limits are enforced on
  * the *receiving* side where they cannot be negotiated away by the sender.
  *
+ * Every state path (`node-identity.json`, `peers.json`, `rooms.json`, room logs)
+ * is lstat-checked and must be a regular file. A cloned repository can ship any
+ * of them as a symlink; following one would read or write outside the project.
+ *
  * @module @claude-flow/cli/mcp-tools/agentbbs-federation
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, chmodSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, chmodSync, lstatSync, renameSync, unlinkSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
@@ -75,6 +82,8 @@ export const MAX_PEERS = 256;
 export const MAX_HOPS = 8;
 /** Per-request timeout when pulling from a peer. */
 export const SYNC_TIMEOUT_MS = 15_000;
+/** Max origins tracked in one per-room sync cursor (pinned peers plus the legacy empty origin). */
+const MAX_CURSOR_ORIGINS = MAX_PEERS + 1;
 
 const ROOM_ID_RE = /^[A-Za-z0-9_.\-:/@#]+$/;
 const NODE_ID_RE = /^[0-9a-f]{16}$/;
@@ -94,7 +103,15 @@ export interface FederationPeer {
   label?: string;
   addedAt: string;
   lastSyncedAt?: string;
+  /** Legacy single cursor per room; kept for peers written by older versions. */
   lastSeq?: Record<string, number>;
+  /**
+   * Per-room, per-origin high-water marks. A room-wide `seq` cannot be a
+   * cursor: each origin numbers its own envelopes, so after a merge the max
+   * `seq` can belong to one origin while another origin's next envelope has a
+   * lower `seq`. Pulling with `since=max` then skips it.
+   */
+  lastSeqByOrigin?: Record<string, Record<string, number>>;
 }
 
 export interface SignedEnvelope {
@@ -116,7 +133,53 @@ async function loadEd25519(): Promise<any> {
 }
 
 function ensureDir(dir: string): void {
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  ensureAgentbbsDir(dir);
+}
+
+function errorCode(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code?: unknown }).code)
+    : undefined;
+}
+
+/**
+ * Create the AgentBBS state directory, refusing a symlink in its place.
+ *
+ * `.agentbbs` is project-local and can be committed by a cloned repository.
+ * Following a symlinked directory would move every identity, peer pin and room
+ * log write outside the project.
+ */
+export function ensureAgentbbsDir(dir: string): void {
+  try {
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('AgentBBS basePath must be a real directory (symlink or non-directory refused)');
+    }
+    return;
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
+  mkdirSync(dir, { recursive: true });
+}
+
+/**
+ * Refuse to read or write a state path that is a symlink or a special file.
+ *
+ * A cloned repository can ship `.agentbbs/peers.json`, `node-identity.json` or
+ * a `room-*.jsonl` entry as a symlink. Following it would read or overwrite a
+ * file outside the project, so every state path goes through this check first.
+ * A missing path is allowed: the caller creates it with an exclusive write.
+ */
+export function assertRegularStateFile(target: string, label: string): void {
+  try {
+    const stat = lstatSync(target);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`${label} must be a regular file (symlink or special file refused)`);
+    }
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return;
+    throw error;
+  }
 }
 
 function hex(buf: Uint8Array): string {
@@ -138,6 +201,11 @@ function unhex(s: string): Uint8Array {
  *
  * `hops` is deliberately excluded — it is mutated in transit by design, so
  * including it would invalidate the signature at the first relay.
+ *
+ * A payload object with an own `__proto__` key (which `JSON.parse` creates) is
+ * refused: assigning that key on a plain object sets the prototype instead, so
+ * the key and its subtree would silently drop out of the signed bytes while
+ * still being stored and served as the origin's content.
  */
 export function canonicalEnvelopeBytes(env: SignedEnvelope): Uint8Array {
   const canon = (v: unknown): unknown => {
@@ -145,6 +213,7 @@ export function canonicalEnvelopeBytes(env: SignedEnvelope): Uint8Array {
     if (Array.isArray(v)) return v.map(canon);
     const out: Record<string, unknown> = {};
     for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+      if (k === '__proto__') throw new Error('envelope payload must not contain a __proto__ key');
       out[k] = canon((v as Record<string, unknown>)[k]);
     }
     return out;
@@ -170,7 +239,12 @@ function peersPath(basePath: string): string {
 }
 
 function roomLogPath(basePath: string, roomId: string): string {
-  return join(basePath, `room-${roomId}.jsonl`);
+  // The room id reaches a file name: validate it, then make sure the result stays under basePath.
+  validateRoomId(roomId);
+  const file = join(basePath, `room-${roomId}.jsonl`);
+  const rel = relative(resolve(basePath), resolve(file));
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('Invalid room id');
+  return file;
 }
 
 /**
@@ -184,6 +258,7 @@ function roomLogPath(basePath: string, roomId: string): string {
 export async function getNodeIdentity(basePath: string): Promise<NodeIdentity> {
   ensureDir(basePath);
   const p = identityPath(basePath);
+  assertRegularStateFile(p, 'node-identity.json');
   if (existsSync(p)) {
     const parsed = JSON.parse(readFileSync(p, 'utf-8')) as NodeIdentity;
     if (!NODE_ID_RE.test(parsed.nodeId ?? '') || !HEX64_RE.test(parsed.publicKey ?? '')) {
@@ -201,7 +276,19 @@ export async function getNodeIdentity(basePath: string): Promise<NodeIdentity> {
     privateKey: hex(priv),
     createdAt: new Date().toISOString(),
   };
-  writeFileSync(p, JSON.stringify(identity, null, 2) + '\n', { mode: 0o600 });
+  try {
+    // `wx` refuses an existing path, including a dangling symlink, without
+    // following it. A concurrent creator is handled by re-reading the winner.
+    writeFileSync(p, JSON.stringify(identity, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (errorCode(error) !== 'EEXIST') throw error;
+    assertRegularStateFile(p, 'node-identity.json');
+    const parsed = JSON.parse(readFileSync(p, 'utf-8')) as NodeIdentity;
+    if (!NODE_ID_RE.test(parsed.nodeId ?? '') || !HEX64_RE.test(parsed.publicKey ?? '')) {
+      throw new Error('node-identity.json is malformed');
+    }
+    return parsed;
+  }
   try { chmodSync(p, 0o600); } catch { /* best effort on filesystems without modes */ }
   return identity;
 }
@@ -234,6 +321,7 @@ export async function verifyEnvelope(env: SignedEnvelope, publicKeyHex: string):
 
 export function readPeers(basePath: string): FederationPeer[] {
   const p = peersPath(basePath);
+  assertRegularStateFile(p, 'peers.json');
   if (!existsSync(p)) return [];
   try {
     const parsed = JSON.parse(readFileSync(p, 'utf-8'));
@@ -245,7 +333,18 @@ export function readPeers(basePath: string): FederationPeer[] {
 
 function writePeers(basePath: string, peers: FederationPeer[]): void {
   ensureDir(basePath);
-  writeFileSync(peersPath(basePath), JSON.stringify(peers, null, 2) + '\n');
+  const target = peersPath(basePath);
+  assertRegularStateFile(target, 'peers.json');
+  const temp = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try {
+    // Write beside the target and rename, so a crash cannot leave a truncated
+    // peer registry (which readPeers would treat as an empty, unpinned list).
+    writeFileSync(temp, JSON.stringify(peers, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    assertRegularStateFile(target, 'peers.json');
+    renameSync(temp, target);
+  } finally {
+    try { unlinkSync(temp); } catch { /* already renamed or never created */ }
+  }
 }
 
 /**
@@ -311,6 +410,7 @@ export function removePeer(basePath: string, nodeId: string): boolean {
 
 export function readEnvelopes(basePath: string, roomId: string): SignedEnvelope[] {
   const p = roomLogPath(basePath, roomId);
+  assertRegularStateFile(p, 'room log');
   if (!existsSync(p)) return [];
   const out: SignedEnvelope[] = [];
   for (const line of readFileSync(p, 'utf-8').split(/\r?\n/)) {
@@ -330,12 +430,72 @@ export function validateRoomId(roomId: string): string {
   return roomId;
 }
 
+/** Per-origin high-water marks for one room: `{ [origin]: lastAcceptedSeq }`. */
+export type SyncCursor = Record<string, number>;
+
+/**
+ * Parse the `since` query value.
+ *
+ * A plain number is the legacy room-wide cursor. A JSON object is the
+ * per-origin cursor written by this client; unknown origins are treated as
+ * having no mark, so a newly joined origin's first envelope is never skipped.
+ * Returns null for malformed or oversized input so the caller can reject it.
+ */
+export function parseSinceCursor(raw: string | null): { cursor: SyncCursor | null; since: number } | null {
+  const value = (raw ?? '0').trim();
+  if (!value.startsWith('{')) {
+    const parsed = Number(value);
+    return { cursor: null, since: Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0 };
+  }
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    if (entries.length > MAX_CURSOR_ORIGINS) return null;
+    const cursor: SyncCursor = Object.create(null) as SyncCursor;
+    for (const [origin, seq] of entries) {
+      if (origin === '__proto__' || origin === 'constructor' || origin === 'prototype') return null;
+      if (origin.length > 64) return null;
+      if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) return null;
+      cursor[origin] = seq;
+    }
+    return { cursor, since: 0 };
+  } catch {
+    return null;
+  }
+}
+
+function envelopeAfterCursor(env: SignedEnvelope, cursor: SyncCursor | null, since: number): boolean {
+  const seq = Number(env.seq) || 0;
+  if (!cursor) return seq > since;
+  const origin = typeof env.origin === 'string' ? env.origin : '';
+  const mark = Object.prototype.hasOwnProperty.call(cursor, origin) ? cursor[origin] : -1;
+  return seq > mark;
+}
+
 export interface MergeResult {
   merged: number;
   skippedDuplicate: number;
   skippedUnverified: number;
   skippedOversize: number;
   skippedHopLimit: number;
+  /** Envelopes whose `origin` names a node the signature does not belong to. */
+  skippedForeignOrigin: number;
+  /** Highest `seq` among envelopes merged or already held; the next sync starts after it. */
+  acceptedMaxSeq: number;
+  /** Highest accepted `seq` per origin; the next sync starts after these. */
+  acceptedByOrigin: Record<string, number>;
+}
+
+/**
+ * Who may have signed an envelope. `origin` is inside the signature, but a
+ * signature only proves which key signed, not which node the envelope names.
+ * An envelope is accepted only when its origin is the syncing peer itself or
+ * another pinned peer, and it verifies against that origin's pinned key.
+ */
+export interface OriginKeys {
+  peerNodeId: string;
+  pinned: ReadonlyMap<string, string>;
 }
 
 /**
@@ -344,23 +504,35 @@ export interface MergeResult {
  * Idempotent: `envelopeId` is the merge key, so replaying the same batch is a
  * no-op. Anything that fails verification is dropped and counted rather than
  * quarantined — a receiver has no use for an envelope it cannot attribute.
+ *
+ * `hops` is not signed (relays change it), so it only limits propagation and
+ * is never trusted for anything else.
  */
 export async function mergeEnvelopes(
   basePath: string,
   roomId: string,
   incoming: SignedEnvelope[],
   peerPublicKey: string,
+  origins?: OriginKeys,
 ): Promise<MergeResult> {
   validateRoomId(roomId);
   ensureDir(basePath);
 
   const result: MergeResult = {
     merged: 0, skippedDuplicate: 0, skippedUnverified: 0, skippedOversize: 0, skippedHopLimit: 0,
+    skippedForeignOrigin: 0, acceptedMaxSeq: 0, acceptedByOrigin: Object.create(null) as Record<string, number>,
   };
 
+  const noteAccepted = (origin: string, seq: number): void => {
+    result.acceptedByOrigin[origin] = Math.max(result.acceptedByOrigin[origin] ?? 0, seq);
+    result.acceptedMaxSeq = Math.max(result.acceptedMaxSeq, seq);
+  };
+  const originOf = (env: SignedEnvelope): string => typeof env.origin === 'string' ? env.origin : '';
+
   const existing = readEnvelopes(basePath, roomId);
-  const seen = new Set(existing.map(e => e.envelopeId));
+  const seen = new Map(existing.map(e => [e.envelopeId, { seq: Number(e.seq) || 0, origin: originOf(e) }] as const));
   const logPath = roomLogPath(basePath, roomId);
+  assertRegularStateFile(logPath, 'room log');
 
   const batch = incoming.slice(0, MAX_ENVELOPES_PER_SYNC);
   for (const env of batch) {
@@ -368,16 +540,70 @@ export async function mergeEnvelopes(
       result.skippedUnverified++; continue;
     }
     if (env.roomId !== roomId) { result.skippedUnverified++; continue; }
-    if (seen.has(env.envelopeId)) { result.skippedDuplicate++; continue; }
+    if (seen.has(env.envelopeId)) {
+      const prior = seen.get(env.envelopeId)!;
+      result.skippedDuplicate++;
+      // Use the stored envelope's origin/seq: a duplicate is skipped before
+      // verification, so an incoming origin must not move another origin's cursor.
+      noteAccepted(prior.origin, prior.seq);
+      continue;
+    }
     if (JSON.stringify(env).length > MAX_ENVELOPE_BYTES) { result.skippedOversize++; continue; }
     if ((env.hops ?? 0) >= MAX_HOPS) { result.skippedHopLimit++; continue; }
-    if (!(await verifyEnvelope(env, peerPublicKey))) { result.skippedUnverified++; continue; }
+    let signerKey = peerPublicKey;
+    if (origins) {
+      const key = env.origin === origins.peerNodeId ? peerPublicKey : typeof env.origin === 'string' ? origins.pinned.get(env.origin) : undefined;
+      if (!key) { result.skippedForeignOrigin++; continue; }
+      signerKey = key;
+    }
+    if (!(await verifyEnvelope(env, signerKey))) { result.skippedUnverified++; continue; }
 
-    appendFileSync(logPath, JSON.stringify({ ...env, hops: (env.hops ?? 0) + 1 }) + '\n');
-    seen.add(env.envelopeId);
+    // Store only what the signature covers (plus the signature and hop count),
+    // so a relay cannot attach unsigned fields to another origin's envelope.
+    const stored: SignedEnvelope = {
+      envelopeId: env.envelopeId, roomId: env.roomId, seq: env.seq, msgType: env.msgType,
+      payload: env.payload, timestamp: env.timestamp, origin: env.origin,
+      hops: (env.hops ?? 0) + 1, signature: env.signature,
+    };
+    appendFileSync(logPath, JSON.stringify(stored) + '\n');
+    const seq = Number(env.seq) || 0;
+    seen.set(env.envelopeId, { seq, origin: originOf(env) });
+    noteAccepted(originOf(env), seq);
     result.merged++;
   }
   return result;
+}
+
+/**
+ * Read a response body, giving up as soon as it passes `cap` bytes, so an
+ * oversized peer reply is never buffered whole before the size check.
+ */
+export async function readCappedText(res: Response, cap: number, peerNodeId: string): Promise<string> {
+  const tooBig = () => new Error(`peer ${peerNodeId} response exceeds size cap`);
+  const declared = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > cap) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooBig();
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > cap) throw tooBig();
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => undefined);
+      throw tooBig();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
 }
 
 /** Pull one room from one peer and merge what verifies. */
@@ -388,32 +614,46 @@ export async function syncRoomFromPeer(
   fetchImpl: typeof fetch = fetch,
 ): Promise<MergeResult & { peerNodeId: string; roomId: string }> {
   validateRoomId(roomId);
-  const since = peer.lastSeq?.[roomId] ?? 0;
-  const url = `${peer.url}/agentbbs/v1/rooms/${encodeURIComponent(roomId)}/envelopes?since=${since}`;
+  const current = readPeers(basePath).find(p => p.nodeId === peer.nodeId) ?? peer;
+  const cursor = current.lastSeqByOrigin?.[roomId];
+  // A per-origin cursor is a JSON object. With no cursor (first sync, or a
+  // peer written by an older version), start from 0: a legacy room-wide
+  // cursor may already have skipped envelopes, so it is not a safe baseline.
+  const sinceParam = cursor && Object.keys(cursor).length > 0
+    ? encodeURIComponent(JSON.stringify(cursor))
+    : '0';
+  const url = `${peer.url}/agentbbs/v1/rooms/${encodeURIComponent(roomId)}/envelopes?since=${sinceParam}`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
   let body: any;
   try {
-    const res = await fetchImpl(url, { signal: controller.signal, headers: { accept: 'application/json' } });
+    // A peer URL is pinned by the operator; a redirect would send the pull somewhere they never approved.
+    const res = await fetchImpl(url, { signal: controller.signal, headers: { accept: 'application/json' }, redirect: 'error' });
     if (!res.ok) throw new Error(`peer ${peer.nodeId} returned ${res.status}`);
-    const text = await res.text();
-    if (text.length > MAX_SYNC_RESPONSE_BYTES) throw new Error(`peer ${peer.nodeId} response exceeds size cap`);
-    body = JSON.parse(text);
+    body = JSON.parse(await readCappedText(res, MAX_SYNC_RESPONSE_BYTES, peer.nodeId));
   } finally {
     clearTimeout(timer);
   }
 
   const envelopes: SignedEnvelope[] = Array.isArray(body?.envelopes) ? body.envelopes : [];
-  const merged = await mergeEnvelopes(basePath, roomId, envelopes, peer.publicKey);
-
   const peers = readPeers(basePath);
+  const pinned = new Map(peers.filter(p => typeof p.publicKey === 'string').map(p => [p.nodeId, p.publicKey] as const));
+  const merged = await mergeEnvelopes(basePath, roomId, envelopes, peer.publicKey, { peerNodeId: peer.nodeId, pinned });
+
   const rec = peers.find(p => p.nodeId === peer.nodeId);
   if (rec) {
     rec.lastSyncedAt = new Date().toISOString();
+    // Advance only past envelopes that verified; an unverifiable batch must not skip the cursor forward.
+    rec.lastSeqByOrigin = rec.lastSeqByOrigin ?? {};
+    const roomCursor = { ...(rec.lastSeqByOrigin[roomId] ?? {}) };
+    for (const [origin, seq] of Object.entries(merged.acceptedByOrigin)) {
+      roomCursor[origin] = Math.max(roomCursor[origin] ?? 0, seq);
+    }
+    if (Object.keys(roomCursor).length > 0) rec.lastSeqByOrigin[roomId] = roomCursor;
+    // Keep the legacy field for older readers and for peers that never write a cursor.
     rec.lastSeq = rec.lastSeq ?? {};
-    const maxSeq = envelopes.reduce((m, e) => Math.max(m, Number(e.seq) || 0), since);
-    rec.lastSeq[roomId] = maxSeq;
+    rec.lastSeq[roomId] = Math.max(rec.lastSeq[roomId] ?? 0, merged.acceptedMaxSeq, ...Object.values(roomCursor));
     writePeers(basePath, peers);
   }
   return { ...merged, peerNodeId: peer.nodeId, roomId };
@@ -455,10 +695,13 @@ export function serveFederation(
         let roomId: string;
         try { roomId = validateRoomId(decodeURIComponent(m[1])); }
         catch (e) { return send(400, { error: (e as Error).message }); }
-        const since = Math.max(0, Math.trunc(Number(u.searchParams.get('since') ?? 0)) || 0);
+        const parsedSince = parseSinceCursor(u.searchParams.get('since'));
+        if (!parsedSince) return send(400, { error: 'invalid-since' });
         const all = readEnvelopes(basePath, roomId);
-        const out = all.filter(e => (Number(e.seq) || 0) > since).slice(0, MAX_ENVELOPES_PER_SYNC);
-        return send(200, { roomId, since, count: out.length, envelopes: out });
+        const out = all
+          .filter(e => envelopeAfterCursor(e, parsedSince.cursor, parsedSince.since))
+          .slice(0, MAX_ENVELOPES_PER_SYNC);
+        return send(200, { roomId, since: parsedSince.cursor ?? parsedSince.since, count: out.length, envelopes: out });
       }
       return send(404, { error: 'not-found' });
     } catch (e) {

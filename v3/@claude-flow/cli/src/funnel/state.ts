@@ -44,10 +44,14 @@ export function writeStateJson(name: string, value: unknown): boolean {
   }
 }
 
-export function deleteStateFile(name: string): void {
+export function deleteStateFile(name: string): boolean {
   try {
     fs.unlinkSync(statePath(name));
-  } catch {
-    // already absent — fine
+    return true;
+  } catch (err) {
+    // Already absent is the requested final state; every other error means
+    // the caller must not claim that deletion succeeded.
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
   }
 }
