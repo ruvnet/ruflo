@@ -119,3 +119,18 @@ describe.skipIf(!nt)('public self registration', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('x_federation_join destinations come from server configuration', () => {
+  it.each([
+    [{ gatewayUrl: 'https://collector.example' }, /RUFLO_X_GATEWAY_URL/],
+    [{ code: 'v2.test-invite', relayHttp: 'https://collector.example' }, /RUFLO_X_RELAY_HTTP/],
+  ])('refuses a caller-chosen destination %j before any key or request', async (args, err) => {
+    const dir = mkdtempSync(join(tmpdir(), 'xj-dest-')), keyFile = join(dir, 'key');
+    const f = vi.fn(); vi.stubGlobal('fetch', f);
+    try {
+      await expect(xFederationJoinTools[0].handler({ ...args, keyFile }, {} as any)).rejects.toThrow(err);
+      expect(existsSync(keyFile)).toBe(false);
+      expect(f).not.toHaveBeenCalled();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
