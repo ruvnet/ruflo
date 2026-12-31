@@ -1478,6 +1478,58 @@ export function resolveBridgeSearchWindow(env: NodeJS.ProcessEnv = process.env):
   return Math.min(100000, Math.max(100, n));
 }
 
+/**
+ * Parsed row embeddings kept between searches in a long-lived process (the MCP
+ * server). Parsing every row's JSON vector dominated a search: 10k 384-dim rows
+ * took about 214 ms to parse and score, against about 6 ms on cached arrays.
+ *
+ * Other processes write the same database, and some writers keep updated_at
+ * (INSERT OR REPLACE with a supplied timestamp, the init self-check), so a cached
+ * vector is reused only when the row's current embedding text matches its
+ * signature: updated_at, the text length, and every 97th character plus the
+ * last. Re-embedding rewrites nearly every digit, so a changed vector always
+ * misses. Values are Float64Array copies of the parsed numbers, so scores are
+ * identical to parsing. Each search rebuilds the map from the rows it read,
+ * which drops deleted rows and rows outside the window.
+ */
+const EMBEDDING_CACHE_MAX_ROWS = 20000;
+const EMBEDDING_SIGNATURE_STRIDE = 97;
+type CachedEmbedding = { sig: string; vec: Float64Array };
+const embeddingCaches = new Map<string, Map<string, CachedEmbedding>>();
+let embeddingParses = 0;
+
+/** Test hook: how many embedding JSON strings searches have parsed in this process. */
+export function bridgeEmbeddingParseCount(): number { return embeddingParses; }
+
+function embeddingSignature(updatedAt: unknown, json: string): string {
+  let sig = `${String(updatedAt)}:${json.length}:`;
+  for (let i = 0; i < json.length; i += EMBEDDING_SIGNATURE_STRIDE) sig += json[i];
+  return sig + json[json.length - 1];
+}
+
+function cachedEmbedding(
+  prev: Map<string, CachedEmbedding> | undefined,
+  next: Map<string, CachedEmbedding> | null,
+  id: string,
+  updatedAt: unknown,
+  json: string,
+): Float64Array | null {
+  const sig = embeddingSignature(updatedAt, json);
+  const hit = prev?.get(id);
+  if (hit && hit.sig === sig) { next?.set(id, hit); return hit.vec; }
+  let vec: Float64Array;
+  try {
+    embeddingParses++;
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return null;
+    vec = Float64Array.from(parsed as number[]);
+  } catch {
+    return null;
+  }
+  next?.set(id, { sig, vec });
+  return vec;
+}
+
 export async function bridgeSearchEntries(options: {
   query: string;
   namespace?: string;
@@ -1549,7 +1601,7 @@ export async function bridgeSearchEntries(options: {
       // most relevant — rows never reach scoring at all. bridgeListEntries()
       // already orders by updated_at DESC for the same reason; mirror it here.
       const stmt = ctx.db.prepare(`
-        SELECT id, key, namespace, content, embedding, provenance_type
+        SELECT id, key, namespace, content, embedding, provenance_type, updated_at
         FROM memory_entries
         WHERE ${liveMemoryRowSql()} ${whereExtra}
         ORDER BY updated_at DESC
@@ -1570,6 +1622,10 @@ export async function bridgeSearchEntries(options: {
 
     const results: { id: string; key: string; content: string; score: number; namespace: string; provenance?: string; provenanceType?: string }[] = [];
 
+    const cacheKey = options.dbPath ?? '';
+    const prevEmbeddings = embeddingCaches.get(cacheKey);
+    const nextEmbeddings = rows.length <= EMBEDDING_CACHE_MAX_ROWS ? new Map<string, CachedEmbedding>() : null;
+
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const doc = docs[i];
@@ -1578,12 +1634,8 @@ export async function bridgeSearchEntries(options: {
 
       // Semantic scoring via cosine similarity
       if (queryEmbedding && row.embedding) {
-        try {
-          const embedding = JSON.parse(row.embedding) as number[];
-          semanticScore = cosineSim(queryEmbedding, embedding);
-        } catch {
-          // Invalid embedding
-        }
+        const embedding = cachedEmbedding(prevEmbeddings, nextEmbeddings, String(row.id), row.updated_at, String(row.embedding));
+        if (embedding) semanticScore = cosineSim(queryEmbedding, embedding);
       }
 
       // Phase 2: BM25 keyword scoring (replaces String.includes fallback)
@@ -1635,6 +1687,10 @@ export async function bridgeSearchEntries(options: {
       }
     }
 
+    if (queryEmbedding) {
+      if (nextEmbeddings) embeddingCaches.set(cacheKey, nextEmbeddings);
+      else embeddingCaches.delete(cacheKey);
+    }
     results.sort((a, b) => b.score - a.score);
 
     return {
@@ -2644,6 +2700,7 @@ export function shutdownBridge(): Promise<void> {
     }
     registryInstances.clear();
     registryPromises.clear();
+    embeddingCaches.clear();
     testRegistryOverride = null;
     bridgeFailureReasons.clear();
     if (persistFailure) throw persistFailure;
@@ -4393,7 +4450,7 @@ export async function bridgeCountEmbeddings(options?: {
 
 // ===== Utility =====
 
-function cosineSim(a: number[], b: number[]): number {
+function cosineSim(a: ArrayLike<number>, b: ArrayLike<number>): number {
   if (!a || !b || a.length === 0 || b.length === 0) return 0;
   const len = Math.min(a.length, b.length);
   let dot = 0, normA = 0, normB = 0;
