@@ -21,7 +21,8 @@ Implementation: [`scripts/session.mjs`](../../scripts/session.mjs).
 
 1. Resolve session jsonl: `--session-id <id>` (scans `~/.claude/projects/*/`)
    or `--latest` (default; picks most-recently-modified jsonl).
-2. Parse all assistant messages with `usage` blocks.
+2. Parse all assistant messages with `usage` blocks, those of its sub-agents
+   (`<session>/subagents/`) included.
 3. Cost each message via shared PRICING (`_prices.mjs`).
 4. Sort descending by `cost_usd`, surface top-N (default 20).
 5. Compute p50/p90/p99 of message costs for in-session percentile context.
@@ -53,7 +54,8 @@ cost anomaly --alert-on-outliers 1 || cost anomaly  # see which session-ids
 # Step 2: drill into the flagged session
 cost session --session-id <flagged-id> --top 10
 
-# Step 3: open that jsonl at the timestamp the top message reports,
+# Step 3: open that jsonl (or, for a sub-agent, its file in <session>/subagents/)
+# at the timestamp the top message reports,
 # inspect the prompt + tool calls
 ```
 

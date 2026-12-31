@@ -37,3 +37,40 @@ test('ws proxy releases each connection slot exactly once (#4752)', async () => 
     wss.close(); server.close(); relay.close();
   }
 });
+
+test('a client that leaves while the relay connects frees its slot and the relay socket', async () => {
+  const { createConnection } = await import('node:net');
+  // Relay that takes 300 ms to finish each handshake, and counts open sockets.
+  const relayHttp = createServer();
+  const relayWss = new WebSocketServer({ noServer: true });
+  let relayOpen = 0;
+  relayHttp.on('upgrade', (req, sock, head) => {
+    setTimeout(() => {
+      if (sock.destroyed) return;
+      relayWss.handleUpgrade(req, sock, head, (ws) => { relayOpen++; ws.once('close', () => { relayOpen--; }); });
+    }, 300);
+  });
+  const relayPort = await listen(relayHttp);
+  const server = createServer();
+  const wss = attachWsProxy(server, `ws://127.0.0.1:${relayPort}`);
+  const port = await listen(server);
+  const before = activeConnections();
+  try {
+    for (let i = 0; i < 20; i++) {
+      const s = createConnection(port, '127.0.0.1', () => {
+        s.write('GET /relay HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+          + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+        setTimeout(() => s.destroy(), 50);
+      });
+      s.on('error', () => {});
+    }
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(activeConnections(), before, 'every pending slot is released');
+    assert.equal(relayOpen, 0, 'no relay connection outlives its client');
+  } finally {
+    // Force-close anything left over so a regression fails the assertion instead of hanging.
+    for (const ws of relayWss.clients) ws.terminate();
+    wss.close(); server.close(); relayHttp.close();
+    server.closeAllConnections(); relayHttp.closeAllConnections();
+  }
+});

@@ -433,7 +433,28 @@ function memoryCandidates() {
     { source: 'cli-package', label: `@claude-flow/cli dependencies from ${MODULE_ROOT}`, find: () => memoryFromCliPackage(MODULE_ROOT) },
     { source: 'cli-package', label: `@claude-flow/cli dependencies from ${__dirname}`, find: () => memoryFromCliPackage(__dirname) },
   );
+  // #5535: a CLI installed globally (npm i -g ruflo) is outside every path above
+  // when a fresh worktree has no usable sidecar. Look in the global prefix of the
+  // node running this hook, and in an explicit NPM_CONFIG_PREFIX. The npx cache
+  // is still not scanned (#4922).
+  for (const dir of globalModuleRoots()) {
+    list.push({ source: 'global-cli', label: `@claude-flow/cli dependencies from global prefix ${dir}`, find: () => memoryFromCliPackage(dir) });
+  }
   return list;
+}
+
+/** Directories whose node_modules hold globally installed packages: an explicit prefix first, then node's own. */
+function globalModuleRoots() {
+  const roots = [];
+  const add = (prefix) => {
+    if (!prefix) return;
+    const dir = process.platform === 'win32' ? resolve(prefix) : join(resolve(prefix), 'lib');
+    if (!roots.includes(dir)) roots.push(dir);
+  };
+  add(process.env.NPM_CONFIG_PREFIX || process.env.npm_config_prefix);
+  // The prefix of the node binary running this hook: <prefix>/bin/node on POSIX, <prefix>\node.exe on Windows.
+  add(process.platform === 'win32' ? dirname(process.execPath) : dirname(dirname(process.execPath)));
+  return roots;
 }
 
 function memoryPackageVersion(distPath) {

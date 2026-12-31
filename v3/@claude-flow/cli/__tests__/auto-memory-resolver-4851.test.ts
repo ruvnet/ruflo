@@ -65,9 +65,12 @@ function project(source: string) {
   return { root, dir, home, hook, sidecar: join(dir, '.claude-flow', 'memory-package.json') };
 }
 
-function run(hook: string, cwd: string, home: string, cmd: string) {
+function run(hook: string, cwd: string, home: string, cmd: string, extra: NodeJS.ProcessEnv = {}) {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: cwd };
   delete env.NODE_PATH; // pnpm's vitest shim would otherwise expose the workspace package
+  delete env.NPM_CONFIG_PREFIX; // #5535: the hook searches the global prefix; keep the runner's out of it
+  delete env.npm_config_prefix;
+  Object.assign(env, extra);
   const r = spawnSync(process.execPath, [hook, cmd], { cwd, env, encoding: 'utf8', timeout: 20_000 });
   expect(r.error).toBeUndefined();
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -148,6 +151,21 @@ for (const [name, source] of [['package', packageHook], ['repository', dogfoodHo
       const r = run(p.hook, p.dir, p.home, 'import');
       expect(r.stdout).toContain('Imported 1 entries');
       expect(readSidecar(p.sidecar).distPath).toBe(dist);
+    });
+
+    it('#5535: finds a globally installed CLI under NPM_CONFIG_PREFIX when nothing local resolves', () => {
+      const p = project(source);
+      const prefix = join(p.root, 'global-prefix');
+      const lib = process.platform === 'win32' ? prefix : join(prefix, 'lib');
+      const cli = join(lib, 'node_modules', 'ruflo', 'node_modules', '@claude-flow', 'cli');
+      plantPackage(join(lib, 'node_modules', 'ruflo'), 'ruflo');
+      plantPackage(cli, '@claude-flow/cli');
+      const dist = plantMemoryPackage(join(cli, 'node_modules', '@claude-flow', 'memory'));
+
+      const r = run(p.hook, p.dir, p.home, 'import', { NPM_CONFIG_PREFIX: prefix });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('Imported 1 entries');
+      expect(readSidecar(p.sidecar)).toMatchObject({ distPath: dist, resolvedBy: 'auto-memory-hook' });
     });
 
     it('nothing resolvable → the disabled warning names every place searched, and no sidecar is written', () => {

@@ -239,6 +239,16 @@ const runCommand: Command = {
     const backupDir = path.join(v3Dir, 'backup', `v2-${timestamp}`);
     const migrationStatePath = path.join(v3Dir, 'migration-state.json');
 
+    const target = (ctx.flags.target as string | undefined) ?? 'all';
+    if (!['all', 'config', 'memory'].includes(target)) {
+      output.printError(
+        `migrate run cannot migrate "${target}" on its own.`,
+        'Use --target config, memory or all. Nothing was changed.'
+      );
+      return { success: false, exitCode: 1 };
+    }
+    const wants = (component: string) => target === 'all' || target === component;
+
     const migrated: string[] = [];
     const skipped: string[] = [];
 
@@ -263,7 +273,9 @@ const runCommand: Command = {
     // --- Config migration ---
     const v2ConfigPath = path.join(cwd, 'claude-flow.config.json');
     try {
-      if (fs.existsSync(v2ConfigPath)) {
+      if (!wants('config')) {
+        skipped.push('config');
+      } else if (fs.existsSync(v2ConfigPath)) {
         const raw = fs.readFileSync(v2ConfigPath, 'utf-8');
         const parsed = JSON.parse(raw);
         if (parsed.version === '2' || parsed.version === 2 || !parsed.version) {
@@ -313,7 +325,9 @@ const runCommand: Command = {
     // --- Memory migration ---
     const v2MemoryDir = path.join(cwd, 'data', 'memory');
     try {
-      if (fs.existsSync(v2MemoryDir)) {
+      if (!wants('memory')) {
+        skipped.push('memory');
+      } else if (fs.existsSync(v2MemoryDir)) {
         const files = fs.readdirSync(v2MemoryDir);
         const jsonFiles = files.filter(f => f.endsWith('.json'));
         const hasDb = files.includes('memory.db');
@@ -353,7 +367,9 @@ const runCommand: Command = {
     // --- Session migration ---
     const v2SessionsDir = path.join(cwd, 'data', 'sessions');
     try {
-      if (fs.existsSync(v2SessionsDir)) {
+      if (target !== 'all') {
+        skipped.push('sessions');
+      } else if (fs.existsSync(v2SessionsDir)) {
         const files = fs.readdirSync(v2SessionsDir);
         if (files.length > 0) {
           if (dryRun) {

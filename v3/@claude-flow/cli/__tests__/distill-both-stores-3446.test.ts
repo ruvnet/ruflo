@@ -10,8 +10,8 @@
  * native SQLite build; the CLI test runs the real service when better-sqlite3
  * is available.
  */
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -113,7 +113,24 @@ function tempDir(): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+it('status and config report the primary run database from a nested directory (#5534)', async () => {
+  vi.stubEnv('CLAUDE_FLOW_DB_PATH', undefined);
+  vi.stubEnv('CLAUDE_FLOW_MEMORY_PATH', undefined);
+  const root = tempDir();
+  const cwd = join(root, 'src', 'deep');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(root, '.git'));
+  writeFileSync(join(root, 'claude-flow.config.json'), '{}');
+
+  const dbPath = join(root, '.swarm', 'memory.db');
+  for (const name of ['run', 'status', 'config']) {
+    const result = await sub(name).action!(makeCtx(name === 'run' ? { dryRun: true } : {}, cwd));
+    expect(result, name).toMatchObject({ success: true, data: { dbPath } });
+  }
 });
 
 describe('#3446 multi-store distillation orchestration', () => {

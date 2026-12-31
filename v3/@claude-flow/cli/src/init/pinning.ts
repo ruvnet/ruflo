@@ -13,6 +13,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { projectFs } from './project-write-guard.js';
 import { fileURLToPath } from 'url';
 
 /** `pinned` (default): exact version. `latest`: the floating tag, as before ADR-545. */
@@ -27,13 +28,15 @@ export type OurPackage = (typeof OUR_PACKAGES)[number];
 export const FLOATING_TAGS = ['latest', 'alpha', 'v3alpha', 'next', 'beta'] as const;
 
 /**
- * Third-party MCP servers / tools init can reference. Pinned to the version
+ * Third-party MCP servers / tools init can reference or `eject` runs. Pinned to the version
  * that was current when this release was cut (npm view, 2026-11-19); bump them
  * deliberately with the release. `floating` is what init wrote before ADR-545.
  */
 export const THIRD_PARTY_PINS = {
   'flow-nexus': { version: '0.1.128', floating: 'flow-nexus@latest' },
   'ruv-swarm': { version: '2.0.1', floating: 'ruv-swarm' },
+  // 2026-12-22. Keep inside the metaharness peer range in package.json.
+  'metaharness': { version: '0.4.28', floating: 'metaharness@latest' },
   'agentic-jujutsu': { version: '2.3.6', floating: 'agentic-jujutsu@latest' },
 } as const;
 export type ThirdPartyPackage = keyof typeof THIRD_PARTY_PINS;
@@ -244,16 +247,16 @@ export function renderPinnedBytes(raw: Buffer, channel: ReleaseChannel = 'pinned
 export function copyFilePinned(src: string, dest: string, channel: ReleaseChannel = 'pinned', script = false): void {
   const version = pinnedVersion();
   if (channel !== 'pinned' || !version) {
-    fs.copyFileSync(src, dest);
+    projectFs.copyFileSync(src, dest);
     return;
   }
   const raw = fs.readFileSync(src);
   if (raw.includes(0)) {
-    fs.copyFileSync(src, dest);
+    projectFs.copyFileSync(src, dest);
     return;
   }
   // Package docs name old releases in prose; only floating tags are pinned.
   const { text, changes } = rewriteOurRefs(raw.toString('utf-8'), version, undefined, 'none', script);
-  if (changes.length === 0) fs.copyFileSync(src, dest);
-  else fs.writeFileSync(dest, text, 'utf-8');
+  if (changes.length === 0) projectFs.copyFileSync(src, dest);
+  else projectFs.writeFileSync(dest, text, 'utf-8');
 }
