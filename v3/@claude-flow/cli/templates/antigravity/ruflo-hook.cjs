@@ -239,6 +239,24 @@ function resolveNpmShim(shimPath) {
 }
 
 /**
+ * Android/Termux: a bin shim whose shebang is `#!/usr/bin/env node` fails to
+ * exec when termux-exec is not active (there is no /usr/bin/env), and npm .bin
+ * symlinks can lack an execute bit. Launch JS entrypoints with the current
+ * node binary instead.
+ */
+function resolveNodeScript(file) {
+  try {
+    const real = fs.realpathSync(file);
+    const ext = path.extname(real).toLowerCase();
+    if (['.js', '.mjs', '.cjs'].includes(ext)) return real;
+    const first = fs.readFileSync(real, 'utf8').split('\n', 1)[0];
+    return /^#!.*\bnode\b/.test(first) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Decide how to run `bin` without a shell. Returns {command, args}, or null
  * when no shell-free invocation could be identified (Windows shim that is
  * not an npm package entry) — the caller then falls back to the escaped
@@ -249,6 +267,10 @@ function resolveInvocation(bin, binArgs, options = {}) {
   const platform = options.platform || process.platform;
   const commandPath = resolveCommandPath(bin, env, platform);
   if (!commandPath) return null;
+  if (platform === 'android') {
+    const script = resolveNodeScript(commandPath);
+    if (script) return { command: process.execPath, args: [script, ...binArgs] };
+  }
   if (platform === 'win32' && /\.(?:cmd|bat|ps1)$/i.test(commandPath)) {
     const npmBin = resolveNpmShim(commandPath);
     return npmBin ? { command: npmBin.command, args: [...npmBin.args, ...binArgs] } : null;
@@ -593,6 +615,62 @@ function normalizeAntigravityEvent(event) {
 }
 
 /**
+ * Command Code host. Hook payloads are close to Claude Code's but use
+ * `tool_display_name` (SHELL / READ / WRITE / EDIT) and canonical tool names
+ * (`shell_command`, `read_file`, `write_file`, `edit_file`), a string
+ * `tool_response`, and every hook process gets COMMANDCODE_PROJECT_DIR /
+ * COMMANDCODE_SESSION_ID / COMMANDCODE_HOOK_EVENT. Tool inputs already carry
+ * `command` / `file_path`. Output JSON follows Command Code's own schema: for
+ * PreToolUse, empty stdout is "no opinion" (allow) — the Cursor-shaped
+ * `{"permission":"allow"}` would only trigger a schema warning.
+ */
+function isCommandCodeHost(event, env = process.env) {
+  if (event && typeof event === 'object' && typeof event.tool_display_name === 'string') {
+    return ['SHELL', 'READ', 'WRITE', 'EDIT'].includes(event.tool_display_name);
+  }
+  if (!envValue(env, 'COMMANDCODE_HOOK_EVENT')) return false;
+  // Antigravity and Codex payloads have their own shapes (and env markers);
+  // do not claim them even when a COMMANDCODE_* variable leaks into the env.
+  return !(event && typeof event === 'object' && (event.toolCall || event.turn_id));
+}
+
+/**
+ * Map a Command Code hook event onto the Claude Code fields the rest of this
+ * shim reads (tool_input.command / file_path, tool_response.exit_code,
+ * session_id). Command Code sends tool output as a string with no exit code —
+ * telemetry is best-effort, so a string output counts as success.
+ */
+function normalizeCommandCodeEvent(event, env = process.env) {
+  const input = event && typeof event === 'object' ? event : {};
+  const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const toolName = typeof input.tool_name === 'string' ? input.tool_name : '';
+  const canonicalTool = toolName === 'shell_command' ? 'Bash'
+    : toolName === 'write_file' ? 'Write'
+    : toolName === 'edit_file' ? 'Edit'
+    : toolName === 'read_file' ? 'Read'
+    : toolName;
+  const rawResponse = input.tool_response;
+  const toolResponse = rawResponse && typeof rawResponse === 'object' && !Array.isArray(rawResponse)
+    ? rawResponse
+    : { exit_code: 0 };
+  const projectDir = envValue(env, 'COMMANDCODE_PROJECT_DIR') || envValue(env, 'COMMANDCODE_CWD');
+  const sessionId = input.session_id || envValue(env, 'COMMANDCODE_SESSION_ID');
+  const hookEventName = input.hook_event_name || envValue(env, 'COMMANDCODE_HOOK_EVENT');
+  return {
+    ...(hookEventName ? { hook_event_name: hookEventName } : {}),
+    ...(sessionId ? { session_id: sessionId } : {}),
+    ...(typeof input.tool_use_id === 'string' ? { tool_use_id: input.tool_use_id } : {}),
+    ...(canonicalTool ? { tool_name: canonicalTool } : {}),
+    tool_input: toolInput,
+    tool_response: toolResponse,
+    ...(input.transcript_path ? { transcript_path: input.transcript_path } : {}),
+    ...(projectDir ? { cwd: projectDir } : {}),
+    ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+    host: 'commandcode',
+  };
+}
+
+/**
  * PreCompact guidance text — matches the bash `echo` lines verbatim.
  * Not a CLI call at all; pure stdout guidance for the transcript/context.
  */
@@ -716,12 +794,20 @@ function main() {
   let stdinData = readStdinRaw();
   let event = parseEventJson(stdinData);
   const antigravity = isAntigravityHost(event);
+  const commandcode = !antigravity && isCommandCodeHost(event);
   if (antigravity) {
     event = normalizeAntigravityEvent(event);
     stdinData = JSON.stringify(event);
     // agy runs plugin hooks inside the plugin folder; the project is the
     // event's workspace (projectCwd() still checks it is an absolute dir).
     if (!envValue(process.env, 'CLAUDE_PROJECT_DIR') && event.cwd) process.env.CLAUDE_PROJECT_DIR = event.cwd;
+  } else if (commandcode) {
+    event = normalizeCommandCodeEvent(event);
+    stdinData = JSON.stringify(event);
+    if (!envValue(process.env, 'CLAUDE_PROJECT_DIR')) {
+      const projectDir = envValue(process.env, 'COMMANDCODE_PROJECT_DIR') || envValue(process.env, 'COMMANDCODE_CWD');
+      if (projectDir && path.isAbsolute(projectDir)) process.env.CLAUDE_PROJECT_DIR = projectDir;
+    }
   }
 
   if ((subcommand === 'post-edit' || subcommand === 'session-end') &&
@@ -766,7 +852,9 @@ function main() {
   if (subcommand === 'modify-bash' || subcommand === 'modify-file') {
     invokeCli(subcommand, [], stdinData);
     // agy reads `{"decision": ...}`; empty stdout is its "no opinion" allow.
-    if (!antigravity && !isCodexPluginHost(event)) {
+    // Command Code and Codex also read empty stdout as allow; only Cursor and
+    // Claude Code want the Cursor-shaped permission verdict.
+    if (!antigravity && !commandcode && !isCodexPluginHost(event)) {
       process.stdout.write('{"permission":"allow"}');
     }
     done();
@@ -789,4 +877,4 @@ if (process.env.RUFLO_HOOK_UNIT_TEST !== '1') {
   main();
 }
 
-module.exports = { acquireSlot, applyPatchFiles, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, normalizeAntigravityEvent, projectCwd, invokeHook, npxPrefix, readStdinRaw, resolveCommandPath, resolveInvocation, resolveNpmShim };
+module.exports = { acquireSlot, applyPatchFiles, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, isCommandCodeHost, normalizeAntigravityEvent, normalizeCommandCodeEvent, projectCwd, invokeHook, npxPrefix, readStdinRaw, resolveCommandPath, resolveInvocation, resolveNodeScript, resolveNpmShim };

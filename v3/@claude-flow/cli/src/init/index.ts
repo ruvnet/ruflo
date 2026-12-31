@@ -72,3 +72,16 @@ export type { UpgradeResult } from './executor.js';
 // Grok Build host (ADR-402)
 export { executeGrokInit } from './grok-generator.js';
 export type { GrokInitOptions, GrokInitResult } from './grok-generator.js';
+
+// Command Code host
+export {
+  executeCommandCodeInit,
+  commandCodeTemplatesRoot,
+  commandCodeHookCommand,
+  commandCodeHookSet,
+  mergeCommandCodeSettings,
+  mergeCommandCodeMcp,
+  mergeCommandCodeMemory,
+  COMMANDCODE_SKILLS,
+} from './commandcode-generator.js';
+export type { CommandCodeInitOptions, CommandCodeInitResult } from './commandcode-generator.js';

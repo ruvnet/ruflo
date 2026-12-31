@@ -886,7 +886,15 @@ export async function checkMemoryPersistenceDriver(
 // previous version treated this as an ambiguous warn because it couldn't
 // tell corruption from encryption; that ambiguity is what the carve-out
 // resolves).
-async function checkMemoryIntegrity(): Promise<HealthCheck> {
+//
+// The driver loader is injectable for the same reason as
+// checkMemoryPersistenceDriver's (#3552): a `vi.doMock` of better-sqlite3
+// raced this function's own import under the full suite.
+export async function checkMemoryIntegrity(
+  deps: MemoryPersistenceDriverDeps = {},
+): Promise<HealthCheck> {
+  const loadBetterSqlite3 = deps.loadBetterSqlite3
+    ?? (() => import('better-sqlite3') as Promise<{ default: any }>);
   const dbPath = await resolveMemoryDbPath();
   if (!dbPath) return { name: 'Memory Integrity', status: 'warn', message: 'no memory.db found (see Memory Database Presence check above)' };
 
@@ -905,7 +913,7 @@ async function checkMemoryIntegrity(): Promise<HealthCheck> {
   // while genuine open/query failures remain authoritative failures here.
   let Database: any;
   try {
-    Database = ((await import('better-sqlite3')) as any).default;
+    Database = ((await loadBetterSqlite3()) as any).default;
   } catch {
     Database = null; // not installed — fall through to the sql.js fallback below.
   }
@@ -1102,6 +1110,22 @@ async function checkMemoryEmbeddingCoverage(): Promise<HealthCheck> {
     const detail = `embedded ${withEmb}/${total} (${pct}%)`;
     if (ratio < 0.95) {
       return { name: 'Memory Embedding Coverage', status: 'fail', message: `${dbPath} — ${detail} below 95% floor`, fix: 'unembedded rows are unrecallable + undistillable — re-run `claude-flow memory embed --namespace <name>` for populated namespaces' };
+    }
+    // Vectors of different lengths come from different embedders (e.g. the
+    // 128-dim hash fallback next to 384-dim ONNX). Search cannot compare them,
+    // so rows in the minority size are never returned. Rows with no recorded
+    // size (older schemas) are left out rather than guessed.
+    if (colNames.has('embedding_dimensions')) {
+      const dims = db.exec(`SELECT embedding_dimensions, count(*) FROM memory_entries WHERE ${vectorPredicate} AND embedding_dimensions IS NOT NULL GROUP BY embedding_dimensions ORDER BY count(*) DESC`)[0]?.values ?? [];
+      if (dims.length > 1) {
+        const breakdown = dims.map((v: any[]) => `${Number(v[1])} rows × ${Number(v[0])}-dim`).join(', ');
+        return {
+          name: 'Memory Embedding Coverage',
+          status: 'warn',
+          message: `${dbPath} — ${detail}, but vectors have mixed sizes (${breakdown}); search skips rows whose size differs from the query`,
+          fix: 'more than one embedding model wrote to this store — store the minority rows again (`claude-flow memory store --key <key> --value <value> --upsert`) so the current model embeds them',
+        };
+      }
     }
     return { name: 'Memory Embedding Coverage', status: 'pass', message: `${dbPath} — ${detail}` };
   } catch (e) {

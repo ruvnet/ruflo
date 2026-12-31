@@ -9,14 +9,18 @@
  * when absent the tool degrades with an install hint instead of throwing at load.
  */
 import type { MCPTool } from './types.js';
+import { configuredServiceUrl } from './service-url.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path';
 
 // Host configuration precedes defaults. Caller key overrides stay under ~/.ruflo;
-// a caller relayWs must match the configured relay. relayHttp keeps ADR-125 precedence.
-const HTTP_BASE = (o?: string) => (o || process.env.RUFLO_X_RELAY_HTTP || 'https://relay.ruv.io').replace(/\/$/, '');
+// a caller relayWs must match the configured relay.
+// Where the invite code and the NIP-98 header go is operator configuration, not
+// MCP caller data: an argument may only restate the configured base.
+const HTTP_BASE = (o?: unknown) => configuredServiceUrl(process.env.RUFLO_X_RELAY_HTTP || 'https://relay.ruv.io', o, 'RUFLO_X_RELAY_HTTP');
+const GATEWAY_BASE = (o?: unknown) => configuredServiceUrl(process.env.RUFLO_X_GATEWAY_URL || 'https://x.ruv.io', o, 'RUFLO_X_GATEWAY_URL');
 const RELAY_WS = (o?: string) => o || process.env.RUFLO_X_RELAY_WS || 'wss://relay.ruv.io';
 const KEY_FILE = () => process.env.RUFLO_NOSTR_KEY_FILE || join(homedir(), '.ruflo', 'nostr.key');
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -105,8 +109,8 @@ export const xFederationJoinTools: MCPTool[] = [{
     'Join the federation with YOUR OWN local key, without an invite when public registration is enabled. Reuses ~/.ruflo/nostr.key (0600), proves key ownership with NIP-98, and verifies membership with NIP-42. Use when a user wants to join as themselves. Publishing as the gateway is wrong for personal identity. Optional private invite codes remain supported; never share keys or codes in chat.',
   inputSchema: { type: 'object', properties: {
     code: { type: 'string', description: 'Optional private invite code (v2.…), for invite-only relays.' },
-    gatewayUrl: { type: 'string', description: 'Public registration gateway origin; defaults to https://x.ruv.io.' },
-    relayHttp: { type: 'string', description: 'Relay HTTPS base for the claim; takes precedence over RUFLO_X_RELAY_HTTP.' },
+    gatewayUrl: { type: 'string', description: 'Compatibility assertion: must match RUFLO_X_GATEWAY_URL (default https://x.ruv.io). Change the server environment to select another gateway.' },
+    relayHttp: { type: 'string', description: 'Compatibility assertion: must match RUFLO_X_RELAY_HTTP (default https://relay.ruv.io). Change the server environment to select another relay.' },
     relayWs: { type: 'string', description: 'Relay wss URL for NIP-42; must match RUFLO_X_RELAY_WS or the default relay.' },
     keyFile: { type: 'string', description: 'Caller-selected file under ~/.ruflo (no symlinks). Omit to use host RUFLO_NOSTR_KEY_FILE or ~/.ruflo/nostr.key.' } }, required: [] },
   handler: async (input) => {
@@ -114,7 +118,8 @@ export const xFederationJoinTools: MCPTool[] = [{
     // Validate input before the optional-dependency check so a bad code fails fast and identically
     // whether or not nostr-tools is present.
     if (i.code !== undefined && !/^v2\.[A-Za-z0-9._-]{8,}$/.test(i.code)) throw new Error('invite code must look like v2.<token>');
-    const registrationBase = i.code ? undefined : secureBase(i.gatewayUrl || process.env.RUFLO_X_GATEWAY_URL || 'https://x.ruv.io');
+    const registrationBase = i.code ? undefined : secureBase(GATEWAY_BASE(i.gatewayUrl));
+    const claimBase = i.code ? secureBase(HTTP_BASE(i.relayHttp)) : undefined;
     const keyFile = callerKeyFile(i.keyFile);
     const relayWs = configuredRelay(i.relayWs);
     const nt = await loadNostrTools();
@@ -126,7 +131,7 @@ export const xFederationJoinTools: MCPTool[] = [{
       const existing = await verifyMembership(nt, sk, relayWs);
       if (existing.ok) return { ok: true, pubkey, keyCreated: created, membershipVerified: true, alreadyMember: true };
     }
-    const url = i.code ? `${secureBase(HTTP_BASE(i.relayHttp))}/api/invites/claim` : `${registrationBase}/api/registration`;
+    const url = i.code ? `${claimBase}/api/invites/claim` : `${registrationBase}/api/registration`;
     const body = i.code ? JSON.stringify({ code: i.code }) : '{}';
     let r: Response;
     try {

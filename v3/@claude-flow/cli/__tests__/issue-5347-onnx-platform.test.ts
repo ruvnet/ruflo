@@ -53,11 +53,14 @@ describe('loader reports the missing binding', () => {
   // `.swarm/memory.db` under process.cwd(). Another test leaving either behind
   // in the package directory turns the bundled-MiniLM fallback off and the
   // loader returns mock vectors, so run against an empty directory.
+  // The DB path is pinned inside that directory too: left unset, the project
+  // root walk goes up from the temp dir, and a `.swarm/memory.db` that another
+  // process left in the temp root makes that shared store the one checked.
   let root = '';
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'onnx-5347-'));
     vi.spyOn(process, 'cwd').mockReturnValue(root);
-    vi.stubEnv('CLAUDE_FLOW_DB_PATH', undefined);
+    vi.stubEnv('CLAUDE_FLOW_DB_PATH', join(root, '.swarm', 'memory.db'));
     vi.stubEnv('CLAUDE_FLOW_MEMORY_PATH', undefined);
   });
 

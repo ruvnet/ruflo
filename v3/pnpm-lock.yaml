@@ -118,7 +118,7 @@ importers:
   '@claude-flow/cli':
     dependencies:
       '@claude-flow/cli-core':
-        specifier: 3.7.9
+        specifier: 3.7.10
         version: link:../cli-core
       '@claude-flow/codex':
         specifier: 3.0.8
@@ -205,8 +205,8 @@ importers:
         specifier: ^0.4.20
         version: 0.4.20
       semver:
-        specifier: 7.7.3
-        version: 7.7.3
+        specifier: 7.8.6
+        version: 7.8.6
       sql.js:
         specifier: ^1.13.0
         version: 1.14.1
@@ -227,7 +227,7 @@ importers:
         specifier: 2.1.1
         version: 2.1.1
       '@claude-flow/aidefence':
-        specifier: 3.2.2
+        specifier: 3.2.3
         version: link:../aidefence
       '@claude-flow/memory':
         specifier: 3.4.4
@@ -9332,6 +9332,12 @@ packages:
     requiresBuild: true
     dev: false
     optional: true
+
+  /semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
+    engines: {node: '>=10'}
+    hasBin: true
+    dev: false
 
   /send@1.2.1:
     resolution: {integrity: sha512-1gnZf7DFcoIcajTjTwjwuDjzuz4PPcY2StKPlsGAQ1+YH20IRVrBaXSWmdjowTJ6u8Rc01PoYOGHXfP1mYcZNQ==}

@@ -806,6 +806,10 @@ const searchCommand: Command = {
           provenanceType: r.provenanceType,
         }));
         searchTimeMs = searchResult.searchTime;
+        if (searchResult.skippedMismatchedEmbeddings) {
+          // stderr, so --format json stays parseable.
+          console.error(`[WARN] ${searchResult.skippedMismatchedEmbeddings} entries were embedded by a different model (vector length differs) and were matched by keyword only. Re-embed them, e.g. after a hash fallback.`);
+        }
       }
 
       // #2790 fix (hybrid mode): union keyword results with semantic

@@ -60,7 +60,7 @@ describe('execBrowserCommand never spawns through a shell', () => {
         await execBrowserCommand(['eval', payload], 'test-session');
         const [command, argv, options] = execFileSync.mock.calls.at(-1)!;
         expect(command).toBe('node');
-        expect(argv).toEqual(['/npm/bin/npx-cli.js', '--prefix', '/ruflo-npx-prefix', '--yes', 'agent-browser', '--session', 'test-session', '--json', 'eval', payload]);
+        expect(argv).toEqual(['/npm/bin/npx-cli.js', '--prefix', '/ruflo-npx-prefix', '--yes', 'agent-browser@0.45.1', '--session', 'test-session', '--json', 'eval', payload]);
         expect(options.shell).toBeFalsy();
       }
     });

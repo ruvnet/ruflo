@@ -2,8 +2,16 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
-## 0.31.9 — 2026-12-30
+## 0.31.11 — 2026-12-31
 - fix: the advisor compares Opus 5 sub-agents with Sonnet 5.5 instead of Sonnet 5 (#5169). The two cost the same except for cache reads, which are half the price on Sonnet 5.5, so a saving over $1 could stay under the advisor's cutoff.
+
+## 0.31.10 — 2026-12-31
+- fix: Claude Opus 5.6 and Sonnet 5.6 have their own price-book rows and advisor targets. Without them they were priced as the pre-5 models, Opus 5.6 at $15 / $75 instead of $4 / $20, so a session that had spent a quarter of its budget could report HARD_STOP.
+- fix: an unlisted later Opus or Sonnet falls back to the current list price, as Fable does, still marked approximate.
+- docs: Sonnet 5.5 cache reads in REFERENCE.md are $0.10, as in the price book.
+
+## 0.31.9 — 2026-12-31
+- fix: `track` and `session` count a session's sub-agents, whose transcripts Claude Code keeps in `<session>/subagents/`. Their cost was missing from the stored record, so `budget check` could let more spawns through after the budget was spent. The multi-provider ledger already counted them. A session stored before this keeps its old total until it is tracked again.
 
 ## 0.31.8 — 2026-12-29
 - perf: session reports read the namespace with one `memory export` instead of one CLI call per session, falling back to per-key reads when export is unavailable (30 sessions: 16.9 s to 0.55 s).

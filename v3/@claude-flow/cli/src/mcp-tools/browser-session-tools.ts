@@ -26,6 +26,7 @@ import type { MCPTool, MCPToolResult } from './types.js';
 import { validateIdentifier, validateText } from './validate-input.js';
 import { browserUrlError } from './browser-argv.js';
 import { npxIsolationArgs } from '../runtime/npx-isolation.js';
+import { thirdPartySpec } from '../init/pinning.js';
 import { containedReadPath, containedWritePath } from './path-containment.js';
 
 const RVF_EXT = ['.rvf'];
@@ -236,7 +237,12 @@ export const browserSessionTools: MCPTool[] = [
       // 3. browser_open via agent-browser
       const bo = await shell('agent-browser', ['--session', sessionId, '--json', 'open', input.url as string], { timeout: 30000 });
       if (!bo.success) {
-        const npxBo = await shell('npx', ['--yes', 'agent-browser', '--session', sessionId, '--json', 'open', input.url as string], { timeout: 60000 });
+        // Only a missing binary falls back to npx; an installed agent-browser that
+        // failed to open the page reports its own error instead of running a second copy.
+        if (!bo.error?.startsWith('command not found')) {
+          return fail('browser open failed', { detail: bo.error, stderr: bo.stderr, sessionId, rvfPath });
+        }
+        const npxBo = await shell('npx', ['--yes', thirdPartySpec('agent-browser'), '--session', sessionId, '--json', 'open', input.url as string], { timeout: 60000 });
         if (!npxBo.success) {
           return fail('browser open failed', { detail: npxBo.error, stderr: npxBo.stderr, sessionId, rvfPath });
         }

@@ -10,7 +10,7 @@ import { mergeSettingsForUpgrade } from '../src/init/executor.js';
 import { pruneSettingsExtras } from '../src/commands/cleanup-config.js';
 
 const roots: string[] = [];
-afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
+afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); roots.push(d); return d; };
 
 describe('init asks before shell/code-running MCP tools', () => {

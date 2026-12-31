@@ -72,7 +72,7 @@ export const teamTools: MCPTool[] = [
   {
     name: 'team_create',
     description:
-      'Create a host-agnostic Agent Team (ADR-402). State under .claude-flow/teams/<team>/. Use when native SendMessage/Task teammate bus is wrong or unavailable (Grok, Codex, multi-host). Pair with team_spawn for spawn plans and team_send/team_inbox for handoffs.',
+      'Create a host-agnostic Agent Team (ADR-402). State under .claude-flow/teams/<team>/. Use when native SendMessage/Task teammate bus is wrong or unavailable (Grok, Codex, Command Code, multi-host). Pair with team_spawn for spawn plans and team_send/team_inbox for handoffs.',
     category: 'team',
     inputSchema: {
       type: 'object',
@@ -83,7 +83,7 @@ export const teamTools: MCPTool[] = [
           description: 'Team topology (hierarchical, mesh, star, ring)',
         },
         maxAgents: { type: 'number', description: 'Max members (1-50, default 8); team_spawn refuses beyond it' },
-        host: { type: 'string', description: 'Host label (grok, claude, codex)' },
+        host: { type: 'string', description: 'Host label (grok, claude, codex, commandcode)' },
         force: { type: 'boolean', description: 'Overwrite existing team metadata (reopens a shut-down team)' },
       },
       required: ['name'],
@@ -100,7 +100,7 @@ export const teamTools: MCPTool[] = [
   {
     name: 'team_spawn',
     description:
-      'Register a teammate and return a host spawn plan (Grok spawn_subagent / Claude Task adapter) — does not execute the agent. Use when native Task has no way to register a teammate into the host-agnostic team roster (ADR-402); the host lead still spawns using the returned plan. Refused once the team is shut down or has maxAgents members. Pair with team_create first.',
+      'Register a teammate and return a host spawn plan (Grok spawn_subagent / Claude Task / Command Code agent adapter) — does not execute the agent. Use when native Task has no way to register a teammate into the host-agnostic team roster (ADR-402); the host lead still spawns using the returned plan. Refused once the team is shut down or has maxAgents members. Pair with team_create first.',
     category: 'team',
     inputSchema: {
       type: 'object',

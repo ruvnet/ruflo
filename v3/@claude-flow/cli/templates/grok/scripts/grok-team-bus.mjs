@@ -2,15 +2,15 @@
 /**
  * Host-agnostic Agent Teams bus (ADR-402) — filesystem store.
  *
- * Works from any host (Grok, Claude, Codex) without proprietary SendMessage.
+ * Works from any host (Grok, Claude, Codex, Command Code) without proprietary SendMessage.
  * The team_* MCP tools and the SubagentStop hook import this file, and
- * `init --grok` copies it (with grok-team-store.mjs, the storage layer) into a
- * project as a zero-dependency CLI:
+ * `init --grok` / `init --commandcode` copy it (with grok-team-store.mjs, the
+ * storage layer) into a project as a zero-dependency CLI:
  *
  *   node scripts/grok-team-bus.mjs <create|spawn|send|inbox|status|plan|on-stop|shutdown> --team <team> …
  *
- * Run with no arguments for the full usage. `spawn` prints the plan that Grok
- * maps to spawn_subagent.
+ * Run with no arguments for the full usage. `spawn` prints the plan that the
+ * host maps to its spawn tool (Grok: spawn_subagent; Command Code: agent).
  */
 
 import fs from 'node:fs';
@@ -40,14 +40,14 @@ export const DEFAULT_PRIORITY = 2;
 
 
 const ROLE_DEFAULTS = {
-  researcher: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'explore', claudeTaskType: 'researcher' },
-  architect: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'plan', claudeTaskType: 'system-architect' },
-  developer: { capability_mode: 'all', isolation: 'worktree', subagent_type: 'general-purpose', claudeTaskType: 'coder' },
-  coder: { capability_mode: 'all', isolation: 'worktree', subagent_type: 'general-purpose', claudeTaskType: 'coder' },
-  tester: { capability_mode: 'all', isolation: 'worktree', subagent_type: 'general-purpose', claudeTaskType: 'tester' },
-  reviewer: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'general-purpose', claudeTaskType: 'reviewer' },
-  security: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'general-purpose', claudeTaskType: 'security-auditor' },
-  coordinator: { capability_mode: 'all', isolation: 'none', subagent_type: 'general-purpose', claudeTaskType: 'coordinator' },
+  researcher: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'explore', claudeTaskType: 'researcher', commandCodeAgent: 'explore' },
+  architect: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'plan', claudeTaskType: 'system-architect', commandCodeAgent: 'ruflo-architect' },
+  developer: { capability_mode: 'all', isolation: 'worktree', subagent_type: 'general-purpose', claudeTaskType: 'coder', commandCodeAgent: 'ruflo-coder' },
+  coder: { capability_mode: 'all', isolation: 'worktree', subagent_type: 'general-purpose', claudeTaskType: 'coder', commandCodeAgent: 'ruflo-coder' },
+  tester: { capability_mode: 'all', isolation: 'worktree', subagent_type: 'general-purpose', claudeTaskType: 'tester', commandCodeAgent: 'ruflo-tester' },
+  reviewer: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'general-purpose', claudeTaskType: 'reviewer', commandCodeAgent: 'ruflo-reviewer' },
+  security: { capability_mode: 'read-only', isolation: 'none', subagent_type: 'general-purpose', claudeTaskType: 'security-auditor', commandCodeAgent: 'ruflo-reviewer' },
+  coordinator: { capability_mode: 'all', isolation: 'none', subagent_type: 'general-purpose', claudeTaskType: 'coordinator', commandCodeAgent: 'general' },
 };
 
 // ---------------------------------------------------------------------------
@@ -70,12 +70,14 @@ export function parseSpawnDescription(desc) {
   return { role: m[1] || null, agent: m[2], team: m[3] || null };
 }
 
-function roleConstraint(mode, isolation) {
+function roleConstraint(mode, isolation, host = 'grok') {
   if (mode === 'read-only') {
     return 'Constraint: do not create, edit, delete, or move files, and do not run commands that change the repo. Read, search, and report.';
   }
   if (isolation === 'worktree') {
-    return 'Constraint: Grok isolates your edits in a git worktree. Stay inside that worktree and report its path when you finish.';
+    return host === 'commandcode'
+      ? 'Constraint: call enter_worktree when it is available and make your edits inside that git worktree; report its path when you finish. Never edit the lead tree directly.'
+      : 'Constraint: Grok isolates your edits in a git worktree. Stay inside that worktree and report its path when you finish.';
   }
   return 'Constraint: report results to the team lead. Stay inside the files this task names.';
 }
@@ -87,10 +89,26 @@ function buildSpawnPlan(t, agent, role, prompt, next) {
     background: true,
     isolation: defaults.isolation,
   };
-  const protocol = [
+  const commandCodeProtocol = [
+    `You are "${agent}" (role: ${role}) on team "${t.name}".`,
+    'Command Code runs you as a subagent (agent tool). Nesting depth is 1: do not call agent or agent_output.',
+    roleConstraint(defaults.capability_mode, defaults.isolation, 'commandcode'),
+    'Host-agnostic Agent Teams bus (ADR-402). There is no Claude SendMessage tool.',
+    `Read your inbox first: mcp__ruflo__team_inbox (team=${t.name}, agent=${agent}) or the CLI fallback.`,
+    'Hand off with mcp__ruflo__team_send. Without the Ruflo MCP server, use the CLI:',
+    `  node scripts/grok-team-bus.mjs inbox --team ${t.name} --agent ${agent}`,
+    `  node scripts/grok-team-bus.mjs send --team ${t.name} --from ${agent} --to <next> --summary "<short>" --message "<handoff>"`,
+    next.length
+      ? `Primary next agent(s): ${next.join(', ')}`
+      : 'Report completion to the team lead (parent session).',
+    '',
+    'Task:',
+    prompt || `(No task body — wait for inbox / lead instructions for role ${role}.)`,
+  ].join('\n');
+  const grokProtocol = [
     `You are "${agent}" (role: ${role}) on team "${t.name}".`,
     'Grok Build 1.0.41 runs you as a general-purpose subagent. Nesting depth is 1: do not call spawn_subagent.',
-    roleConstraint(defaults.capability_mode, defaults.isolation),
+    roleConstraint(defaults.capability_mode, defaults.isolation, 'grok'),
     'Host-agnostic Agent Teams bus (ADR-402). There is no Claude SendMessage tool.',
     `Read your inbox first: team_inbox (team=${t.name}, agent=${agent}).`,
     'Hand off with team_send. Without the Ruflo MCP server, use the CLI:',
@@ -103,6 +121,7 @@ function buildSpawnPlan(t, agent, role, prompt, next) {
     'Task:',
     prompt || `(No task body — wait for inbox / lead instructions for role ${role}.)`,
   ].join('\n');
+  const protocol = t.host === 'commandcode' ? commandCodeProtocol : grokProtocol;
 
   return {
     teamId: t.id,
@@ -120,6 +139,18 @@ function buildSpawnPlan(t, agent, role, prompt, next) {
           subagent_type: defaults.subagent_type,
           note: 'Grok Build 1.0.41 does not take capability_mode or subagent_type on spawn_subagent. The child is general-purpose; the prompt carries the constraint. isolation is the enforced knob. .grok/agents/*.md are session profiles (grok --agent-profile), not spawn types.',
         },
+      },
+      commandcode: {
+        // Call Command Code's built-in `agent` tool with these arguments.
+        contract: 'commandcode',
+        tool: 'agent',
+        args: {
+          subagent_type: defaults.commandCodeAgent,
+          description: spawnDescription(role, agent, t.name),
+          prompt: protocol,
+          run_in_background: true,
+        },
+        note: 'Command Code spawns subagents with the built-in agent tool; subagent_type is a custom agent from .commandcode/agents/ or a built-in (explore, general). Nesting depth is 1: subagents cannot call agent. Collect background runs with agent_output or let them report when finished.',
       },
       claude: {
         taskType: defaults.claudeTaskType || role,
@@ -437,7 +468,7 @@ function parseArgs(argv) {
 const print = (obj) => process.stdout.write(JSON.stringify(obj, null, 2) + '\n');
 
 const USAGE = [
-  'create --name <team> [--topology hierarchical] [--max-agents 8] [--force]',
+  'create --name <team> [--topology hierarchical] [--max-agents 8] [--host grok|commandcode] [--force]',
   'spawn --team <team> --agent <name> [--role <role>] [--prompt "..."] [--next a,b]',
   'send --team <team> --to <agent|*> --message "..." [--summary s] [--from lead] [--priority 0-999]',
   'inbox --team <team> --agent <name> [--peek]',

@@ -60,6 +60,9 @@ const KNOWN_ESCAPE_HATCHES = new Set([
   'RUFLO_MANAGED_AGENTS_BASE_URL',// Trust boundary: the Managed Agents adapter sends the API key to this origin, so it is operator config only. MCP/CLI arguments cannot select another host; apiBase() accepts a bare HTTPS origin (no credentials, path, query or fragment) and every request uses redirect:'error'.
   'RUFLO_MANAGED_CONTROL_SESSIONS', // Trust boundary (#4751): the host allowlist of managed sessions this machine may control besides its own ledger. Deliberately env-only: an MCP/CLI caller (possibly a prompt-injected agent) must not be able to widen it, so there is intentionally no flag to take precedence.
   'CLAUDE_FLOW_HTTP_FETCH_ALLOW_PRIVATE', // Trust boundary (http_fetch SSRF guard): only the operator may let http_fetch reach loopback/private/link-local addresses. A CLI flag or tool argument would let the agent driving the MCP tool (possibly prompt-injected) switch the guard off, so it is env-only by design.
+  'RUFLO_X_RELAY_HTTP',           // Trust boundary: x_federation_join sends the invite code and a NIP-98 header to this relay, so it is operator config only; a relayHttp argument may only restate it.
+  'RUFLO_X_RELAY_WS',             // Trust boundary: the relay x_federation_join signs NIP-42 auth for; a relayWs argument must match it (wss, or explicitly configured loopback ws).
+  'RUFLO_NOSTR_KEY_FILE',         // credential path: the host default for the Nostr key file. A caller may name another file under ~/.ruflo (keyFile), but the host default itself is env-only.
   'RUFLO_X_GATEWAY_URL',          // Trust boundary: gateway reads/admin writes pin destinations to server config; MCP/CLI arguments cannot select another host.
   'SERAPHINA_METALLM_URL',        // Trust boundary: credential-bearing Meta-LLM requests pin destinations to server config.
   'RUFLO_X_ADMIN_TOKEN',          // credential: gateway admin token for x.ruv.io gateway-identity writes (x_federation_publish/invite_mint/admit). Env-only by design — a secret must never be a CLI flag (shell history / process lists). Gateway destination is trusted server config; --gateway/tool arguments must match it.
@@ -130,6 +133,8 @@ const KNOWN_ESCAPE_HATCHES = new Set([
   'RUFLO_DAEMON_LOCK_WAIT_MS',    // How long `daemon start` waits on another start's spawn lock; operator tuning knob, env-only by design (no `daemon start` flag)
   'CLAUDE_FLOW_POLICY_LEDGER_RETENTION', // Operator policy-writer retention window, shared by CLI and long-lived MCP transactions; no per-request flag owns the writer lifecycle. Pruned receipts remain archived and authenticated (#3164/#3892).
   'CLAUDE_FLOW_POLICY_AUDIT_MAX_RECORD_BYTES', // Operator memory-safety bound shared by archive preflight and full-audit replay, including MCP calls. Intentionally process-wide, not caller-overridable; validated 1 KiB–64 MiB with an unchanged 16 MiB default (#3892).
+  'RUFLO_POLICY_DIR', // Deployment-level policy state directory relocation for shared volumes/containers (#5123), shared across CLI and long-lived MCP transactions where no single invocation owns the storage root.
+  'RUFLO_POLICY_LOCK_STALE_MS', // Deployment-level opt-in age threshold (ms) for reclaiming stale foreign-host/boot/PID-namespace state.lock files on shared volumes/containers (#5123); applies process-wide across CLI and MCP lock acquisitions rather than a per-invocation flag.
 
   // ── Logging / diagnostics ───────────────────────────────────────────────────
   'CLAUDE_FLOW_LOG_LEVEL',

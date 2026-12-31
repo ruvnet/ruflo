@@ -29,6 +29,7 @@ import {
 } from '../funnel/enrollment.js';
 import { commandExists } from '../services/harness-hosts.js';
 import { executeAntigravityInit } from '../init/antigravity-generator.js';
+import { executeCommandCodeInit } from '../init/commandcode-generator.js';
 import { isProjectWritePathSafe } from '../init/project-write-guard.js';
 import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
 import { cliDependencySpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
@@ -512,6 +513,70 @@ function initAntigravityAction(
     'Check: agy mcp list',
   ]);
   return { success: true, data: { adapter: 'antigravity', dryRun, files: result.filesCreated, mcp: result.mcp.action } };
+}
+
+// Command Code host initialization
+function initCommandCodeAction(
+  ctx: CommandContext,
+  options: { force: boolean; dryRun: boolean; userLevel: boolean }
+): CommandResult {
+  const { force, dryRun, userLevel } = options;
+  output.writeln();
+  output.writeln(output.bold(
+    dryRun
+      ? 'Command Code init (dry run — nothing is written)'
+      : userLevel
+        ? 'Initializing RuFlo for Command Code (user-level ~/.commandcode)'
+        : 'Initializing RuFlo for Command Code'
+  ));
+  output.writeln();
+  const result = executeCommandCodeInit({ targetDir: ctx.cwd, force, dryRun, userLevel });
+  if (!result.success) {
+    for (const err of result.errors) output.printError(err);
+    return { success: false, exitCode: 1, message: 'Command Code init failed' };
+  }
+  const rel = (f: string) => (path.relative(ctx.cwd, f).startsWith('..') ? f : path.relative(ctx.cwd, f));
+  output.writeln(output.bold(`${dryRun ? 'Would write' : 'Wrote'} (${result.filesCreated.length}):`));
+  output.printList(result.filesCreated.map(rel));
+  if (result.filesSkipped.length > 0) {
+    output.printInfo(`Kept ${result.filesSkipped.length} existing file(s) — use --force to overwrite agents, skills, rules and docs`);
+  }
+  output.writeln();
+  output.printInfo(
+    result.mcp.source === 'published'
+      ? `MCP server pinned to ruflo@${result.mcp.version} (the release that ships the team_* tools)`
+      : `MCP server points at this checkout: ${result.mcp.args[0]} — rebuild it before use, and re-run init from a published release before committing ${rel(result.mcpFile)}`
+  );
+  output.writeln();
+  output.writeln(output.bold('Next steps:'));
+  output.printList(userLevel ? [
+    'User-level files load in every Command Code session (no folder trust needed for MCP/hooks)',
+    'Confirm skills: cmd skills list --debug',
+    'Confirm MCP: /mcp in a session, or cmd mcp list',
+    'Agents: /agents lists ruflo-architect, ruflo-coder, ruflo-tester, ruflo-reviewer',
+  ] : [
+    'Trust this folder in Command Code (project MCP servers and hooks run only for trusted folders)',
+    'Confirm skills: cmd skills list --debug',
+    'Confirm MCP: /mcp in a session, or cmd mcp list',
+    'Agents: /agents lists ruflo-architect, ruflo-coder, ruflo-tester, ruflo-reviewer',
+    'Teams: team_create(host: "commandcode") / team_spawn, or node scripts/grok-team-bus.mjs',
+    'Read docs/commandcode/README.md for hooks, limits and the team pipeline',
+  ]);
+  output.writeln();
+  return {
+    success: true,
+    data: {
+      adapter: 'commandcode',
+      dryRun,
+      userLevel,
+      filesCreated: result.filesCreated,
+      filesSkipped: result.filesSkipped,
+      mcp: result.mcp,
+      hooksFile: result.hooksFile,
+      mcpFile: result.mcpFile,
+      rulesFile: result.rulesFile,
+    },
+  };
 }
 
 // Grok Build host initialization (ADR-402)
@@ -1195,6 +1260,7 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const dualMode = ctx.flags.dual as boolean;
   const grokMode = ctx.flags.grok as boolean;
   const antigravityMode = ctx.flags.antigravity === true || ctx.flags.agy === true;
+  const commandCodeMode = ctx.flags.commandcode === true || ctx.flags.commandCode === true;
 
   // ADR-545 — upgrade path for an existing project; writes nothing else.
   if (ctx.flags.repin === true) return repinAction(ctx);
@@ -1217,11 +1283,20 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
     });
   }
 
+  // Command Code host — .mcp.json + .commandcode/ (hooks, agents, skills, rules)
+  if (commandCodeMode) {
+    return initCommandCodeAction(ctx, {
+      force,
+      dryRun: ctx.flags.dryRun === true || ctx.flags['dry-run'] === true,
+      userLevel: ctx.flags.commandcodeUser === true || ctx.flags['commandcode-user'] === true,
+    });
+  }
+
   // #4994 — only the Grok path implements a preview. For every other mode
   // --dry-run used to be silently ignored and a real init ran (project scaffold,
   // $HOME/.codex, mods enable). Refuse to write anything instead.
   if (ctx.flags.dryRun === true || ctx.flags['dry-run'] === true) {
-    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok or --antigravity; remove --dry-run to run init.');
+    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok, --antigravity or --commandcode; remove --dry-run to run init.');
     return { success: true, data: { dryRun: true, written: [] } };
   }
 
@@ -2109,6 +2184,18 @@ export const initCommand: Command = {
       default: false,
     },
     {
+      name: 'commandcode',
+      description: 'Initialize for Command Code (creates .mcp.json, .commandcode/ agents/skills/hooks/rules, team bus)',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'commandcode-user',
+      description: 'With --commandcode: install the user-level surface under ~/.commandcode (every Command Code session) instead of the project',
+      type: 'boolean',
+      default: false,
+    },
+    {
       name: 'grok-statusline',
       description: 'With --grok: also merge the Ruflo status row into ~/.grok/config.toml (user file; off by default)',
       type: 'boolean',
@@ -2116,7 +2203,7 @@ export const initCommand: Command = {
     },
     {
       name: 'dry-run',
-      description: 'List the files init would write (--grok, --antigravity); for other modes write nothing and exit',
+      description: 'List the files init would write (--grok, --antigravity, --commandcode); for other modes write nothing and exit',
       type: 'boolean',
       default: false,
     },
@@ -2187,6 +2274,10 @@ export const initCommand: Command = {
     { command: 'claude-flow init --grok --force', description: 'Overwrite existing Grok host files' },
     { command: 'claude-flow init --grok --dry-run', description: 'Show what init --grok would write' },
     { command: 'claude-flow init --grok --grok-statusline', description: 'Also add the Ruflo status row to ~/.grok/config.toml' },
+    { command: 'claude-flow init --commandcode', description: 'Initialize for Command Code (.mcp.json, .commandcode/ agents/skills/hooks/rules, team bus)' },
+    { command: 'claude-flow init --commandcode --commandcode-user', description: 'Install the Command Code surface at user level (~/.commandcode, every session)' },
+    { command: 'claude-flow init --commandcode --dry-run', description: 'Show what init --commandcode would write' },
+    { command: 'claude-flow init --commandcode --force', description: 'Overwrite existing Command Code agents, skills, rules and docs' },
     { command: 'claude-flow init --dual', description: 'Initialize for both Claude Code and Codex' },
     { command: 'claude-flow init --no-codex-detect', description: 'Skip auto-configuring OpenAI Codex even if it is installed' },
     { command: 'claude-flow init --no-skills-sh', description: 'Skip the post-init skills.sh registration' },

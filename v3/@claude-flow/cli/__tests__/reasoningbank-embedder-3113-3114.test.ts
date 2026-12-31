@@ -26,21 +26,29 @@ const CLI = resolve(__dirname, '..');
 const PROBE = join(__dirname, 'fixtures', 'agentic-flow-root-probe', 'register.mjs');
 const INIT = JSON.stringify(pathToFileURL(join(CLI, 'src', 'memory', 'memory-initializer.ts')).href);
 
-function runProbe(mode: 'float32' | 'dataview') {
+function runProbe(mode: 'float32' | 'dataview' | 'hash', env: Record<string, string> = {}) {
   const script = `
     const init = await import(${INIT});
     const loaded = await init.loadEmbeddingModel();
-    const out = await init.generateLocalEmbedding('hello world');
+    let out;
+    try {
+      out = await init.generateLocalEmbedding('hello world');
+    } catch (err) {
+      console.log('ERROR=' + (err instanceof Error ? err.message : String(err)));
+      process.exit(0);
+    }
     console.log('RESULT=' + JSON.stringify({ loaded, model: out.model, backend: out.backend, dimensions: out.dimensions, head: out.embedding.slice(0, 3), length: out.embedding.length }));
   `;
   const child = spawnSync(process.execPath, ['--import', 'tsx', '--import', pathToFileURL(PROBE).href, '--input-type=module', '-e', script], {
     cwd: CLI,
-    env: { ...process.env, CLAUDE_FLOW_DISABLE_BRIDGE: '1', RUFLO_REQUIRE_REAL_EMBEDDINGS: '', PROBE_REASONINGBANK: mode },
+    env: { ...process.env, CLAUDE_FLOW_DISABLE_BRIDGE: '1', RUFLO_REQUIRE_REAL_EMBEDDINGS: '', PROBE_REASONINGBANK: mode, ...env },
     encoding: 'utf8',
     timeout: 120_000,
   });
+  const error = child.stdout.split('\n').find((l) => l.startsWith('ERROR='));
+  if (error) return { result: null, error: error.slice('ERROR='.length), stderr: child.stderr };
   const line = child.stdout.split('\n').find((l) => l.startsWith('RESULT='));
-  return { result: line ? JSON.parse(line.slice('RESULT='.length)) : null, stderr: child.stderr };
+  return { result: line ? JSON.parse(line.slice('RESULT='.length)) : null, error: undefined, stderr: child.stderr };
 }
 
 // Same deterministic vector the fixture returns.
@@ -67,5 +75,21 @@ describe('ReasoningBank embedder is used by generateLocalEmbedding (#3113, #3114
     expect(result).not.toBeNull();
     expect(result).toMatchObject({ model: 'hash-fallback', backend: 'mock' });
     expect(result.length).toBeGreaterThan(0);
+  }, 150_000);
+
+  it("labels agentic-flow's hash vectors as the hash fallback, not ONNX (#5412)", () => {
+    const { result, stderr } = runProbe('hash');
+    expect(result).not.toBeNull();
+    expect(stderr).toContain('REASONINGBANK_EMBED hello world');
+    // Pre-fix: model 'onnx', backend 'onnx', so memory_bridge_status reported embeddingBackend "onnx".
+    expect(result).toMatchObject({ model: 'hash-fallback', backend: 'mock', dimensions: 384, length: 384 });
+    // The vector is still the one agentic-flow returned.
+    expect(result.head).toEqual(expectedHead('hello world'));
+  }, 150_000);
+
+  it("rejects agentic-flow's hash vectors when real embeddings are required (#5412)", () => {
+    const { result, error } = runProbe('hash', { RUFLO_REQUIRE_REAL_EMBEDDINGS: '1' });
+    expect(result).toBeNull();
+    expect(error).toContain('[no-stub]');
   }, 150_000);
 });
