@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.7 — 2026-12-31
+- chore: the lockfile moves `ws` to 8.23.4 (GHSA-rx28-c24h-x234 and related, high) and the `glob` under `rimraf` to 15.0.20 (GHSA-c2rc-mfgr-7g6v and related, moderate). No code change.
+
 ## 0.11.6 — 2026-12-30
 - chore: the lockfile moves `@grpc/grpc-js` to 1.14.7 (GHSA-f596-whhp-79r4, low) and `minimatch` to 11.0.31 (GHSA-p9q2-3w37-w9wr, moderate). No code change.
 
