@@ -38,6 +38,11 @@ async function runDriver(deps?: { loadBetterSqlite3?: () => Promise<{ default: a
   return checkMemoryPersistenceDriver(deps);
 }
 
+async function runIntegrity(deps: { loadBetterSqlite3: () => Promise<{ default: any }> }) {
+  const { checkMemoryIntegrity } = await import('../src/commands/doctor.js');
+  return checkMemoryIntegrity(deps);
+}
+
 function expectNoDriverInference(check: Check) {
   expect(check.message).not.toMatch(/active driver:|likely created|writes made before|native schema ~|fallback schema shape/i);
   expect(check.fix ?? '').not.toMatch(/init --force/);
@@ -138,20 +143,19 @@ describe('doctor Memory Persistence Driver (#3321)', () => {
   });
 
   it('warns when the wrapper loads but its native binding cannot be constructed', async () => {
-    // #3552: the driver check below is fed the fake directly. `vi.doMock`
-    // here only needs to cover doctor's other checks (via `runDoctor()`),
-    // which the #3321 comment already established as safe to leave mocked.
+    // #3552: both checks are fed the fake directly. A `vi.doMock` of
+    // better-sqlite3 lost the race to the real import under the full suite,
+    // so the real driver opened the file and Memory Integrity passed.
     const brokenBinding = () => ({ default: class {
       constructor() { throw new Error('Could not locate the bindings file. Tried:\n better_sqlite3.node'); }
     } });
-    vi.doMock('better-sqlite3', brokenBinding);
     const driver = await runDriver({ loadBetterSqlite3: async () => brokenBinding() });
-    const { checks } = await runDoctor();
+    const integrity = await runIntegrity({ loadBetterSqlite3: async () => brokenBinding() });
     expect(driver.status).toBe('warn');
     expect(driver.message).toMatch(/binding unavailable/i);
     expect(driver.message).not.toMatch(/better_sqlite3.node/);
     expectNoDriverInference(driver);
-    expect(checks.find((c) => c.name === 'Memory Integrity')?.status).toBe('warn');
+    expect(integrity.status).toBe('warn');
   });
 
   it('does not let a large sql.js table count mask a native open failure', async () => {
@@ -161,14 +165,13 @@ describe('doctor Memory Persistence Driver (#3321)', () => {
     const cantOpen = () => ({ default: class {
       constructor() { throw new Error('SQLITE_CANTOPEN: unable to open database file'); }
     } });
-    vi.doMock('better-sqlite3', cantOpen);
     const driver = await runDriver({ loadBetterSqlite3: async () => cantOpen() });
-    const { checks, result } = await runDoctor();
+    const integrity = await runIntegrity({ loadBetterSqlite3: async () => cantOpen() });
     expect(driver.status).toBe('warn');
     expect(driver.message).toMatch(/could not open.*SQLITE_CANTOPEN/i);
     expectNoDriverInference(driver);
-    expect(checks.find((c) => c.name === 'Memory Integrity')?.status).toBe('fail');
-    expect(result.success).toBe(false);
+    expect(integrity.status).toBe('fail');
+    expect(integrity.message).toMatch(/SQLITE_CANTOPEN/);
   });
 
   it('warns on a count query exception and closes every owned native handle', async () => {

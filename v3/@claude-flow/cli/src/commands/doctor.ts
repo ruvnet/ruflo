@@ -886,7 +886,15 @@ export async function checkMemoryPersistenceDriver(
 // previous version treated this as an ambiguous warn because it couldn't
 // tell corruption from encryption; that ambiguity is what the carve-out
 // resolves).
-async function checkMemoryIntegrity(): Promise<HealthCheck> {
+//
+// The driver loader is injectable for the same reason as
+// checkMemoryPersistenceDriver's (#3552): a `vi.doMock` of better-sqlite3
+// raced this function's own import under the full suite.
+export async function checkMemoryIntegrity(
+  deps: MemoryPersistenceDriverDeps = {},
+): Promise<HealthCheck> {
+  const loadBetterSqlite3 = deps.loadBetterSqlite3
+    ?? (() => import('better-sqlite3') as Promise<{ default: any }>);
   const dbPath = await resolveMemoryDbPath();
   if (!dbPath) return { name: 'Memory Integrity', status: 'warn', message: 'no memory.db found (see Memory Database Presence check above)' };
 
@@ -905,7 +913,7 @@ async function checkMemoryIntegrity(): Promise<HealthCheck> {
   // while genuine open/query failures remain authoritative failures here.
   let Database: any;
   try {
-    Database = ((await import('better-sqlite3')) as any).default;
+    Database = ((await loadBetterSqlite3()) as any).default;
   } catch {
     Database = null; // not installed — fall through to the sql.js fallback below.
   }
