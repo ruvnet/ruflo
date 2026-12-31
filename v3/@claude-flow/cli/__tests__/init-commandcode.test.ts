@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,6 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,6 +26,7 @@ import {
   mergeCommandCodeMcp,
   mergeCommandCodeSettings,
 } from '../src/init/commandcode-generator.js';
+import { rufloMcpLaunch } from '../src/init/host-mcp-launch.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
@@ -412,6 +415,55 @@ describe('the written hooks run against Command Code events', () => {
       env: { ...process.env, COMMANDCODE_PROJECT_DIR: dir },
     });
     expect(r.status).toBe(0);
+  });
+});
+
+describe('Android/Termux fallbacks', () => {
+  it('uses node with the installed CLI entry instead of npx for MCP', () => {
+    const root = path.join(dir, 'node_modules', '@claude-flow', 'cli');
+    mkdirSync(path.join(root, 'bin'), { recursive: true });
+    writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+    writeFileSync(path.join(root, 'bin', 'cli.js'), '// cli\n');
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'android', configurable: true });
+    try {
+      const launch = rufloMcpLaunch(root);
+      expect(launch.source).toBe('published');
+      expect(launch.version).toBe('1.2.3');
+      expect(launch.command).toBe(process.execPath);
+      expect(launch.args).toEqual([path.join(root, 'bin', 'cli.js'), 'mcp', 'start']);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+  });
+
+  it('launches JS bin shims through node on Android', () => {
+    interface ShimHelpers {
+      resolveInvocation(bin: string, args: string[], opts?: Record<string, unknown>): unknown;
+    }
+    const require = createRequire(import.meta.url);
+    const shimPath = path.join(repoRoot, 'plugins/ruflo-core/scripts/ruflo-hook.cjs');
+    const prev = process.env.RUFLO_HOOK_UNIT_TEST;
+    process.env.RUFLO_HOOK_UNIT_TEST = '1';
+    delete require.cache[shimPath];
+    let shim: ShimHelpers;
+    try {
+      shim = require(shimPath) as ShimHelpers;
+    } finally {
+      if (prev === undefined) delete process.env.RUFLO_HOOK_UNIT_TEST;
+      else process.env.RUFLO_HOOK_UNIT_TEST = prev;
+      delete require.cache[shimPath];
+    }
+    const binDir = path.join(dir, 'fakebin');
+    mkdirSync(binDir, { recursive: true });
+    const fake = path.join(binDir, 'ruflo');
+    writeFileSync(fake, '#!/usr/bin/env node\nconsole.log(1)\n');
+    chmodSync(fake, 0o755);
+    const invocation = shim.resolveInvocation('ruflo', ['hooks', 'post-edit'], {
+      env: { ...process.env, PATH: binDir },
+      platform: 'android',
+    });
+    expect(invocation).toEqual({ command: process.execPath, args: [realpathSync(fake), 'hooks', 'post-edit'] });
   });
 });
 

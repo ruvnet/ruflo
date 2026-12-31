@@ -45,6 +45,18 @@ npx -y ruflo@latest init --commandcode --force
 npx -y ruflo@latest init --commandcode --commandcode-user
 ```
 
+**Android / Termux:** the published dependency graph declares `os: darwin,linux,win32` for
+`@claude-flow/memory`, so `npx`/plain `npm install` fails with `EBADPLATFORM`, and npm bin shims
+with `#!/usr/bin/env node` need termux-exec. Install globally with:
+
+```bash
+npm install -g ruflo --force
+```
+
+On Android, `init --commandcode` detects the global install and writes an absolute
+`node <...>/bin/cli.js mcp start` server command (the ephemeral `_npx` cache is never used), and
+the hook shim launches JS bin entrypoints through `node` instead of relying on `/usr/bin/env`.
+
 Then start `cmd` in the project:
 
 1. Trust the folder when Command Code asks. Project `.mcp.json` servers and project hooks only run
