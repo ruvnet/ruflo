@@ -130,6 +130,8 @@ const KNOWN_ESCAPE_HATCHES = new Set([
   'RUFLO_DAEMON_LOCK_WAIT_MS',    // How long `daemon start` waits on another start's spawn lock; operator tuning knob, env-only by design (no `daemon start` flag)
   'CLAUDE_FLOW_POLICY_LEDGER_RETENTION', // Operator policy-writer retention window, shared by CLI and long-lived MCP transactions; no per-request flag owns the writer lifecycle. Pruned receipts remain archived and authenticated (#3164/#3892).
   'CLAUDE_FLOW_POLICY_AUDIT_MAX_RECORD_BYTES', // Operator memory-safety bound shared by archive preflight and full-audit replay, including MCP calls. Intentionally process-wide, not caller-overridable; validated 1 KiB–64 MiB with an unchanged 16 MiB default (#3892).
+  'RUFLO_POLICY_DIR', // Deployment-level policy state directory relocation for shared volumes/containers (#5123), shared across CLI and long-lived MCP transactions where no single invocation owns the storage root.
+  'RUFLO_POLICY_LOCK_STALE_MS', // Deployment-level opt-in age threshold (ms) for reclaiming stale foreign-host/boot/PID-namespace state.lock files on shared volumes/containers (#5123); applies process-wide across CLI and MCP lock acquisitions rather than a per-invocation flag.
 
   // ── Logging / diagnostics ───────────────────────────────────────────────────
   'CLAUDE_FLOW_LOG_LEVEL',

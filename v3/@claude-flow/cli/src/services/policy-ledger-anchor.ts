@@ -78,7 +78,21 @@ export interface AnchorMirrorResetRecord {
   projectRoot: string;
 }
 
-export const anchorLogPath = (projectRoot: string): string => join(resolve(projectRoot), '.claude-flow', 'policy', ANCHOR_LOG_FILE);
+/**
+ * Directory holding per-project policy state (`state.json`, `state.lock`,
+ * `ledger-anchors.json`, `receipts.ledger.jsonl`). Defaults to
+ * `<projectRoot>/.claude-flow/policy`, or `RUFLO_POLICY_DIR` (resolved against
+ * `projectRoot` when relative) for shared-volume / container deployments (#5123).
+ */
+export function resolvePolicyDir(projectRoot: string): string {
+  const override = process.env.RUFLO_POLICY_DIR?.trim();
+  if (override && !override.includes('\0')) {
+    return resolve(resolve(projectRoot), override);
+  }
+  return join(resolve(projectRoot), '.claude-flow', 'policy');
+}
+
+export const anchorLogPath = (projectRoot: string): string => join(resolvePolicyDir(projectRoot), ANCHOR_LOG_FILE);
 
 /**
  * The home directory trust material lives under: $HOME when it is an absolute path, else the account's home. An empty or relative
@@ -124,7 +138,7 @@ function mirrorPath(projectRoot: string): string {
  */
 export function resetOrphanedAnchorMirror(
   projectRoot: string,
-  policyDir: string = join(resolve(projectRoot), '.claude-flow', 'policy'),
+  policyDir: string = resolvePolicyDir(projectRoot),
   by: string = userInfo().username,
 ): AnchorMirrorResetRecord | undefined {
   const resolvedRoot = resolve(projectRoot);
@@ -181,7 +195,7 @@ export function resetOrphanedAnchorMirror(
 // module) — same pattern already used by anchorLogPath above.
 const ARCHIVE_FILE = 'receipts.ledger.jsonl';
 function archiveLedgerPath(projectRoot: string): string {
-  return join(resolve(projectRoot), '.claude-flow', 'policy', ARCHIVE_FILE);
+  return join(resolvePolicyDir(projectRoot), ARCHIVE_FILE);
 }
 
 const TAIL_READ_INITIAL_BYTES = 64 * 1024;
