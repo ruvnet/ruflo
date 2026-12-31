@@ -1554,6 +1554,8 @@ export async function bridgeSearchEntries(options: {
   }[];
   searchTime: number;
   searchMethod?: string;
+  /** Rows whose stored vector length differs from the query's; matched by keyword only. */
+  skippedMismatchedEmbeddings?: number;
   error?: string;
 } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeSearchEntries(options));
@@ -1625,6 +1627,7 @@ export async function bridgeSearchEntries(options: {
     const cacheKey = options.dbPath ?? '';
     const prevEmbeddings = embeddingCaches.get(cacheKey);
     const nextEmbeddings = rows.length <= EMBEDDING_CACHE_MAX_ROWS ? new Map<string, CachedEmbedding>() : null;
+    let skippedMismatched = 0;
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
@@ -1635,7 +1638,8 @@ export async function bridgeSearchEntries(options: {
       // Semantic scoring via cosine similarity
       if (queryEmbedding && row.embedding) {
         const embedding = cachedEmbedding(prevEmbeddings, nextEmbeddings, String(row.id), row.updated_at, String(row.embedding));
-        if (embedding) semanticScore = cosineSim(queryEmbedding, embedding);
+        if (embedding && embedding.length !== queryEmbedding.length) skippedMismatched++;
+        else if (embedding) semanticScore = cosineSim(queryEmbedding, embedding);
       }
 
       // Phase 2: BM25 keyword scoring (replaces String.includes fallback)
@@ -1698,6 +1702,7 @@ export async function bridgeSearchEntries(options: {
       results: results.slice(0, limit),
       searchTime: Date.now() - startTime,
       searchMethod: queryEmbedding ? 'hybrid-bm25-semantic' : 'bm25-only',
+      ...(skippedMismatched ? { skippedMismatchedEmbeddings: skippedMismatched } : {}),
     };
   } catch {
     return null;
@@ -4452,9 +4457,12 @@ export async function bridgeCountEmbeddings(options?: {
 
 function cosineSim(a: ArrayLike<number>, b: ArrayLike<number>): number {
   if (!a || !b || a.length === 0 || b.length === 0) return 0;
-  const len = Math.min(a.length, b.length);
+  // Vectors of different lengths come from different models and are not
+  // comparable; cutting the longer one short produced meaningless scores.
+  // Same rule as memory-initializer's cosineSim (#5596).
+  if (a.length !== b.length) return 0;
   let dot = 0, normA = 0, normB = 0;
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < a.length; i++) {
     const ai = a[i], bi = b[i];
     dot += ai * bi;
     normA += ai * ai;
