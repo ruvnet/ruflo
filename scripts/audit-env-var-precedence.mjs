@@ -73,6 +73,7 @@ const KNOWN_ESCAPE_HATCHES = new Set([
   'RUFLO_SUBLINEAR_NATIVE',       // Manual override for native vs WASM sublinear — CI/perf knob
   'RUFLO_METAHARNESS_CACHE_BASE', // CI/test seam: relocates the ~/.ruflo pinned-cache root in metaharness smoke tests — intentionally env-only, plugin scripts have no CLI-flag surface
   'RUFLO_FUNNEL',                 // Read inside the generated hook-handler.cjs (ADR-312/313 rate-limit nudge), not a typed CLI invocation — no command surface to attach a flag to
+  'RUFLO_HELPERS_REFRESH',        // #5375: picks the project-helper auto-refresh mode (untracked|always|off). The refresh runs during CLI startup before any command parses its flags, so there is no invocation to attach a flag to.
   'RUFLO_STATUSLINE_HYPERLINKS',  // Terminal-capability opt-out for OSC 8 hyperlinks in the statusline hook, same pattern as NO_COLOR — the statusline runs as a hook script, never a user-typed CLI command
   'RUFLO_STATUSLINE_HYPERLINKS_TMUX', // Opt-in override of the tmux OSC 8 mangling workaround above — same hook-script context, no CLI surface
   'RUFLO_STATUSLINE_IDENTITY',    // Hook-only display mode (`project` default, `author` compatibility); statusline has no interactive CLI surface
@@ -129,6 +130,8 @@ const KNOWN_ESCAPE_HATCHES = new Set([
   'RUFLO_DAEMON_LOCK_WAIT_MS',    // How long `daemon start` waits on another start's spawn lock; operator tuning knob, env-only by design (no `daemon start` flag)
   'CLAUDE_FLOW_POLICY_LEDGER_RETENTION', // Operator policy-writer retention window, shared by CLI and long-lived MCP transactions; no per-request flag owns the writer lifecycle. Pruned receipts remain archived and authenticated (#3164/#3892).
   'CLAUDE_FLOW_POLICY_AUDIT_MAX_RECORD_BYTES', // Operator memory-safety bound shared by archive preflight and full-audit replay, including MCP calls. Intentionally process-wide, not caller-overridable; validated 1 KiB–64 MiB with an unchanged 16 MiB default (#3892).
+  'RUFLO_POLICY_DIR', // Deployment-level policy state directory relocation for shared volumes/containers (#5123), shared across CLI and long-lived MCP transactions where no single invocation owns the storage root.
+  'RUFLO_POLICY_LOCK_STALE_MS', // Deployment-level opt-in age threshold (ms) for reclaiming stale foreign-host/boot/PID-namespace state.lock files on shared volumes/containers (#5123); applies process-wide across CLI and MCP lock acquisitions rather than a per-invocation flag.
 
   // ── Logging / diagnostics ───────────────────────────────────────────────────
   'CLAUDE_FLOW_LOG_LEVEL',

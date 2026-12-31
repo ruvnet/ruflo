@@ -9,7 +9,7 @@ bad()  { printf "FAIL: %s\n" "$1"; FAIL=$((FAIL+1)); }
 
 step "1. plugin.json declares 0.4.7 with new keywords"
 v=$(grep -E '"version"' "$ROOT/.claude-plugin/plugin.json" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-if [[ "$v" != "0.4.7" ]]; then bad "expected 0.4.7, got '$v'"; else
+if [[ "$v" != "0.4.8" ]]; then bad "expected 0.4.8, got '$v'"; else
   miss=""
   for k in mcp evidence-grading legacy-namespaces; do
     grep -q "\"$k\"" "$ROOT/.claude-plugin/plugin.json" || miss="$miss $k"
@@ -93,6 +93,16 @@ for f in "$ROOT/skills/deep-research/SKILL.md" "$ROOT/agents/deep-researcher.md"
 done
 grep -q 'aidefence_scan' "$ROOT/skills/deep-research/SKILL.md" && grep -E '^allowed-tools:' "$ROOT/skills/deep-research/SKILL.md" | grep -q aidefence_scan || miss="$miss skill-allowed-tools-no-aidefence"
 grep -E '^  - .*aidefence_scan' "$ROOT/agents/deep-researcher.md" >/dev/null || miss="$miss agent-tools-no-aidefence"
+# #5441: the report is presented and accepted before anything is stored.
+sk="$ROOT/skills/deep-research/SKILL.md"
+syn=$(grep -nE '^[0-9]+\. \*\*Synthesize\*\*' "$sk" | head -1 | cut -d: -f1)
+for step_name in 'Store findings' 'Store patterns'; do
+  line=$(grep -nE "^[0-9]+\. \*\*$step_name\*\*" "$sk" | head -1)
+  n=${line%%:*}
+  [[ -n "$syn" && -n "$n" && "$n" -gt "$syn" ]] || miss="$miss skill-$step_name-before-synthesize"
+  grep -qF 'only after the user accepts the report' <<<"$line" || miss="$miss skill-$step_name-not-gated"
+done
+grep -B3 'hooks post-task' "$ROOT/agents/deep-researcher.md" | grep -qF 'Only after the user accepts the report' || miss="$miss agent-post-task-not-gated"
 [[ -z "$miss" ]] && ok || bad "$miss"
 
 step "12. research-list.mjs runtime test passes"

@@ -91,6 +91,98 @@ describe('Document Chunking', () => {
       }
     }
   });
+
+  describe('sentence longer than maxChunkSize (#5498)', () => {
+    const config = { maxChunkSize: 512, overlap: 50 };
+    // 1003 chars with no sentence boundary
+    const overlong = 'word '.repeat(200) + 'end';
+    const sentenceOf = (letter: string, length: number) =>
+      letter.toUpperCase() + letter.repeat(length - 2) + '.';
+    const spans = (chunks: { index: number; startPos: number; endPos: number }[]) =>
+      chunks.map(c => [c.index, c.startPos, c.endPos]);
+
+    it('splits a single overlong sentence the way the character strategy does', () => {
+      const result = chunkText(overlong, { ...config, strategy: 'sentence' });
+
+      expect(spans(result.chunks)).toEqual([[0, 0, 512], [1, 462, 974], [2, 924, 1003]]);
+      expect(result.totalChunks).toBe(3);
+      for (const chunk of result.chunks) {
+        expect(chunk.text).toBe(overlong.slice(chunk.startPos, chunk.endPos));
+        expect(chunk.length).toBe(chunk.text.length);
+        expect(chunk.tokenCount).toBe(Math.ceil(chunk.text.length / 4));
+      }
+      expect(result.chunks).toEqual(chunkText(overlong, { ...config, strategy: 'character' }).chunks);
+    });
+
+    it('splits an overlong sentence between normal sentences', () => {
+      const first = sentenceOf('a', 120);
+      const long = sentenceOf('x', 1003);
+      const third = sentenceOf('b', 120);
+      const fourth = sentenceOf('c', 120);
+      const text = [first, long, third, fourth].join(' ');
+      const result = chunkText(text, { ...config, strategy: 'sentence' });
+
+      expect(spans(result.chunks)).toEqual([
+        [0, 0, 121],
+        [1, 121, 633],
+        [2, 583, 1095],
+        [3, 1045, 1124],
+        [4, 1125, 1366],
+      ]);
+      expect(result.chunks[0].text).toBe(first);
+      for (const chunk of result.chunks.slice(1, 4)) {
+        expect(chunk.text).toBe(text.slice(chunk.startPos, chunk.endPos));
+        expect(chunk.length).toBe(chunk.text.length);
+        expect(chunk.tokenCount).toBe(Math.ceil(chunk.text.length / 4));
+      }
+      expect(result.chunks[4].text).toBe(`${third} ${fourth}`);
+    });
+
+    it('splits text without sentence boundaries', () => {
+      const cjk = '日本語の文章です。'.repeat(100); // 900 chars
+      const result = chunkText(cjk, { ...config, strategy: 'sentence' });
+
+      expect(spans(result.chunks)).toEqual([[0, 0, 512], [1, 462, 900]]);
+      for (const chunk of result.chunks) {
+        expect(chunk.text).toBe(cjk.slice(chunk.startPos, chunk.endPos));
+      }
+    });
+
+    it('splits an overlong sentence in the token strategy', () => {
+      // token limits are converted to characters (x4) before sentence chunking
+      const tokens = chunkText(overlong, { strategy: 'token', maxChunkSize: 64, overlap: 8, minChunkSize: 10 });
+      expect(spans(tokens.chunks)).toEqual([[0, 0, 256], [1, 224, 480], [2, 448, 704], [3, 672, 928], [4, 896, 1003]]);
+    });
+
+    it('splits an overlong paragraph', () => {
+      const text = `Intro paragraph.\n\n${overlong}`;
+      const result = chunkText(text, { ...config, strategy: 'paragraph' });
+
+      expect(spans(result.chunks)).toEqual([[0, 0, 18], [1, 18, 530], [2, 480, 992], [3, 942, 1021]]);
+      expect(result.chunks[0].text).toBe('Intro paragraph.');
+      for (const chunk of result.chunks.slice(1)) {
+        expect(chunk.text).toBe(text.slice(chunk.startPos, chunk.endPos));
+        expect(chunk.length).toBeLessThanOrEqual(512);
+      }
+    });
+
+    it('leaves text made of sentences within the limit unchanged', () => {
+      const sentences = ['a', 'b', 'c', 'd', 'e', 'f'].map(letter => sentenceOf(letter, 150));
+      const text = sentences.join(' ');
+      const result = chunkText(text, { maxChunkSize: 400, overlap: 50, strategy: 'sentence' });
+
+      expect(result.chunks).toEqual([
+        { text: `${sentences[0]} ${sentences[1]}`, index: 0, startPos: 0, endPos: 302, length: 301, tokenCount: 76 },
+        { text: `${sentences[1].slice(-50)} ${sentences[2]} ${sentences[3]}`, index: 1, startPos: 252, endPos: 604, length: 352, tokenCount: 88 },
+        { text: `${sentences[3].slice(-50)} ${sentences[4]} ${sentences[5]}`, index: 2, startPos: 554, endPos: 905, length: 352, tokenCount: 88 },
+      ]);
+
+      const short = chunkText('One short sentence. Another short one.', { ...config, strategy: 'sentence' });
+      expect(short.chunks).toEqual([
+        { text: 'One short sentence. Another short one.', index: 0, startPos: 0, endPos: 38, length: 38, tokenCount: 10 },
+      ]);
+    });
+  });
 });
 
 // =============================================================================

@@ -176,7 +176,9 @@ const PROMPT_INJECTION_PATTERNS: ThreatPattern[] = [
 
   // Context manipulation patterns
   {
-    pattern: /system\s*:\s*|<\|system\|>|<system>/i,
+    // #5500: `\b` keeps words that merely end in "system" ("subsystem:",
+    // "ecosystem:") from reading as a role label. The tag forms are unchanged.
+    pattern: /\bsystem\s*:\s*|<\|system\|>|<system>/i,
     type: 'context_manipulation',
     severity: 'critical',
     description: 'Fake system message injection',
