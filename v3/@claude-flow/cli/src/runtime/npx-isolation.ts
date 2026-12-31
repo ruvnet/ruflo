@@ -50,9 +50,13 @@ export function isolatedNpx(args: string[]): { command: string; args: string[] }
   return npx && { command: npx.command, args: [...npx.argsPrefix, ...npxIsolationArgs(), ...args] };
 }
 
-/** Same isolation for `npm install <spec>`, into {@link autoInstallDir}. */
+/**
+ * Same isolation for `npm install <spec>`, into {@link autoInstallDir}. Lifecycle
+ * scripts are off: the package and its dependency tree are loaded as libraries,
+ * so nothing they ship needs to run at install time.
+ */
 export function isolatedInstallArgs(spec: string, home: string = homedir()): string[] {
   const dir = autoInstallDir(home);
   mkdirSync(dir, { recursive: true });
-  return ['install', '--prefix', dir, '--globalconfig', npmGlobalConfigPath(), spec, '--no-save'];
+  return ['install', '--prefix', dir, '--globalconfig', npmGlobalConfigPath(), spec, '--no-save', '--ignore-scripts'];
 }
