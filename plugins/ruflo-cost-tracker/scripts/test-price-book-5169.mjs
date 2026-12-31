@@ -2,7 +2,7 @@
 /**
  * Regression guard for ruvnet/ruflo#5169: every Claude version resolves to its
  * own price-book row at the list rates on
- * https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-11-28),
+ * https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-31),
  * Haiku 5.5 switches rates above 100K prompt tokens, and track.mjs / session.mjs
  * price each response at its model's row with 1h cache writes at the 1h rate.
  *
@@ -34,6 +34,7 @@ const PAGE = {
   'claude-fable-5-2': [8, 10, 16, 0.2, 40],
   'claude-fable-5-1': [10, 12.5, 20, 0.25, 50],
   'claude-fable-5': [10, 12.5, 20, 1, 50],
+  'claude-opus-5-6': [4, 5, 8, 0.2, 20],
   'claude-opus-5-5': [4, 5, 8, 0.2, 20],
   'claude-opus-5': [5, 6.25, 10, 0.5, 25],
   'claude-opus-4-8': [5, 6.25, 10, 0.5, 25],
@@ -42,6 +43,7 @@ const PAGE = {
   'claude-opus-4-5': [5, 6.25, 10, 0.5, 25],
   'claude-opus-4-1': [15, 18.75, 30, 1.5, 75],
   'claude-opus-4': [15, 18.75, 30, 1.5, 75],
+  'claude-sonnet-5-6': [2, 2.5, 4, 0.1, 10],
   'claude-sonnet-5-5': [2, 2.5, 4, 0.1, 10],
   'claude-sonnet-5': [2, 2.5, 4, 0.2, 10],
   'claude-sonnet-4-6': [3, 3.75, 6, 0.3, 15],
@@ -59,6 +61,8 @@ const IDS = {
   'claude-fable-5-1': 'claude-fable-5-1',
   'claude-fable-5': 'claude-fable-5',
   'claude-fable-5-20260301': 'claude-fable-5', // a dated Fable 5 id must not be caught by fable-5-2
+  'claude-opus-5-6': 'claude-opus-5-6',
+  'claude-opus-5-6[1m]': 'claude-opus-5-6',
   'claude-opus-5-5': 'claude-opus-5-5',
   'claude-opus-5-5[1m]': 'claude-opus-5-5',
   'claude-opus-5': 'claude-opus-5',
@@ -70,6 +74,7 @@ const IDS = {
   'claude-opus-4-1-20250805': 'claude-opus-4-1',
   'claude-opus-4-20250514': 'claude-opus-4',
   'claude-opus-4-0': 'claude-opus-4',
+  'claude-sonnet-5-6': 'claude-sonnet-5-6',
   'claude-sonnet-5-5': 'claude-sonnet-5-5',
   'claude-sonnet-5': 'claude-sonnet-5',
   'claude-sonnet-4-6': 'claude-sonnet-4-6',
@@ -78,11 +83,14 @@ const IDS = {
   'claude-haiku-5-5': 'claude-haiku-5-5',
   'claude-haiku-4-5-20251001': 'claude-haiku-4-5',
   'claude-3-opus-20240229': 'claude-opus-legacy',
+  'claude-3-7-sonnet-20250219': 'claude-sonnet-legacy',
   // Dotted ids (OpenRouter style, typed --compare ids) resolve to the same rows.
   'anthropic/claude-haiku-4.5': 'claude-haiku-4-5',
   'anthropic/claude-opus-4.8': 'claude-opus-4-8',
   'anthropic/claude-sonnet-4': 'claude-sonnet-4',
   'claude-opus-4.1': 'claude-opus-4-1',
+  'claude-opus-5.6': 'claude-opus-5-6',
+  'claude-sonnet-5.6': 'claude-sonnet-5-6',
   'claude-opus-5.5': 'claude-opus-5-5',
   'claude-sonnet-5.5': 'claude-sonnet-5-5',
   'claude-fable-5.2': 'claude-fable-5-2',
@@ -111,6 +119,15 @@ test('ledger: an unlisted Fable minor falls back to the approx family row', () =
   const e = lookup('claude-fable-5-3', 'claude');
   assert.equal(e.id, 'claude-fable-family');
   assert.equal(e.approx, true);
+});
+
+test('ledger: an unlisted newer Opus or Sonnet is priced near the current list, not at the pre-5 rates', () => {
+  for (const [model, current] of [['claude-opus-5-9', 'claude-opus-5-6'], ['claude-opus-6', 'claude-opus-5-6'], ['claude-sonnet-5-9', 'claude-sonnet-5-6'], ['claude-sonnet-6', 'claude-sonnet-5-6']]) {
+    const e = lookup(model, 'claude');
+    assert.equal(e.approx, true, model);
+    const now = lookup(current, 'claude');
+    for (const rate of ['input', 'output', 'cache_write_5m', 'cache_write_1h', 'cache_read']) assert.equal(e[rate], now[rate], `${model} ${rate}`);
+  }
 });
 
 // Haiku 5.5: prompt = input + cache reads + cache writes; over 100,000 → long-prompt rates for every token.
