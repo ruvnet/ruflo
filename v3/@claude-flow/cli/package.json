@@ -144,7 +144,7 @@
   },
   "optionalDependencies": {
     "@agntcy/slim-bindings": "2.1.1",
-    "@claude-flow/aidefence": "3.2.2",
+    "@claude-flow/aidefence": "3.2.3",
     "@claude-flow/memory": "3.4.4",
     "@metaharness/flywheel": "~0.1.10",
     "@metaharness/radio": "~0.1.0",
