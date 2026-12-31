@@ -524,7 +524,7 @@ class LocalReasoningBank {
 
           const removed = totalLoaded - byContent.size;
           if (removed > 0) {
-            console.log(`Deduplicated ${removed} patterns (${byContent.size} unique)`);
+            console.warn(`Deduplicated ${removed} patterns (${byContent.size} unique)`);
             // Persist the compacted set immediately so the file shrinks on disk.
             // Mark every kept row dirty so this compaction wins over the disk
             // copies, and tombstone the discarded duplicates.

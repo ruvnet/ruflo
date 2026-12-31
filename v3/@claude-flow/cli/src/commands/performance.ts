@@ -31,12 +31,17 @@ const benchmarkCommand: Command = {
     const warmup = parseInt(ctx.flags.warmup as string || '10', 10);
     const outputFormat = ctx.flags.output as string || 'text';
 
-    output.writeln();
-    output.writeln(output.bold('Performance Benchmark (Real Measurements)'));
-    output.writeln(output.dim('─'.repeat(60)));
+    // In JSON mode stdout carries only the report.
+    const jsonOutput = outputFormat === 'json';
+
+    if (!jsonOutput) {
+      output.writeln();
+      output.writeln(output.bold('Performance Benchmark (Real Measurements)'));
+      output.writeln(output.dim('─'.repeat(60)));
+    }
 
     const spinner = output.createSpinner({ text: `Running ${suite} benchmarks...`, spinner: 'dots' });
-    spinner.start();
+    if (!jsonOutput) spinner.start();
 
     // Import real implementations
     const {
@@ -221,10 +226,10 @@ const benchmarkCommand: Command = {
     }
 
     const totalTime = ((Date.now() - startTotal) / 1000).toFixed(2);
-    spinner.succeed(`Completed ${iterations} iterations in ${totalTime}s`);
+    if (!jsonOutput) spinner.succeed(`Completed ${iterations} iterations in ${totalTime}s`);
 
     // Output results
-    if (outputFormat === 'json') {
+    if (jsonOutput) {
       output.printJson({ suite, iterations, totalTime: `${totalTime}s`, results });
     } else {
       output.writeln();
@@ -353,9 +358,12 @@ const metricsCommand: Command = {
     const timeframe = ctx.flags.timeframe as string || '24h';
     const format = ctx.flags.format as string || 'text';
 
-    output.writeln();
-    output.writeln(output.bold(`Performance Metrics (${timeframe})`));
-    output.writeln(output.dim('─'.repeat(50)));
+    // For json and prometheus stdout carries only the requested document.
+    if (format !== 'json' && format !== 'prometheus') {
+      output.writeln();
+      output.writeln(output.bold(`Performance Metrics (${timeframe})`));
+      output.writeln(output.dim('─'.repeat(50)));
+    }
 
     // Real system metrics
     const memUsage = process.memoryUsage();
