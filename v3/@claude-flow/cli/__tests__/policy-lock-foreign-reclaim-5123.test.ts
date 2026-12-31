@@ -1,5 +1,5 @@
 import './helpers/isolated-policy-trust.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -193,4 +193,48 @@ describe('#5123 opt-in foreign policy lock reclamation & RUFLO_POLICY_DIR', () =
     expect(existsSync(join(customPolicyDir, 'state.lock'))).toBe(false);
     expect(existsSync(join(projectRoot, '.claude-flow', 'policy'))).toBe(false);
   });
+
+  it('fails closed on Linux when /proc identity (pidns or boot_id) is unavailable, even when aged past RUFLO_POLICY_LOCK_STALE_MS', async () => {
+    if (process.platform !== 'linux') return;
+    process.env.RUFLO_POLICY_LOCK_STALE_MS = '1000';
+    const { root, lock, owner } = await setup();
+    const liveContent = JSON.stringify({ ...owner, pid: livePid() });
+
+    for (const missing of ['pidns', 'boot'] as const) {
+      plantAgedLock(lock, liveContent, 2 * 24 * 60 * 60 * 1000);
+      vi.resetModules();
+      vi.doMock('node:fs', async () => {
+        const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+        return {
+          ...actual,
+          readlinkSync: missing === 'pidns'
+            ? ((p: Parameters<typeof actual.readlinkSync>[0], ...rest: unknown[]) => {
+                if (String(p) === '/proc/self/ns/pid') throw new Error('EACCES');
+                return actual.readlinkSync(p, ...(rest as []));
+              })
+            : actual.readlinkSync,
+          readFileSync: missing === 'boot'
+            ? ((p: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
+                if (String(p) === '/proc/sys/kernel/random/boot_id') throw new Error('EACCES');
+                return actual.readFileSync(p, ...(rest as []));
+              })
+            : actual.readFileSync,
+        };
+      });
+      try {
+        const fresh = await import('../src/services/policy-runtime.js');
+        const err = await fresh.authorizeMcpTool(
+          'memory_retrieve',
+          { key: 'k', namespace: 'default' },
+          { projectRoot: root },
+          fresh.classifyMcpTool('memory_retrieve'),
+        ).then(() => undefined, (e: unknown) => e as Error);
+        expect(err?.message, `missing=${missing}`).toMatch(/policy-state-lock-timeout/);
+        expect(readFileSync(lock, 'utf8'), `missing=${missing}`).toBe(liveContent);
+      } finally {
+        vi.doUnmock('node:fs');
+        vi.resetModules();
+      }
+    }
+  }, 25_000);
 });

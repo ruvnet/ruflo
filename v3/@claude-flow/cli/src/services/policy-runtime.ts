@@ -179,12 +179,16 @@ function lockOwnerIsDead(lockPath: string): boolean {
 
 /**
  * Opt-in age-based takeover only for foreign-host / foreign-boot /
- * foreign-namespace / legacy locks on shared volumes (#5123). Local owners,
+ * foreign-namespace locks on shared volumes (#5123). Local owners,
  * non-regular files, and empty/unparsable locks still fail closed.
  */
 function lockOwnerIsStaleForeign(lockPath: string): boolean {
   const staleMs = foreignLockStaleMs();
   if (staleMs === undefined) return false;
+  // Without /proc, one Linux kernel boot or PID namespace cannot be told
+  // from another, so a live local owner would look foreign; fail closed.
+  if (process.platform === 'linux'
+    && (PID_NAMESPACE === undefined || BOOT_ID === undefined)) return false;
   try {
     const st = lstatSync(lockPath);
     if (!st.isFile()) return false;
@@ -202,8 +206,7 @@ function lockOwnerIsStaleForeign(lockPath: string): boolean {
       owner.host === hostname()
       && owner.platform === process.platform
       && owner.pidns === PID_NAMESPACE
-      && owner.boot === BOOT_ID
-      && (process.platform !== 'linux' || (PID_NAMESPACE !== undefined && BOOT_ID !== undefined));
+      && owner.boot === BOOT_ID;
     if (isLocal) return false;
     return readLockFile(lockPath) === read;
   } catch {
