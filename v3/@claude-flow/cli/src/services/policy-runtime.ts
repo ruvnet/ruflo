@@ -307,7 +307,9 @@ export async function acquireLock(lockPath: string): Promise<() => void> {
  * written to a private temp file that link() publishes atomically: link fails
  * with EEXIST when the lock exists and never follows a symlink at the target.
  * Filesystems without hard links, and Windows, keep create-then-write, which
- * removes its own lock if the write fails.
+ * removes its own lock if the write fails. Android/Termux answers link() with
+ * EACCES (SELinux forbids hard links in app data), so treat it like a
+ * no-hard-link filesystem.
  */
 function createLockFile(lockPath: string, ownership: string, createFlags: number): void {
   if (process.platform !== 'win32') {
@@ -319,7 +321,7 @@ function createLockFile(lockPath: string, ownership: string, createFlags: number
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS') throw error;
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS') throw error;
     } finally {
       try { unlinkSync(temp); } catch { /* already gone */ }
     }

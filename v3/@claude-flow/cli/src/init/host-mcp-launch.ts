@@ -7,6 +7,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -42,6 +43,42 @@ function packageVersion(root: string): string {
 }
 
 /**
+ * Android/Termux cannot install the published npm graph through npx:
+ * @claude-flow/memory rejects `os: android` (EBADPLATFORM), and npm bin shims
+ * with a `#!/usr/bin/env node` shebang fail when termux-exec is not active.
+ * A globally installed `ruflo` (or @claude-flow/cli) can still be started as
+ * `node <entry> mcp start`. Only accept a stable install — never the ephemeral
+ * npx cache (`_npx`), which is not guaranteed to survive.
+ */
+function androidInstalledEntry(root: string): string | null {
+  const candidates: string[] = [];
+  if (!root.split(path.sep).includes('_npx')) {
+    candidates.push(path.join(root, 'bin', 'cli.js'), path.join(root, 'bin', 'ruflo.js'));
+  }
+  const prefix = path.resolve(path.dirname(process.execPath), '..');
+  for (const base of [prefix, path.join(os.homedir(), '.local')]) {
+    candidates.push(
+      path.join(base, 'lib', 'node_modules', 'ruflo', 'bin', 'ruflo.js'),
+      path.join(base, 'lib', 'node_modules', '@claude-flow', 'cli', 'bin', 'cli.js'),
+    );
+  }
+  for (const file of candidates) {
+    try {
+      if (fs.statSync(file).isFile()) return file;
+    } catch {
+      /* keep looking */
+    }
+  }
+  return null;
+}
+
+/** Version of the package that owns `entry` (…/<pkg>/bin/<script>), or fallback. */
+function entryVersion(entry: string, fallback: string): string {
+  const v = packageVersion(path.dirname(path.dirname(entry)));
+  return v !== '0.0.0' ? v : fallback;
+}
+
+/**
  * How a host starts the Ruflo MCP server.
  *
  * The team_* tools ship in the same release as the host init, so the server is
@@ -60,6 +97,17 @@ export function rufloMcpLaunch(root: string = cliPackageRoot()): McpLaunch {
       source: 'checkout',
       version,
     };
+  }
+  if (process.platform === 'android') {
+    const entry = androidInstalledEntry(root);
+    if (entry) {
+      return {
+        command: process.execPath,
+        args: [entry, 'mcp', 'start'],
+        source: 'published',
+        version: entryVersion(entry, version),
+      };
+    }
   }
   const npxArgs = ['-y', `ruflo@${version}`, 'mcp', 'start'];
   return process.platform === 'win32'
