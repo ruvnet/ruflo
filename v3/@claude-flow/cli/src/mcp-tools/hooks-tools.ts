@@ -178,7 +178,12 @@ let routerInitPromise: Promise<SemanticRouterHandle> | null = null;
 // ── Runtime routing outcome persistence ──────────────────────────────
 // Closes the learning loop: post-task records outcomes → route loads them.
 
-const ROUTING_OUTCOMES_PATH = join(resolve('.'), '.claude-flow/routing-outcomes.json');
+// Resolved per call against the project root, not the server's cwd: an MCP
+// server started in a subdirectory or elsewhere wrote outcomes to a file the
+// router, intelligence.cjs and the console never read.
+function routingOutcomesPath(): string {
+  return join(getProjectRoot(), '.claude-flow/routing-outcomes.json');
+}
 
 const ROUTING_STOPWORDS = new Set([
   'the','a','an','is','are','was','were','be','been','being','have','has','had',
@@ -211,8 +216,9 @@ function extractKeywords(text: string): string[] {
 
 function loadRoutingOutcomes(): RoutingOutcome[] {
   try {
-    if (existsSync(ROUTING_OUTCOMES_PATH)) {
-      const data = JSON.parse(readFileSync(ROUTING_OUTCOMES_PATH, 'utf-8'));
+    const file = routingOutcomesPath();
+    if (existsSync(file)) {
+      const data = JSON.parse(readFileSync(file, 'utf-8'));
       return data.outcomes || [];
     }
   } catch { /* corrupt file, start fresh */ }
@@ -221,11 +227,12 @@ function loadRoutingOutcomes(): RoutingOutcome[] {
 
 function saveRoutingOutcomes(outcomes: RoutingOutcome[]): void {
   try {
-    const dir = dirname(ROUTING_OUTCOMES_PATH);
+    const file = routingOutcomesPath();
+    const dir = dirname(file);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     // Cap at 500 entries to bound file size
     const capped = outcomes.slice(-500);
-    writeFileSync(ROUTING_OUTCOMES_PATH, JSON.stringify({ outcomes: capped }, null, 2));
+    writeFileSync(file, JSON.stringify({ outcomes: capped }, null, 2));
     // A long-lived MCP process must observe the new label on the next route.
     // The prior singleton cache made the learned store inert until restart.
     semanticRouter = null;
@@ -2220,6 +2227,10 @@ export const hooksPostTask: MCPTool = {
         trajectoryId: null as string | null,
         controller: feedbackResult?.controller || 'none',
         outcomePersisted,
+        // Say why the router learned nothing from this task instead of dropping it silently.
+        ...(taskText && agent ? {} : {
+          outcomeSkipped: `routing outcome needs both task and agent (missing: ${[taskText ? '' : 'task', agent ? '' : 'agent'].filter(Boolean).join(', ')})`,
+        }),
         available: learningAvailable,
         ...(learningAvailable ? {} : {
           reason: feedbackResult
@@ -2278,7 +2289,7 @@ export const hooksExplain: MCPTool = {
     let historicalSuccess: number | null = null;
     let historicalNote = 'No historical data yet';
     try {
-      const outcomesPath = join(resolve('.'), '.claude-flow/routing-outcomes.json');
+      const outcomesPath = routingOutcomesPath();
       if (existsSync(outcomesPath)) {
         const data = JSON.parse(readFileSync(outcomesPath, 'utf-8'));
         const outcomes: Array<{ success: boolean }> = data.outcomes || [];

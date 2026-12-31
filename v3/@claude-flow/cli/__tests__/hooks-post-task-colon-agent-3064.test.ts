@@ -13,11 +13,13 @@
  * redundant narrow regex was simply removed. This test locks in that
  * colon-namespaced agents now produce a routing-outcomes.json append.
  *
- * NOTE: hooks-tools.ts captures `ROUTING_OUTCOMES_PATH = resolve('.') + ...`
- * at module load, so the chdir MUST happen before the dynamic import.
+ * The outcomes file is resolved per call against the project root, so cwd
+ * stays inside the temp project for the whole file. The project carries a
+ * `claude-flow.config.json` marker, and the last cases run from a
+ * subdirectory to check the write still lands at the root.
  */
 
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -25,6 +27,7 @@ import { tmpdir } from 'node:os';
 // Move cwd into a temp dir BEFORE the dynamic import below runs — otherwise
 // the routing-outcomes file gets written into whatever cwd vitest ran from.
 const testRoot = mkdtempSync(join(tmpdir(), 'ruflo-3064-'));
+writeFileSync(join(testRoot, 'claude-flow.config.json'), '{}');
 const origCwd = process.cwd();
 process.chdir(testRoot);
 
@@ -57,19 +60,15 @@ function readOutcomes(): Array<{ task: string; agent: string; success: boolean }
   return [];
 }
 
-beforeAll(() => {
-  // Restore cwd for the rest of the test runner — the module has already
-  // captured its own path, so it doesn't matter what cwd is now.
-  process.chdir(origCwd);
-});
-
 beforeEach(() => {
+  process.chdir(testRoot);
   // Fresh outcomes file per test so counts start at 0.
   mkdirSync(join(testRoot, '.claude-flow'), { recursive: true });
   writeFileSync(outcomesPath, JSON.stringify({ outcomes: [] }));
 });
 
 afterAll(() => {
+  process.chdir(origCwd);
   try { rmSync(testRoot, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
@@ -102,4 +101,32 @@ describe('#3064 — hooks_post-task accepts colon-namespaced plugin agents', () 
       expect(only.task).toBe(`test task for ${agent}`);
     });
   }
+});
+
+describe('hooks_post-task routing outcomes file', () => {
+  it('writes to the project root when the server runs in a subdirectory', async () => {
+    const sub = join(testRoot, 'packages', 'app');
+    mkdirSync(sub, { recursive: true });
+    process.chdir(sub);
+    // A server whose process starts in the subdirectory (fresh module load there).
+    vi.resetModules();
+    const fresh = await import('../src/mcp-tools/hooks-tools.js');
+    await fresh.hooksPostTask.handler({ taskId: 'sub-1', task: 'fix the parser', agent: 'coder', success: true });
+    expect(readOutcomes().map(o => o.task)).toEqual(['fix the parser']);
+    expect(existsSync(join(sub, '.claude-flow', 'routing-outcomes.json'))).toBe(false);
+  });
+
+  it('says why nothing was learned when task or agent is missing', async () => {
+    const res = await hooksPostTask.handler({ taskId: 'no-agent', task: 'fix the parser', success: true }) as {
+      learningUpdates: { outcomePersisted: boolean; outcomeSkipped?: string };
+    };
+    expect(res.learningUpdates.outcomePersisted).toBe(false);
+    expect(res.learningUpdates.outcomeSkipped).toMatch(/missing: agent/);
+    expect(readOutcomes()).toEqual([]);
+
+    const full = await hooksPostTask.handler({ taskId: 'both', task: 'fix it', agent: 'coder', success: true }) as {
+      learningUpdates: { outcomeSkipped?: string };
+    };
+    expect(full.learningUpdates.outcomeSkipped).toBeUndefined();
+  });
 });
