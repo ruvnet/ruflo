@@ -66,7 +66,7 @@ const CONSERVATIVE_PRESET = { dedupDistance: 0.1, batchSize: 100 }; // less clus
 
 const DB_OPTION = {
   name: 'db',
-  description: 'Path to the memory DB (default: cwd/.swarm/memory.db)',
+  description: 'Path to the memory DB (default: primary DB of the nearest Ruflo project)',
   type: 'string' as const,
 };
 
@@ -124,7 +124,7 @@ export function resolveDistillConfig(ctx: CommandContext): ResolveResult {
 }
 
 function resolveDbPath(ctx: CommandContext): string {
-  return (ctx.flags.db as string) || defaultMemoryDbPath(ctx.cwd || process.cwd());
+  return (ctx.flags.db as string) || defaultMemoryDbPath(anchorToProjectRoot(ctx.cwd || process.cwd()));
 }
 
 // ============================================================================

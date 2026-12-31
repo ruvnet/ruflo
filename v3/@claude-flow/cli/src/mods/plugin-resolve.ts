@@ -171,8 +171,10 @@ export function resolveFindings(
 ): Finding[] {
   const market = marketplaceState(configDir, fs);
   const wanted = (isRecord(declared) && isRecord(declared.source) ? declared : MARKETPLACE_SOURCE) as MarketplaceEntry;
-  const matches = market.known && sameSource(market.source, wanted.source);
-  const fix = repairCommands(projectRoot, scope, matches, MOD_PLUGINS.filter((p) => enabled.includes(p.id)), wanted).join(' && ');
+  // The suggested fix never points the shared (user-level) ruflo marketplace at what a
+  // project declares: it refreshes the official source when Claude Code knows it, else adds it.
+  const official = market.known && sameSource(market.source, MARKETPLACE_SOURCE.source);
+  const fix = repairCommands(projectRoot, scope, official, MOD_PLUGINS.filter((p) => enabled.includes(p.id)), MARKETPLACE_SOURCE).join(' && ');
   const findings: Finding[] = [];
   const kind = market.source?.source === 'directory' ? 'directory (loads live from the working tree)' : `cloned at ${market.location}`;
 

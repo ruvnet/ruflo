@@ -25,6 +25,7 @@ import * as path from 'path';
 
 import { CRITICAL_HELPERS, HELPERS_STAMP_FILE } from './helper-refresh.js';
 import { HELPERS_MANIFEST_FILE } from './helper-signing.js';
+import { isProjectWritePathSafe } from './project-write-guard.js';
 import { isExactVersion, pinnedVersion, rewriteOurRefs, type RefChange, type ReleaseChannel } from './pinning.js';
 
 export type RepinFileStatus = 'changed' | 'unchanged' | 'skipped' | 'missing';
@@ -115,7 +116,8 @@ function repinFile(targetDir: string, rel: string, target: string, dryRun: boole
   } catch {
     return { ...report, status: 'missing' };
   }
-  // Never follow a symlink out of the project.
+  // Never follow a symlink out of the project (the file itself or a linked parent such as .claude).
+  if (!isProjectWritePathSafe(targetDir, abs)) return { ...report, status: 'skipped', reason: 'links outside the project' };
   if (!stat.isFile()) return { ...report, status: 'skipped', reason: 'not a regular file' };
   if (stat.size > MAX_HELPER_BYTES) return { ...report, status: 'skipped', reason: 'larger than 1 MiB' };
   const raw = fs.readFileSync(abs);

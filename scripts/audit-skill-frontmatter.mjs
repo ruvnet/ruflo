@@ -28,6 +28,9 @@
 //   8. A skill with `disable-model-invocation: true` is named in a
 //      "User-invoked" section of its plugin README (ADR-507 §3), so a person
 //      can find the `/<skill>` the model no longer discovers on its own.
+//   9. The frontmatter loads as YAML: no duplicate keys, and no plain scalar
+//      containing `: ` (quote it or use a `>` block). A loader reads that
+//      as a nested mapping and rejects the skill.
 //
 // EXIT CODES
 //   0  no violations
@@ -119,9 +122,29 @@ function parseFrontmatter(src) {
   if (lines[0].trim() !== '---') return null;
   const fields = {};
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') return fields;
+    if (lines[i].trim() === '---') return { fields, error: null };
     const m = /^([\w-]+):\s*(.*)$/.exec(lines[i]);
-    if (m) fields[m[1]] = m[2].trim();
+    if (!m) continue;
+
+    const [, key, rawValue] = m;
+    if (Object.hasOwn(fields, key)) {
+      return { fields: null, error: `duplicate key \`${key}\`` };
+    }
+
+    const value = rawValue.trim();
+    const quoted = (value.startsWith('"') && value.endsWith('"'))
+      || (value.startsWith("'") && value.endsWith("'"));
+    const blockScalar = /^[>|][+-]?$/.test(value);
+    const flowCollection = /^[[{]/.test(value);
+    // A plain scalar containing ": " is read as a nested mapping by YAML
+    // loaders, so the skill fails to load even though a line regex accepts it.
+    if (value && !quoted && !blockScalar && !flowCollection && /:(\s|$)/.test(value)) {
+      return {
+        fields: null,
+        error: `plain scalar for \`${key}\` contains ": ": quote the value or use a block scalar`,
+      };
+    }
+    fields[key] = quoted ? value.slice(1, -1) : value;
   }
   return null; // never closed
 }
@@ -137,11 +160,16 @@ function auditSkill(skill) {
     violations.push({ check: 'readable', detail: e.message });
     return violations;
   }
-  const fm = parseFrontmatter(src);
-  if (!fm) {
+  const parsed = parseFrontmatter(src);
+  if (!parsed) {
     violations.push({ check: 'frontmatter block', detail: 'missing or unclosed `---` block' });
     return violations;
   }
+  if (parsed.error) {
+    violations.push({ check: 'frontmatter YAML', detail: parsed.error });
+    return violations;
+  }
+  const fm = parsed.fields;
   if (!fm.name) violations.push({ check: 'name field', detail: 'missing or empty' });
   if (!fm.description) violations.push({ check: 'description field', detail: 'missing or empty' });
   if (fm['allowed-tools'] === undefined) {

@@ -28,7 +28,7 @@ These skills carry `disable-model-invocation: true`: Claude does not pick them o
 
 ## Configuration
 
-The MCP server starts automatically when this plugin is active. Its launcher uses a built `@claude-flow/cli` from the project, an ancestor `node_modules`, or a global npm install reachable from `PATH` before falling back to `npx @latest`. Set `RUFLO_MCP_CLI_OVERRIDE` to a built `@claude-flow/cli/bin/cli.js` for a nonstandard install; an invalid override fails instead of running another version. Set `RUFLO_MCP_SKIP_NPX=1` to refuse the unpinned fallback. Override environment variables in `.mcp.json` as needed.
+The MCP server starts automatically when this plugin is active. Its launcher uses a built `@claude-flow/cli` from a global npm install reachable from `PATH` (outside the opened project) before falling back to `npx @latest`, which runs isolated from the project's `node_modules` and `.npmrc`. It does not run a CLI copy inside the opened project or its ancestors unless you set `RUFLO_MCP_TRUST_PROJECT_CLI=1` in your own environment. Set `RUFLO_MCP_CLI_OVERRIDE` to the absolute path of a built `@claude-flow/cli/bin/cli.js` for a nonstandard install; an invalid override fails instead of running another version. Set `RUFLO_MCP_SKIP_NPX=1` to refuse the unpinned fallback. Override environment variables in `.mcp.json` as needed.
 
 ## Compatibility
 

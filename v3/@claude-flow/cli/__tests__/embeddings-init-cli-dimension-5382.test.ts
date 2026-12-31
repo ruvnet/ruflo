@@ -62,6 +62,18 @@ describe('embeddings init CLI dimension handling (#5382)', () => {
     expect(existsSync(configPath())).toBe(false);
   });
 
+  it.each(['../../x', 'acme/../../x', 'acme/model/extra', '/abs'])(
+    'rejects the path-like model id %s before writing anything',
+    async (model) => {
+      const result = await initCommand.action!(context({ model, dimension: '384' }));
+
+      expect(result).toMatchObject({ success: false, exitCode: 1 });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/^Invalid embedding model: /);
+      expect(existsSync(join(workdir, '.claude-flow'))).toBe(false);
+    },
+  );
+
   it('rejects an unknown model without --dimension and writes no config', async () => {
     const result = await initCommand.action!(context({ model: 'acme/custom-embed' }));
 

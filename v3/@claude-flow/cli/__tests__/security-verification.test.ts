@@ -244,15 +244,18 @@ describe('Scenario 5: Embedding model name injection prevention', () => {
     expect(validPattern.test('model | cat /etc/shadow')).toBe(false);
   });
 
-  it('init.ts must use execFileSync for embedding model commands', async () => {
+  it('init must use execFileSync for embedding model commands', async () => {
     const { readFileSync } = await import('fs');
     const source = readFileSync(
       new URL('../src/commands/init.ts', import.meta.url),
       'utf-8'
     );
 
-    // Must use execFileSync
-    expect(source).toContain('execFileSync');
+    // Must go through runOwnCli, which uses execFileSync and never a shell
+    expect(source).toContain('runOwnCli(');
+    const runner = readFileSync(new URL('../src/init/own-cli.ts', import.meta.url), 'utf-8');
+    expect(runner).toContain('execFileSync(launch.command, launch.args');
+    expect(runner).not.toMatch(/shell\s*:/);
 
     // Must validate model name
     expect(source).toContain('Invalid embedding model name');

@@ -427,10 +427,14 @@ jobs:
         # ADR-545: real publishes only from main; a dry run stops after the archives are verified and uploaded.
         if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
         shell: bash
+        # npm trusted publishing: npm authenticates with this job's GitHub OIDC token
+        # (id-token: write above), so no long-lived npm token is used. Node 22 ships npm 10,
+        # which cannot publish or move dist-tags over OIDC; 11.21.0 can.
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_TAG: ${{ env.RESOLVED_TAG }}
         run: |
+          npm install -g npm@11.21.0
+          npm --version
           version="${RELEASE_TAG#v}"
           candidate_tag="release-${version//./-}"
           packages=("@claude-flow/cli" "claude-flow" "ruflo")

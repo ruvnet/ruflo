@@ -19,7 +19,7 @@ import { z } from 'zod';
 import { loadIdentity, publish, fetchRecent, fetchCovering, fetchManyOn, cached, publishTagged, fetchChannel, listChannels } from './nostr-federation.mjs';
 import { publicChannelId, channelTags, isPrivateChannel, CHANNEL_ID_RE, DEFAULT_CHANNELS } from './channels.mjs';
 import { reduceClaims } from './claims.mjs';
-import { clientIp, rateLimited, readBody, securityHeaders, checkAdmin, seraphinaAllowance, ANON_TIERS, SERAPHINA_DAILY_CAP, SERAPHINA_IP_HOURLY_CAP } from './security.mjs';
+import { clientIp, rateLimited, readBody, securityHeaders, parseRequestUrl, parseJsonRpcBody, guardRequestHandler, checkAdmin, seraphinaAllowance, ANON_TIERS, SERAPHINA_DAILY_CAP, SERAPHINA_IP_HOURLY_CAP } from './security.mjs';
 import { mintInvite, revokeInvite, admitMember, isMemberBanned, DEFAULT_INVITE_MAX_USES } from './relay-admin.mjs';
 import { cursorSync, OVERLAP_SECS, MAX_CURSOR_CHARS } from './sync-cursor.mjs';
 import { attachWsProxy } from './ws-proxy.mjs';
@@ -442,13 +442,14 @@ export function createGateway({ relay, keyFile, port, registration, github: gith
     'federation_join', 'federation_publish', 'claims_issue', 'claims_release', 'channel_publish',
   ]);
 
-  const server = createServer(async (req, res) => {
+  const server = createServer(guardRequestHandler(async (req, res) => {
     securityHeaders(res);
     // Browser-hosted MCP clients preflight Authorization and must be able to read
     // the RFC 6750 challenge that points to RFC 9728 metadata.
     res.setHeader('access-control-allow-origin', '*');
     res.setHeader('access-control-expose-headers', 'www-authenticate, mcp-session-id, mcp-protocol-version');
-    const url = new URL(req.url, `http://${req.headers.host || 'x'}`);
+    const url = parseRequestUrl(req);
+    if (!url) return res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":"invalid request target"}');
     if (req.method === 'OPTIONS') {
       res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
       res.setHeader('access-control-allow-headers', 'content-type, authorization, mcp-session-id, mcp-protocol-version, accept');
@@ -545,7 +546,10 @@ export function createGateway({ relay, keyFile, port, registration, github: gith
         return res.end(JSON.stringify({ error, error_description: description }));
       }
       let body; try { body = await readBody(req); } catch { return res.writeHead(413, { 'content-type': 'application/json' }).end('{"error":"payload too large"}'); }
-      let parsed; try { parsed = body ? JSON.parse(body) : undefined; } catch { return res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":"invalid json"}'); }
+      // Only POST carries a JSON-RPC body; other methods (DELETE, …) go to the transport as before.
+      const rpc = req.method === 'POST' ? parseJsonRpcBody(body) : { ok: true, value: undefined };
+      if (!rpc.ok) return res.writeHead(rpc.status, { 'content-type': 'application/json' }).end(rpc.body);
+      const parsed = rpc.value;
       // Reads remain public. A write attempted through either directory profile must
       // receive an HTTP challenge, not a model-level 200 error that an OAuth
       // client cannot use to discover the authorization server.
@@ -573,7 +577,7 @@ export function createGateway({ relay, keyFile, port, registration, github: gith
       return transport.handleRequest(req, res, parsed);
     }
     res.writeHead(404).end('not found');
-  });
+  }, 'x-gateway'));
   attachWsProxy(server, RELAY);
   return { server, pubkey, relay: RELAY, listen: (p = port ?? Number(process.env.PORT || 8080)) => new Promise((r) => server.listen(p, () => r(server.address().port))) };
 }

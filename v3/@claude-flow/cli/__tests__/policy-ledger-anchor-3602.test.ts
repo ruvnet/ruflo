@@ -1,8 +1,8 @@
 import './helpers/isolated-policy-trust.js';
-import { policyTrustRoot } from '../src/services/policy-ledger-anchor.js';
+import { ANCHOR_RESET_LOG_FILE, policyTrustRoot, resetOrphanedAnchorMirror } from '../src/services/policy-ledger-anchor.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir, userInfo } from 'node:os';
 import { createHash } from 'node:crypto';
 import {
@@ -236,5 +236,56 @@ describe('policy ledger anchor cannot be deleted and silently re-established (#3
     rmSync(mirrorPath(root2));
     expect(await verifyPolicyLedger(root2)).toEqual({ valid: true, length: 3 });
     expect(readLog(root2).entries.at(-1).length).toBe(3);
+  });
+
+  it('#5399: re-creating a project at a previously used path recovers via --establish-anchor, archiving the old mirror and logging its length', async () => {
+    const root = await ledgerWith(2);
+    expect(existsSync(mirrorPath(root))).toBe(true);
+
+    // Life 2 at the exact same path: project directory deleted and recreated, mirror survives.
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(join(root, '.claude-flow'), { recursive: true });
+    expect(existsSync(mirrorPath(root))).toBe(true);
+
+    // Without explicit interactive --establish-anchor, verify still detects the missing log.
+    expect(await verifyPolicyLedger(root)).toEqual({ valid: false, length: 0, error: 'policy-anchor-log-missing' });
+
+    // Explicit interactive --establish-anchor archives the old mirror and logs the reset + old length.
+    asInteractive();
+    const cli = await policyCommand.action!({
+      args: ['verify'],
+      flags: { projectRoot: root, 'establish-anchor': true },
+    } as never);
+    expect(cli).toMatchObject({ success: true, exitCode: 0, data: { valid: true, length: 0, state: 'empty' } });
+    expect(existsSync(mirrorPath(root))).toBe(false);
+
+    const trustDir = dirname(mirrorPath(root));
+    const resetLog = readFileSync(join(trustDir, ANCHOR_RESET_LOG_FILE), 'utf8').trim().split('\n');
+    expect(resetLog.length).toBe(1);
+    const entry = JSON.parse(resetLog[0]) as { event: string; previousLength: number; archivedTo: string; by: string };
+    expect(entry.event).toBe('anchor-mirror-reset');
+    expect(entry.previousLength).toBe(2);
+    expect(entry.by).toBe(userInfo().username);
+    expect(existsSync(entry.archivedTo)).toBe(true);
+    expect(JSON.parse(readFileSync(entry.archivedTo, 'utf8')).length).toBe(2);
+
+    await decide(root, 1);
+    expect(await verifyPolicyLedger(root)).toEqual({ valid: true, length: 1 });
+  });
+
+  it('#5399: resetOrphanedAnchorMirror respects configured policyDir and never clears the mirror when state.json or ledger-anchors.json exists', async () => {
+    const root = await ledgerWith(3);
+    rmSync(logPath(root));
+    expect(resetOrphanedAnchorMirror(root)).toBeUndefined();
+    expect(existsSync(mirrorPath(root))).toBe(true);
+    expect(await verifyPolicyLedger(root)).toEqual({ valid: false, length: 3, error: 'policy-anchor-log-missing' });
+
+    // Custom configured policyDir containing state.json also blocks reset even if .claude-flow/policy is empty.
+    const customDir = join(root, 'custom-policy');
+    mkdirSync(customDir, { recursive: true });
+    writeFileSync(join(customDir, 'state.json'), readFileSync(statePath(root)));
+    rmSync(join(root, '.claude-flow', 'policy'), { recursive: true, force: true });
+    expect(resetOrphanedAnchorMirror(root, customDir)).toBeUndefined();
+    expect(existsSync(mirrorPath(root))).toBe(true);
   });
 });
