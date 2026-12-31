@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
+## 0.31.9 — 2026-12-31
+- fix: `track` and `session` count a session's sub-agents, whose transcripts Claude Code keeps in `<session>/subagents/`. Their cost was missing from the stored record, so `budget check` could let more spawns through after the budget was spent. The multi-provider ledger already counted them. A session stored before this keeps its old total until it is tracked again.
+
 ## 0.31.8 — 2026-12-29
 - perf: session reports read the namespace with one `memory export` instead of one CLI call per session, falling back to per-key reads when export is unavailable (30 sessions: 16.9 s to 0.55 s).
 
