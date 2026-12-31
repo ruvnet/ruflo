@@ -76,7 +76,7 @@ describe('tool-time npx is isolated from the project directory', () => {
     const prefix = prefixOf(argv);
     expect(prefix).toBeTruthy();
     expect(outside(prefix!, project)).toBe(true);
-    expect(argv.indexOf('--prefix')).toBeLessThan(argv.indexOf('agent-browser'));
+    expect(argv.indexOf('--prefix')).toBeLessThan(argv.indexOf('agent-browser@0.45.1'));
   });
 
   it('browser session tools pass a ruflo-owned --prefix to every npx call', async () => {

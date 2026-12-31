@@ -38,6 +38,10 @@ export const THIRD_PARTY_PINS = {
   // 2026-12-22. Keep inside the metaharness peer range in package.json.
   'metaharness': { version: '0.4.28', floating: 'metaharness@latest' },
   'agentic-jujutsu': { version: '2.3.6', floating: 'agentic-jujutsu@latest' },
+  // 2026-12-31. The browser MCP tools fall back to `npx --yes agent-browser` when it is not
+  // installed; the pin keeps that fallback on a reviewed release. Keep at or above the
+  // ADR-122 v0.27.0 minimum that doctor checks.
+  'agent-browser': { version: '0.45.1', floating: 'agent-browser' },
 } as const;
 export type ThirdPartyPackage = keyof typeof THIRD_PARTY_PINS;
 
