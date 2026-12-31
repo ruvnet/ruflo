@@ -2212,11 +2212,33 @@ function resolveNpmShim(shimPath) {
  * not an npm package entry) — the caller then falls back to the escaped
  * cmd.exe path rather than dropping the hook.
  */
+/**
+ * Android/Termux: a bin shim whose shebang is \`#!/usr/bin/env node\` fails to
+ * exec when termux-exec is not active (there is no /usr/bin/env), and npm .bin
+ * symlinks can lack an execute bit. Launch JS entrypoints with the current
+ * node binary instead.
+ */
+function resolveNodeScript(file) {
+  try {
+    const real = fs.realpathSync(file);
+    const ext = path.extname(real).toLowerCase();
+    if (['.js', '.mjs', '.cjs'].includes(ext)) return real;
+    const first = fs.readFileSync(real, 'utf8').split('\\n', 1)[0];
+    return /^#!.*\\bnode\\b/.test(first) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveInvocation(bin, binArgs, options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const commandPath = resolveCommandPath(bin, env, platform);
   if (!commandPath) return null;
+  if (platform === 'android') {
+    const script = resolveNodeScript(commandPath);
+    if (script) return { command: process.execPath, args: [script, ...binArgs] };
+  }
   if (platform === 'win32' && /\\.(?:cmd|bat|ps1)$/i.test(commandPath)) {
     const npmBin = resolveNpmShim(commandPath);
     return npmBin ? { command: npmBin.command, args: [...npmBin.args, ...binArgs] } : null;
@@ -2319,6 +2341,6 @@ function main() {
 // invokes this file directly, so main() runs unconditionally otherwise.
 if (!globalThis.__RUFLO_HOOK_IMPORT_ONLY__) main();
 
-module.exports = { invokeHook, resolveCommandPath, resolveInvocation, resolveNpmShim, escapeCmdArg };
+module.exports = { invokeHook, resolveCommandPath, resolveInvocation, resolveNodeScript, resolveNpmShim, escapeCmdArg };
 `;
 }
