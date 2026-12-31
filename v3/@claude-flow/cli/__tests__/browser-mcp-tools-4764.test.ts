@@ -227,9 +227,27 @@ describe('browser_session_record', () => {
       ['npx', ['--prefix', '/ruflo-npx-prefix', '-y', 'ruvector@0.3.12', 'hooks', 'trajectory-begin',
         '--context', session + ': ' + input.task, '--agent', 'browser-session']],
       ['agent-browser', openArgs],
-      ['npx', ['--prefix', '/ruflo-npx-prefix', '--yes', 'agent-browser', ...openArgs]],
+      ['npx', ['--prefix', '/ruflo-npx-prefix', '--yes', 'agent-browser@0.45.1', ...openArgs]],
     ]);
     expect(browserExec).not.toHaveBeenCalled();
+  });
+
+  it('reports an installed agent-browser failure without running a second copy through npx', async () => {
+    sessionExec
+      .mockResolvedValueOnce({ stdout: '', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '', stderr: '' })
+      .mockRejectedValueOnce(Object.assign(new Error('Navigation failed'), { stderr: 'net::ERR_NAME_NOT_RESOLVED' }));
+
+    await expectToolError(name, input, {
+      error: 'browser open failed',
+      detail: 'Navigation failed',
+      stderr: 'net::ERR_NAME_NOT_RESOLVED',
+      sessionId: session,
+      rvfPath,
+    });
+    const commands = sessionExec.mock.calls.map(([command, args]) => [command, args[args.length - 1]]);
+    expect(commands.at(-1)).toEqual(['agent-browser', url]);
+    expect(commands.some(([command, last]) => command === 'npx' && last === url)).toBe(false);
   });
 });
 
