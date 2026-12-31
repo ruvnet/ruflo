@@ -85,6 +85,22 @@ export interface MoERouterConfig {
   enableNoise: boolean;
   /** Noise standard deviation (default: 0.1) */
   noiseStd: number;
+  /**
+   * Enable DeepSeek-V3-style auxiliary-loss-free (bias-only) load balancing
+   * (arXiv:2408.15664) instead of the gradient-shared Switch-Transformer
+   * auxiliary loss (default: false — byte-identical to pre-existing
+   * behavior when unset). When true, a per-expert additive bias nudges
+   * top-k *selection* only; it never touches updateExpertWeights()'s
+   * REINFORCE reward gradient, eliminating the balance/reward gradient
+   * interference the older auxiliary-loss term has.
+   */
+  biasBalancing: boolean;
+  /**
+   * Per-route() magnitude of the sign-based bias update (u in the paper).
+   * Only consulted when biasBalancing is true. Paper reports 0.001 as the
+   * stable default (0.0001 too slow to converge, 0.01 destabilizes).
+   */
+  biasUpdateRate: number;
 }
 
 /**
@@ -143,6 +159,15 @@ interface PersistedModel {
     // totalRoutings by exactly 1). Optional for backward compatibility with
     // model files saved before this field existed.
     totalRoutings?: number;
+    // Running sum of each expert's gate probability over probSamples route()
+    // calls (P_i = probSums[i] / probSamples). Optional: older files lack it.
+    probSums?: number[];
+    probSamples?: number;
+    // Learned per-expert selection bias from biasBalancing mode. Optional:
+    // files saved before this mode existed lack it; loadWeights() then
+    // starts the bias at all-zero (identical to biasBalancing never having
+    // run), not an error.
+    expertBias?: number[];
   };
   metadata: {
     savedAt: string;
@@ -162,6 +187,8 @@ const DEFAULT_CONFIG: MoERouterConfig = {
   autoSaveInterval: 50,
   enableNoise: true,
   noiseStd: 0.1,
+  biasBalancing: false,
+  biasUpdateRate: 0.001,
 };
 
 // ============================================================================
@@ -323,6 +350,11 @@ export class MoERouter {
   // Statistics
   private routingCounts: Float32Array; // [NUM_EXPERTS]
   private totalRoutings = 0;
+  // Running sum of gate probabilities per expert and the number of route()
+  // calls it covers, so computeLoadBalanceLoss() can use the mean P_i over the
+  // same history as f_i instead of the latest call's probabilities.
+  private probSums: Float64Array = new Float64Array(NUM_EXPERTS);
+  private probSamples = 0;
   private updateCount = 0;
   private avgReward = 0;
 
@@ -340,6 +372,15 @@ export class MoERouter {
   // pre-allocating here (matching the other pre-allocated buffers above) is
   // safe even though it holds zeros until the first route().
   private lastLoadBalanceFractions: Float32Array = new Float32Array(NUM_EXPERTS);
+
+  // DeepSeek-style (arXiv:2408.15664) per-expert selection bias, only
+  // mutated/consulted when config.biasBalancing is true. Stays all-zero
+  // (and unread by selectTopK, see route()) when the mode is off, which is
+  // what keeps the default path byte-identical to pre-existing behavior.
+  private expertBias: Float32Array = new Float32Array(NUM_EXPERTS);
+  // Scratch buffer for probs+bias during top-k selection (pre-allocated,
+  // matching this file's existing no-GC-pressure convention).
+  private biasedSelectionScores: Float32Array = new Float32Array(NUM_EXPERTS);
 
   constructor(config: Partial<MoERouterConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -417,8 +458,19 @@ export class MoERouter {
     // Softmax to get probabilities
     softmax(this.noisyLogits, this.config.temperature, this.probs);
 
-    // Select top-k experts
-    const expertIndices = this.selectTopK(this.probs, this.config.topK);
+    // Select top-k experts. When biasBalancing is on, selection uses
+    // probs+bias (DeepSeek's design: the bias steers *which* experts are
+    // chosen, not how much weight they get) — the gate weight/score below
+    // still reads this.probs directly, unbiased, same as when the mode is
+    // off.
+    let selectionScores: Float32Array = this.probs;
+    if (this.config.biasBalancing) {
+      for (let i = 0; i < NUM_EXPERTS; i++) {
+        this.biasedSelectionScores[i] = this.probs[i] + this.expertBias[i];
+      }
+      selectionScores = this.biasedSelectionScores;
+    }
+    const expertIndices = this.selectTopK(selectionScores, this.config.topK);
 
     // Compute load balance loss (and cache the fraction snapshot it used, so
     // updateExpertWeights() can apply a gradient consistent with this value
@@ -440,6 +492,28 @@ export class MoERouter {
       this.routingCounts[idx]++;
     }
     this.totalRoutings++;
+    for (let i = 0; i < NUM_EXPERTS; i++) {
+      this.probSums[i] += this.probs[i];
+    }
+    this.probSamples++;
+
+    // DeepSeek-style (arXiv:2408.15664) decoupled bias update: sign-based,
+    // non-differentiable, computed from observed load (routingCounts/
+    // totalRoutings, already-maintained instrumentation) — not from any
+    // gradient, so it never shares a buffer with updateExpertWeights()'s
+    // REINFORCE term. No-op (and no extra Math.random draws) when the mode
+    // is off, which is what keeps that path byte-identical to before.
+    if (this.config.biasBalancing) {
+      const target = Math.min(this.config.topK, NUM_EXPERTS) / NUM_EXPERTS;
+      for (let i = 0; i < NUM_EXPERTS; i++) {
+        const frac = this.routingCounts[i] / this.totalRoutings;
+        if (frac > target) {
+          this.expertBias[i] -= this.config.biasUpdateRate;
+        } else if (frac < target) {
+          this.expertBias[i] += this.config.biasUpdateRate;
+        }
+      }
+    }
 
     // Cache for gradient computation
     this.lastInput = new Float32Array(input);
@@ -524,7 +598,13 @@ export class MoERouter {
     // actual effect. Subtracted (not added) because this method performs
     // gradient ASCENT on reward (W += lr*grad) while the balance term is a
     // loss to MINIMIZE (W -= lr*dL/dW).
-    if (this.config.loadBalanceCoef !== 0) {
+    //
+    // Skipped entirely when biasBalancing is on: that mode already handles
+    // balancing via route()'s decoupled, non-gradient bias update, so
+    // applying this gradient term too would double-balance and reintroduce
+    // the exact reward/balance gradient interference biasBalancing exists
+    // to eliminate.
+    if (this.config.loadBalanceCoef !== 0 && !this.config.biasBalancing) {
       const fractions = this.lastLoadBalanceFractions;
       const invTemperature = 1 / this.config.temperature;
       let weightedProbSum = 0;
@@ -650,15 +730,24 @@ export class MoERouter {
       temperature: this.config.temperature,
       learningRate: this.config.learningRate,
       giniCoefficient: this.computeGiniCoefficient(),
+      biasBalancing: this.config.biasBalancing ? 1 : 0,
+      maxAbsExpertBias: this.expertBias.reduce((m, v) => Math.max(m, Math.abs(v)), 0),
     };
   }
 
   /**
    * Reset all statistics and routing counts
+   *
+   * Deliberately does NOT clear expertBias: that field is a learned
+   * parameter paired with the weight matrices (it steers routing the same
+   * way W1/W2/b1/b2 do), not pure instrumentation like the counters below.
+   * Only resetWeights() -- which also reinitializes W1/W2/b1/b2 -- clears it.
    */
   resetStats(): void {
     this.routingCounts.fill(0);
     this.totalRoutings = 0;
+    this.probSums.fill(0);
+    this.probSamples = 0;
     this.updateCount = 0;
     this.avgReward = 0;
   }
@@ -703,6 +792,20 @@ export class MoERouter {
         typeof model.stats.totalRoutings === 'number'
           ? model.stats.totalRoutings
           : this.routingCounts.reduce((a, b) => a + b, 0);
+      // Files saved before probSums existed start a fresh probability average.
+      const probSums = model.stats.probSums;
+      const hasProbSums =
+        Array.isArray(probSums) && probSums.length === NUM_EXPERTS &&
+        typeof model.stats.probSamples === 'number';
+      this.probSums = hasProbSums ? new Float64Array(probSums) : new Float64Array(NUM_EXPERTS);
+      this.probSamples = hasProbSums ? (model.stats.probSamples as number) : 0;
+      // Files saved before biasBalancing existed lack expertBias entirely --
+      // starts at all-zero, identical to the mode never having run.
+      const expertBias = model.stats.expertBias;
+      this.expertBias =
+        Array.isArray(expertBias) && expertBias.length === NUM_EXPERTS
+          ? new Float32Array(expertBias)
+          : new Float32Array(NUM_EXPERTS);
 
       return true;
     } catch (err) {
@@ -741,6 +844,8 @@ export class MoERouter {
           temperature: this.config.temperature,
           learningRate: this.config.learningRate,
           loadBalanceCoef: this.config.loadBalanceCoef,
+          biasBalancing: this.config.biasBalancing,
+          biasUpdateRate: this.config.biasUpdateRate,
         },
         weights: {
           W1: W1_2d,
@@ -753,6 +858,9 @@ export class MoERouter {
           routingCounts: Array.from(this.routingCounts),
           avgReward: this.avgReward,
           totalRoutings: this.totalRoutings,
+          probSums: Array.from(this.probSums),
+          probSamples: this.probSamples,
+          expertBias: Array.from(this.expertBias),
         },
         metadata: {
           savedAt: new Date().toISOString(),
@@ -776,6 +884,7 @@ export class MoERouter {
     this.b1.fill(0);
     this.W2 = xavierInit(HIDDEN_DIM, NUM_EXPERTS);
     this.b2.fill(0);
+    this.expertBias.fill(0);
     this.resetStats();
   }
 
@@ -809,10 +918,12 @@ export class MoERouter {
   private computeLoadBalanceLoss(): number {
     if (this.totalRoutings === 0) return 0;
 
+    if (this.probSamples === 0) return 0;
+
     let loss = 0;
     for (let i = 0; i < NUM_EXPERTS; i++) {
       const fraction = this.routingCounts[i] / this.totalRoutings;
-      const avgProb = this.probs[i]; // Current routing prob
+      const avgProb = this.probSums[i] / this.probSamples;
       loss += fraction * avgProb;
     }
 
