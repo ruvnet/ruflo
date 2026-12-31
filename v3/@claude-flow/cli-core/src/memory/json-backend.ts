@@ -50,7 +50,8 @@ function compositeKey(namespace: string, key: string): string {
 // (and rewrites them in the new format on the next save). Entries already
 // in the new format win over a legacy entry for the same tuple.
 function normalizeEntryKeys(entries: Record<string, MemoryEntry>): Record<string, MemoryEntry> {
-  const normalized: Record<string, MemoryEntry> = {};
+  // Null prototype: a stored key of "__proto__" stays an ordinary entry.
+  const normalized: Record<string, MemoryEntry> = Object.create(null);
   const pairs = Object.entries(entries);
   for (const pass of [0, 1]) {
     for (const [storedKey, entry] of pairs) {
