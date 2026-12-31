@@ -409,6 +409,66 @@ describe('checkCapabilityAllowed — browser_* tools (dream-cycle 2026-12-02)', 
   });
 });
 
+describe('checkCapabilityAllowed — x_federation_* tools (dream-cycle 2026-12-31)', () => {
+  // 8 x-federation-tools.ts handlers route through that file's own
+  // gatewayRpc()/gatewayTool()/gatewayResource(), which fetch() the
+  // configured gateway URL directly inside their own MCP handler;
+  // x_federation_join (x-federation-join.ts) does the same via its own
+  // inline fetch() — same shape http_fetch already covers, confirmed via
+  // file:line read of all 9 handlers.
+  const X_FEDERATION_NETWORK_TOOLS = [
+    'x_federation_sync',
+    'x_federation_roster',
+    'x_federation_claims',
+    'x_federation_registry',
+    'x_federation_publish',
+    'x_federation_invite_mint',
+    'x_federation_invite_revoke',
+    'x_federation_admit',
+    'x_federation_join',
+  ];
+
+  it('covers all 9 traced x_federation_* network tool names (regression guard against an incomplete list)', () => {
+    expect(X_FEDERATION_NETWORK_TOOLS).toHaveLength(9);
+  });
+
+  it('classifies every tool x-federation-tools.ts and x-federation-join.ts register (none can slip past allowNetwork:false)', async () => {
+    const { xFederationTools } = await import('../src/mcp-tools/x-federation-tools.js');
+    const { xFederationJoinTools } = await import('../src/mcp-tools/x-federation-join.js');
+    const names = [...xFederationTools, ...xFederationJoinTools].map((t: { name: string }) => t.name);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      expect(checkCapabilityAllowed({ allowNetwork: false }, name).allowed, name).toBe(false);
+    }
+  });
+
+  it('does NOT classify x-federation-channels.ts tools as network (they only read/write a local JSON store via node:fs)', async () => {
+    const { xFederationChannelTools } = await import('../src/mcp-tools/x-federation-channels.js');
+    const names = xFederationChannelTools.map((t: { name: string }) => t.name);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      expect(checkCapabilityAllowed({ allowNetwork: false }, name).allowed, name).toBe(true);
+    }
+  });
+
+  it.each(X_FEDERATION_NETWORK_TOOLS)('denies %s when allowNetwork is explicitly false', (toolName) => {
+    const result = checkCapabilityAllowed({ allowNetwork: false }, toolName);
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('allowNetwork');
+    expect(result.reason).toContain(toolName);
+  });
+
+  it.each(X_FEDERATION_NETWORK_TOOLS)('allows %s when allowNetwork is left undefined (no behavior change)', (toolName) => {
+    expect(checkCapabilityAllowed({}, toolName).allowed).toBe(true);
+  });
+
+  it('does not cross-wire: denying allowShell/allowFileWrite does not deny an x_federation_* tool', () => {
+    for (const toolName of X_FEDERATION_NETWORK_TOOLS) {
+      expect(checkCapabilityAllowed({ allowShell: false, allowFileWrite: false }, toolName).allowed).toBe(true);
+    }
+  });
+});
+
 describe('evaluateToolCall — capability denial (dream-cycle 2026-11-26)', () => {
   let logFile: string;
   beforeEach(() => {
