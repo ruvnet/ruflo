@@ -3256,7 +3256,9 @@ const coverageRouteCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const task = (ctx.flags.task as string) || ctx.args[0];
     const threshold = ctx.flags.threshold as number ?? 80;
-    const useRuvector = !ctx.flags['no-ruvector'];
+    // The parser stores `--no-ruvector` as `ruvector: false` (and
+    // `--no-ruvector=true` as `noRuvector: true`), never under 'no-ruvector'.
+    const useRuvector = ctx.flags.ruvector !== false && !ctx.flags.noRuvector;
 
     if (!task) {
       output.printError('Task description is required. Use --task or -t flag.');
