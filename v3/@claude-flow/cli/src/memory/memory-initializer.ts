@@ -238,6 +238,36 @@ export function resolveDbPath(cliFlag?: string): string {
   return path.join(getMemoryRoot(), 'memory.db');
 }
 
+function canonicalizePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  let ancestor = resolved;
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(ancestor), ...suffix);
+    } catch {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return resolved;
+      suffix.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
+/**
+ * Whether `dbPath` refers to the default CLI `memory.db` for the active memory
+ * root (without an explicit single-store `CLAUDE_FLOW_DB_PATH` override).
+ * Only writes targeting that default CLI store should mirror to the sibling
+ * `agentdb-memory.db` or mutate the default in-process HNSW cache (#5314, #5536).
+ */
+export function isDefaultMemoryDbPath(dbPath?: string): boolean {
+  if (!dbPath || dbPath === ':memory:') return false;
+  if (process.env.CLAUDE_FLOW_DB_PATH && process.env.CLAUDE_FLOW_DB_PATH.trim().length > 0) {
+    return false;
+  }
+  return canonicalizePath(dbPath) === canonicalizePath(path.join(getMemoryRoot(), 'memory.db'));
+}
+
 // #2652/#2120: legacy rows with NULL status predate soft-delete semantics and
 // are active. Keep fallback retrieve/delete aligned with list and the native
 // bridge instead of making a row visible to one command but not another.
@@ -886,13 +916,21 @@ export async function addToHNSWIndex(
   embedding: number[],
   entry: HNSWEntry,
   /** The stored row's tags and expiry, so the AgentDB mirror keeps them. */
-  row?: { tags: string[]; expiresAt: number | null }
+  row?: { tags: string[]; expiresAt: number | null },
+  /** Explicit database path to target instead of the default AgentDB store (#5536). */
+  dbPath?: string,
 ): Promise<boolean> {
   // ADR-053: Try AgentDB v3 bridge first
   const bridge = await getBridge();
   if (bridge) {
-    const bridgeResult = await bridge.bridgeAddEmbedding(id, embedding, { ...entry, ...row });
+    const bridgeResult = await bridge.bridgeAddEmbedding(id, embedding, { ...entry, ...row }, dbPath);
     if (bridgeResult === true) return true;
+  }
+
+  // The in-process HNSW cache indexes only the default store; an explicit
+  // path pointing at another database must never mutate it (#5536).
+  if (dbPath !== undefined && !isDefaultMemoryDbPath(dbPath)) {
+    return false;
   }
 
   const index = await getHNSWIndex({ dimensions: embedding.length });
@@ -3188,18 +3226,30 @@ export async function storeEntry(options: {
   if (bridge) {
     const bridgeResult = await bridge.bridgeStoreEntry(options);
     if (bridgeResult) {
-      // Keep HNSW index in sync with bridge-stored entries
+      // bridgeStoreEntry already persisted the row + embedding to options.dbPath
+      // (or the default AgentDB store when dbPath is omitted). Only a write to
+      // the default CLI memory.db needs mirroring into the sibling AgentDB store;
+      // explicit non-default paths must neither touch the default store / HNSW
+      // index nor replay the primary write (#5314, #5536).
       if (bridgeResult.rawEmbedding && bridgeResult.success) {
         const ns = options.namespace || 'default';
-        // Upsert/resurrection may allocate a new row id. Remove every older
-        // vector for the logical (namespace,key), not merely the newest id.
-        removeHNSWEntriesByKey(options.key, ns);
-        await addToHNSWIndex(bridgeResult.id, bridgeResult.rawEmbedding, {
-          id: bridgeResult.id,
-          key: options.key,
-          namespace: ns,
-          content: options.value,
-        }, { tags: options.tags ?? [], expiresAt: bridgeResult.expiresAt ?? null }).catch(() => {});
+        if (options.dbPath === undefined) {
+          // Upsert/resurrection may allocate a new row id. Invalidate any
+          // stale vector in the default in-process HNSW cache without replaying
+          // the primary SQL write into the default AgentDB store.
+          removeHNSWEntriesByKey(options.key, ns);
+        } else if (isDefaultMemoryDbPath(options.dbPath)) {
+          removeHNSWEntriesByKey(options.key, ns);
+          const mirrorDbPath = typeof bridge.siblingAgentDbPath === 'function'
+            ? (bridge.siblingAgentDbPath(options.dbPath) ?? undefined)
+            : undefined;
+          await addToHNSWIndex(bridgeResult.id, bridgeResult.rawEmbedding, {
+            id: bridgeResult.id,
+            key: options.key,
+            namespace: ns,
+            content: options.value,
+          }, { tags: options.tags ?? [], expiresAt: bridgeResult.expiresAt ?? null }, mirrorDbPath).catch(() => {});
+        }
       }
       return bridgeResult;
     }
@@ -3252,9 +3302,9 @@ export async function storeEntry(options: {
 
     // Generate embedding if requested.
     // #2878: deliberately BEFORE the lock. Embedding generation can take
-    // hundreds of ms (ONNX), and it needs nothing from the database — running
-    // it inside the critical section would hold every other writer off for
-    // its whole duration and push them toward the acquire timeout.
+    // hundreds of ms (ONNX). Running it inside the critical section would
+    // hold every other writer off for its whole duration and push them
+    // toward the acquire timeout.
     let embeddingJson: string | null = null;
     let embeddingDimensions: number | null = null;
     let embeddingModel: string | null = null;
@@ -3271,6 +3321,15 @@ export async function storeEntry(options: {
     // image and the last flush silently drops the other's row while still
     // reporting success.
     await withMemoryDbLock(dbPath, async () => {
+      // Embedding or waiting for the lock can invalidate the earlier WAL
+      // check. A cold configuration read can leave orphaned sidecars.
+      // Release our cached handle and recheck before migration or loading
+      // the sql.js image. Refuse if the existing probe still reports unsafe.
+      await releaseOwnNativeHandle(dbPath);
+      if (await hasNativeWalSidecars(dbPath)) {
+        throw new Error(await walRefusalError('write', options.dbPath));
+      }
+
       // Ensure schema has all required columns (migration for older DBs)
       await ensureSchemaColumns(dbPath);
 
@@ -3348,8 +3407,10 @@ export async function storeEntry(options: {
       db.close();
     });
 
-    // Add to HNSW index for faster future searches
-    if (embeddingJson) {
+    // Add to HNSW index for faster future searches (only when targeting the
+    // default CLI memory store; explicit non-default paths must not mutate
+    // the default HNSW index or default AgentDB store, #5536).
+    if (embeddingJson && (!customPath || isDefaultMemoryDbPath(customPath))) {
       const embResult = JSON.parse(embeddingJson) as number[];
       if (upsert) removeHNSWEntriesByKey(key, namespace);
       await addToHNSWIndex(id, embResult, {

@@ -14,6 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as TOML from '@iarna/toml';
 import { grokPackageRoot, grokTemplatesRoot } from './grok-templates.js';
+import { assertProjectWritePath } from './project-write-guard.js';
 
 export interface GrokInitOptions {
   targetDir: string;
@@ -282,6 +283,8 @@ function wireGrokUserStatusLine(
 // ---------------------------------------------------------------------------
 
 interface CopyContext {
+  /** Project root: no project write may follow a link out of it. */
+  targetDir: string;
   force: boolean;
   dryRun: boolean;
   created: string[];
@@ -351,6 +354,7 @@ function validateExistingUserConfig(dest: string): string | null {
 
 function writeProjectFile(ctx: CopyContext, dest: string, write: () => void): void {
   try {
+    assertProjectWritePath(ctx.targetDir, dest);
     if (fs.existsSync(dest) && !ctx.force) {
       ctx.skipped.push(dest);
       return;
@@ -391,7 +395,7 @@ function walkCopy(ctx: CopyContext, srcDir: string, destDir: string): void {
 export function executeGrokInit(options: GrokInitOptions): GrokInitResult {
   const { targetDir, force = false, docs = true, statusLine = false, dryRun = false } = options;
   const home = options.homeDir || os.homedir();
-  const ctx: CopyContext = { force, dryRun, created: [], skipped: [], errors: [] };
+  const ctx: CopyContext = { targetDir, force, dryRun, created: [], skipped: [], errors: [] };
   const tpl = grokTemplatesRoot();
   const mcp = rufloMcpLaunch();
   const userConfig: GrokUserConfigResult = {

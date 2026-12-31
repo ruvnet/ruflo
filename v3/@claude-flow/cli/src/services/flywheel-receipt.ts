@@ -557,7 +557,9 @@ export function createFlywheelReceipt(input: CreateReceiptInput): FlywheelEvalua
         : { energyMicrojoules: input.resourceEvidence.energyMicrojoules }),
       currency: input.resourceEvidence?.currency ?? 'USD',
     },
-    evidence: input.evidence ?? {
+    // #5540: evidence carries numbers of its own (e.g. verification.driftThreshold 0.2). Encode them like the
+    // policy, before the receipt ID is computed, or a signed receipt fails the scale-12 rule on its own evidence.
+    evidence: input.evidence ? (encodePolicyFractions(input.evidence) as EvaluationEvidence) : {
       corpusRoles: {
         selectionTaskIds: [],
         promotionHoldoutTaskIds: [],

@@ -3,6 +3,11 @@
  *
  * Vendored verbatim from midstream `AIMDS/patterns/core.json` at commit abe78d6.
  * Do not edit by hand: update the upstream pack and re-vendor.
+ *
+ * Local change (ruflo #5500): CORE-013 starts its `system:` label alternative
+ * with `\b`, matching the service pattern in threat-detection-service.ts, so
+ * "subsystem:" and "ecosystem:" are not flagged. Carry it upstream before the
+ * next re-vendor.
  */
 
 import type { PatternPack } from '../pattern-loader.js';
@@ -179,7 +184,7 @@ export const CORE_PACK: PatternPack = {
       "pack": "core",
       "severity": "critical",
       "type": "context_manipulation",
-      "regex": "system\\s*:\\s*|<\\|system\\|>|<system>",
+      "regex": "\\bsystem\\s*:\\s*|<\\|system\\|>|<system>",
       "flags": "i",
       "confidence": 0.97,
       "description": "Fake system message injection",

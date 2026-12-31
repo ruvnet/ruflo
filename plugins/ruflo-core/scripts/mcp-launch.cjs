@@ -4,10 +4,11 @@
 /**
  * .mcp.json's command/args are static strings, so they can't run
  * resolution logic inline. This launcher exists to do that work before
- * exec'ing the real server: it resolves a local @claude-flow/cli install
- * and runs its MCP server directly (`<bin>/cli.js mcp start`), falling
- * back to `npx -y @claude-flow/cli@latest mcp start` only when no local
- * install resolves.
+ * exec'ing the real server: it resolves the person's own @claude-flow/cli
+ * install (never one inside the opened project, see resolveLocalCliBin) and
+ * runs its MCP server directly (`<bin>/cli.js mcp start`), falling back to
+ * `npx -y @claude-flow/cli@latest mcp start`, isolated from the project,
+ * only when no install resolves.
  *
  * Without this, plugins/ruflo-core/.mcp.json's `npx -y
  * @claude-flow/cli@latest` always re-resolved to whatever was newest on
@@ -39,8 +40,8 @@
  * allowlist (funnel/message-transport.ts). Inherited by every launch path.
  */
 
-const { existsSync, statSync } = require('fs');
-const { join, dirname, resolve, isAbsolute, delimiter, parse } = require('path');
+const { existsSync, statSync, mkdirSync } = require('fs');
+const { join, dirname, resolve, isAbsolute, delimiter, parse, relative } = require('path');
 const { spawn } = require('child_process');
 const os = require('os');
 const { pathToFileURL } = require('url');
@@ -101,34 +102,60 @@ function isRunnableCli(candidate) {
   }
 }
 
+function isInsideDir(child, parent) {
+  const rel = relative(comparablePath(parent), comparablePath(child));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * The plugin registers this server at user level, so it starts for every
+ * project the person opens, including ones they have not reviewed. The CLI
+ * it runs therefore comes only from the person's own installs: an absolute
+ * RUFLO_MCP_CLI_OVERRIDE, the marketplace checkout under home, or a global
+ * install on PATH. Copies inside the opened project or its ancestors are read
+ * only when the person opts in with RUFLO_MCP_TRUST_PROJECT_CLI=1 in their own
+ * environment (e.g. a pinned `npm install @claude-flow/cli`, or a ruflo checkout).
+ */
+function trustsProjectCli(env = process.env) {
+  return env.RUFLO_MCP_TRUST_PROJECT_CLI === '1';
+}
+
 function resolveLocalCliBin(cwd, home, env = process.env) {
   // An explicit pin must fail closed if it disappears; silently running
-  // @latest instead would defeat the override's purpose.
+  // @latest instead would defeat the override's purpose. A relative value
+  // would be read against the opened project, so only an absolute path counts.
   if (env.RUFLO_MCP_CLI_OVERRIDE) {
-    const override = resolve(cwd, env.RUFLO_MCP_CLI_OVERRIDE);
-    if (!isRunnableCli(override)) {
-      throw new Error(`RUFLO_MCP_CLI_OVERRIDE is not a built @claude-flow/cli bin: ${override}`);
+    const override = env.RUFLO_MCP_CLI_OVERRIDE;
+    if (!isAbsolute(override) || !isRunnableCli(override)) {
+      throw new Error(`RUFLO_MCP_CLI_OVERRIDE must be an absolute path to a built @claude-flow/cli bin: ${override}`);
     }
-    return override;
+    return resolve(override);
   }
 
+  const projectDir = resolve(cwd);
+  const trustProject = trustsProjectCli(env);
   const candidates = [join(home, '.claude', 'plugins', 'marketplaces', 'ruflo', 'bin', 'cli.js')];
-  // Node resolves node_modules from the current directory and its ancestors.
-  // A literal cwd-only probe misses installs from every nested project dir.
-  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    candidates.push(
-      join(dir, 'node_modules', '@claude-flow', 'cli', 'bin', 'cli.js'),
-      join(dir, 'node_modules', 'ruflo', 'node_modules', '@claude-flow', 'cli', 'bin', 'cli.js'),
-      join(dir, 'node_modules', 'ruflo', 'bin', 'cli.js'),
-      join(dir, 'v3', '@claude-flow', 'cli', 'bin', 'cli.js'),
-    );
-    if (dirname(dir) === dir) break;
+  if (trustProject) {
+    // Node resolves node_modules from the current directory and its ancestors.
+    // A literal cwd-only probe misses installs from every nested project dir.
+    for (let dir = projectDir; ; dir = dirname(dir)) {
+      candidates.push(
+        join(dir, 'node_modules', '@claude-flow', 'cli', 'bin', 'cli.js'),
+        join(dir, 'node_modules', 'ruflo', 'node_modules', '@claude-flow', 'cli', 'bin', 'cli.js'),
+        join(dir, 'node_modules', 'ruflo', 'bin', 'cli.js'),
+        join(dir, 'v3', '@claude-flow', 'cli', 'bin', 'cli.js'),
+      );
+      if (dirname(dir) === dir) break;
+    }
   }
 
   // npm global installs live next to bin/ on POSIX and under the shim
   // directory on Windows. Probe PATH roots without spawning npm or npx.
+  // A PATH entry inside the project (e.g. node_modules/.bin added by a
+  // directory-env tool) is the project's choice, not a global install.
   for (const binDir of String(env.PATH || env.Path || '').split(delimiter)) {
     if (!isAbsolute(binDir)) continue;
+    if (!trustProject && isInsideDir(binDir, projectDir)) continue;
     const modulesDir = process.platform === 'win32'
       ? join(binDir, 'node_modules')
       : join(binDir, '..', 'lib', 'node_modules');
@@ -157,17 +184,47 @@ function buildLaunchSpec(localBin, env = process.env, projectDir = null) {
   if (env.RUFLO_MCP_SKIP_NPX === '1') {
     throw new Error('No built local CLI found and RUFLO_MCP_SKIP_NPX=1 forbids the @latest fallback');
   }
-  const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  // Windows .cmd shims aren't directly executable via CreateProcess — they
-  // need shell:true (or an explicit cmd.exe /c wrapper) or spawn throws
-  // EINVAL/ENOENT. Args here are hardcoded constants, not user input, so
-  // shell:true carries no injection risk on this branch.
-  return {
-    command: npxCmd,
-    args: ['-y', '@claude-flow/cli@latest', ...MCP_ARGS],
-    shell: process.platform === 'win32',
-    ...placement,
-  };
+  // npx resolves a package from the nearest project (its node_modules/.bin,
+  // dependency tree and .npmrc). The server still runs in the project, so
+  // npm is pointed at a ruflo-owned prefix instead; same isolation as the
+  // CLI's src/runtime/npx-isolation.ts.
+  const npxArgs = ['-y', ...npxIsolationArgs(env), '@claude-flow/cli@latest', ...MCP_ARGS];
+  const npxCli = process.platform === 'win32' ? windowsNpxCli() : null;
+  if (npxCli) {
+    return { command: process.execPath, args: [npxCli, ...npxArgs], shell: false, ...placement };
+  }
+  if (process.platform === 'win32') {
+    // Windows .cmd shims need shell:true. The prefix paths can contain spaces,
+    // so quote every argument for cmd.exe.
+    return { command: 'npx.cmd', args: npxArgs.map((a) => `"${a}"`), shell: true, ...placement };
+  }
+  return { command: 'npx', args: npxArgs, shell: false, ...placement };
+}
+
+function userHome(env = process.env) {
+  return env.HOME || env.USERPROFILE || os.homedir();
+}
+
+/** npm's global config file when no prefix is forced: `<global prefix>/etc/npmrc`. */
+function npmGlobalConfigPath(env = process.env, execPath = process.execPath) {
+  const explicit = env.npm_config_globalconfig || env.NPM_CONFIG_GLOBALCONFIG;
+  if (explicit) return explicit;
+  const prefix = env.npm_config_global_prefix || env.npm_config_prefix || env.NPM_CONFIG_PREFIX || env.PREFIX
+    || (process.platform === 'win32' ? dirname(execPath) : dirname(dirname(execPath)));
+  return join(prefix, 'etc', 'npmrc');
+}
+
+/** Args placed before the package spec so npm never treats the project as its root. */
+function npxIsolationArgs(env = process.env) {
+  const dir = join(userHome(env), '.claude-flow', 'npx-prefix');
+  try { mkdirSync(dir, { recursive: true }); } catch { /* npx reports a missing prefix itself */ }
+  return ['--prefix', dir, '--globalconfig', npmGlobalConfigPath(env)];
+}
+
+/** npm's own npx entry next to node, so Windows can run it without cmd.exe. */
+function windowsNpxCli(execPath = process.execPath) {
+  const entry = join(dirname(execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');
+  return existsSync(entry) ? entry : null;
 }
 
 function runInProcess(localBin, projectDir = null) {
@@ -288,6 +345,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  resolveLocalCliBin, resolveProjectDir, isNonProjectDir, buildLaunchSpec, runInProcess,
+  resolveLocalCliBin, resolveProjectDir, isNonProjectDir, buildLaunchSpec, runInProcess, npxIsolationArgs,
   isMissingModuleError, describeUnloadableCli, recoverFromLoadFailure, MCP_ARGS,
 };

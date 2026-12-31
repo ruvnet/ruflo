@@ -7,6 +7,20 @@
 // helper to do the same. Each field keeps its largest value across a response's
 // lines, which equals the shared value when the lines agree.
 
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+/**
+ * The files that make up one session: its transcript, then those of its sub-agents, which Claude
+ * Code writes to `<session>/subagents/` next to it. A response found in two of them has the same
+ * key in mergeCall, so it is still counted once.
+ */
+export function sessionFiles(jsonlPath) {
+  const dir = join(jsonlPath.replace(/\.jsonl$/, ''), 'subagents');
+  const names = existsSync(dir) ? readdirSync(dir, { recursive: true }) : [];
+  return [jsonlPath, ...names.filter((name) => name.endsWith('.jsonl')).map((name) => join(dir, name))];
+}
+
 export const USAGE_FIELDS = [
   'input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens',
 ];

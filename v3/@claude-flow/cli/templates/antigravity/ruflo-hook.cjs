@@ -437,25 +437,46 @@ function invokeCli(hookSubcommand, hookArgs, stdinData) {
   }
 }
 
-/** Read all of stdin synchronously. Returns '' on any failure (best effort). */
-function readStdinRaw() {
+/**
+ * Read all of stdin synchronously. Returns '' on any failure (best effort).
+ * One streaming decoder for the whole event (#5473): decoding each read on
+ * its own turned a character split across reads into replacement characters
+ * that still parsed as JSON, so post-edit recorded a corrupted path. Fatal
+ * decoding makes malformed or truncated input return '' instead, and a read
+ * error discards the partial event rather than acting on it.
+ *
+ * Two read errors are not failures. On Windows, reading a closed pipe throws
+ * EOF at the end of input, so EOF ends the read like a 0-byte read does.
+ * A non-blocking stdin throws EAGAIN while the host is still writing; wait
+ * briefly and read again (bounded, about 2 s in total).
+ */
+function readStdinRaw(readSync = fs.readSync, sleepMs = sleepSync) {
   try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const chunk = Buffer.alloc(64 * 1024);
     let buf = '';
-    let bytesRead;
-    while (true) {
+    let waits = 0;
+    for (;;) {
+      let bytesRead;
       try {
-        bytesRead = fs.readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
-        if (bytesRead === 0) break;
-        buf += chunk.slice(0, bytesRead).toString('utf8');
-      } catch {
-        break;
+        bytesRead = readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
+      } catch (err) {
+        const code = err && err.code;
+        if (code === 'EOF') break;
+        if (code === 'EAGAIN' && waits < 200) { waits++; sleepMs(10); continue; }
+        throw err;
       }
+      if (bytesRead === 0) break;
+      buf += decoder.decode(chunk.subarray(0, bytesRead), { stream: true });
     }
-    return buf;
+    return buf + decoder.decode();
   } catch {
     return '';
   }
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** Parse stdinData as JSON, returning {} on any parse failure. */
@@ -615,6 +636,59 @@ function commandRecordingOff(env = process.env) {
     .some((v) => v !== undefined && off.has(String(v).trim().toLowerCase()));
 }
 
+/**
+ * #5469: Codex apply_patch events carry only tool_input.command (the patch
+ * text) and no file_path/path, so post-edit used to exit without recording
+ * anything. Recover the affected files from the patch file headers. The
+ * command text is data only: it is never executed, and body lines are never
+ * interpreted (an added line starting "+*** Add File:" is content, not a
+ * header). Parsing is all-or-nothing: a patch that does not match the
+ * grammar (Begin/End envelope, Add/Update/Delete File headers, a Move to
+ * directly after its Update File) yields no files, so a malformed or
+ * unrelated command records nothing instead of a guessed edit. A move
+ * records the destination, where the file now is. Duplicates collapse to
+ * one entry, in patch order.
+ */
+function applyPatchFiles(command) {
+  if (typeof command !== 'string') return [];
+  const lines = command.split(/\r?\n/);
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start].trim() === '') start++;
+  while (end > start && lines[end - 1].trim() === '') end--;
+  if (lines[start] !== '*** Begin Patch' || lines[end - 1] !== '*** End Patch') return [];
+  const files = [];
+  let section = null;
+  let movePending = false;
+  for (const line of lines.slice(start + 1, end - 1)) {
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
+    if (header) {
+      const file = header[2].trim();
+      if (!file || /[\u0000-\u001f\u007f]/.test(file)) return [];
+      section = header[1].toLowerCase();
+      movePending = section === 'update';
+      files.push(file);
+      continue;
+    }
+    if (line.startsWith('*** Move to:')) {
+      const file = line.slice('*** Move to:'.length).trim();
+      if (!movePending || !file || /[\u0000-\u001f\u007f]/.test(file)) return [];
+      files[files.length - 1] = file;
+      movePending = false;
+      continue;
+    }
+    if (line === '*** End of File') {
+      if (section !== 'update') return [];
+      movePending = false;
+      continue;
+    }
+    if (line.startsWith('***')) return []; // unknown or malformed header
+    if (!section && line.trim() !== '') return []; // content before the first file
+    movePending = false;
+  }
+  return [...new Set(files)];
+}
+
 function main() {
   const [subcommand] = process.argv.slice(2);
   if (!subcommand) done(); // no subcommand — no-op, same as bash version
@@ -675,13 +749,15 @@ function main() {
     done();
   }
   if (subcommand === 'post-edit') {
-    const file = event?.tool_input?.file_path ?? event?.tool_input?.path;
-    if (!file) done(); // bash version: `[ -z "$FILE" ] && exit 0`
+    const explicit = event?.tool_input?.file_path ?? event?.tool_input?.path;
+    // An explicit path keeps the old behaviour exactly. Without one, a Codex
+    // apply_patch event still names its files in the patch headers (#5469);
+    // anything else (no path, no well-formed patch) stays a no-op.
+    const files = explicit ? [String(explicit)] : applyPatchFiles(event?.tool_input?.command);
+    if (!files.length) done(); // bash version: `[ -z "$FILE" ] && exit 0`
     // Documented flags: -f <file> -s <success>. A failed edit (PostToolUseFailure) records success=false.
-    const editArgs = event?.hook_event_name === 'PostToolUseFailure'
-      ? ['-f', String(file), '-s', 'false']
-      : ['-f', String(file), '-s', 'true'];
-    invokeCli('post-edit', editArgs, stdinData);
+    const success = event?.hook_event_name === 'PostToolUseFailure' ? 'false' : 'true';
+    for (const file of files) invokeCli('post-edit', ['-f', file, '-s', success], stdinData);
     done();
   }
 
@@ -713,4 +789,4 @@ if (process.env.RUFLO_HOOK_UNIT_TEST !== '1') {
   main();
 }
 
-module.exports = { acquireSlot, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, normalizeAntigravityEvent, projectCwd, invokeHook, npxPrefix, resolveCommandPath, resolveInvocation, resolveNpmShim };
+module.exports = { acquireSlot, applyPatchFiles, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, normalizeAntigravityEvent, projectCwd, invokeHook, npxPrefix, readStdinRaw, resolveCommandPath, resolveInvocation, resolveNpmShim };
