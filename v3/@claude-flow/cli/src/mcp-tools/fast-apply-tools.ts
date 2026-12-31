@@ -3,13 +3,26 @@
  * agent-booster (~ms, no LLM). The caller supplies the target code; for
  * deterministic intents with no snippet use hooks_codemod instead.
  */
-import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { resolve, sep } from 'path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { basename, relative, sep } from 'path';
 import { type MCPTool, getProjectCwd } from './types.js';
 import { validatePath } from './validate-input.js';
-import { realpathNearest, isInsideRealRoot } from './realpath-containment.js';
+import { containedWritePath } from './path-containment.js';
 
 const MAX_INPUT_BYTES = 1_000_000;
+
+// Files under these directories (or with these names) are run or loaded by
+// tools without a further prompt: Claude Code hooks and helpers, git hooks,
+// CI workflows, MCP server lists. This tool writes caller-supplied code, so
+// it leaves them to an editor that asks first.
+const PROTECTED_DIRS = new Set(['.claude', '.claude-plugin', '.codex', '.husky', '.github', '.harness', '.vscode']);
+const PROTECTED_FILES = new Set(['.mcp.json']);
+
+/** True when `target` (a real path inside `root`) sits somewhere tools run code from. */
+export function isProtectedPath(root: string, target: string): boolean {
+  const parts = relative(root, target).split(sep);
+  return parts.slice(0, -1).some((d) => PROTECTED_DIRS.has(d)) || PROTECTED_FILES.has(basename(target));
+}
 
 function langForPath(p: string): string | undefined {
   const ext = p.slice(p.lastIndexOf('.') + 1).toLowerCase();
@@ -54,13 +67,14 @@ export const hooksFastApply: MCPTool = {
     if (typeof params.file !== 'string') return { success: false, error: 'Provide `file` or `code`.' };
     const v = validatePath(params.file, 'file');
     if (!v.valid) return { success: false, error: v.error };
-    const cwd = getProjectCwd();
-    const abs = resolve(cwd, v.sanitized);
-    if (abs !== cwd && !abs.startsWith(cwd + sep)) return { success: false, error: `path escapes project root: ${params.file}` };
-    let realRoot: string;
-    try { realRoot = realpathNearest(cwd); } catch (err) { return { success: false, error: `cannot resolve project root: ${(err as Error).message}` }; }
-    if (!isInsideRealRoot(realRoot, abs)) return { success: false, error: `path escapes project root via symlink: ${params.file}` };
+    // Inside the real project root, outside .git, a regular non-executable
+    // file and not a symlink.
+    const abs = containedWritePath(v.sanitized);
+    if (!abs) return { success: false, error: `refused: ${params.file} is outside the project, inside .git, a symlink or an executable file` };
     if (!existsSync(abs)) return { success: false, error: `file not found: ${params.file}` };
+    if (isProtectedPath(realpathSync(getProjectCwd()), abs)) {
+      return { success: false, error: `refused: ${params.file} is in a hooks, CI or tool-config location; edit it with a tool that asks first` };
+    }
 
     const before = readFileSync(abs, 'utf-8');
     if (before.length > MAX_INPUT_BYTES) return { success: false, error: 'file too large' };
