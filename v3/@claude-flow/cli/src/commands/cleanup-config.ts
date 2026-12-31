@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { isRufloHelperCommand } from '../init/helper-commands.js';
+import { RUFLO_ASK_RULES } from '../init/settings-generator.js';
 import type { InstallManifest } from '../init/install-manifest.js';
 import { output } from '../output.js';
 
@@ -85,7 +86,7 @@ export function applyMcpCleanup(plan: McpPlan): void {
 }
 
 const RUFLO_ALLOW_RULES = ['Bash(npx @claude-flow*)', 'Bash(npx claude-flow*)', 'mcp__claude-flow__*'];
-const RUFLO_ASK_RULES_ADDED = ['mcp__claude-flow__terminal_execute', 'mcp__claude-flow__testgen_tdd_repair', 'mcp__claude-flow__browser_eval'];
+const RUFLO_ASK_RULES_ADDED: readonly string[] = RUFLO_ASK_RULES;
 const RUFLO_DENY_RULES = ['Read(./.env)', 'Read(./.env.*)'];
 const RUFLO_ENV = { CLAUDE_FLOW_V3_ENABLED: 'true', CLAUDE_FLOW_HOOKS_ENABLED: 'true' } as Record<string, string>;
 const RUFLO_ATTRIBUTION = {

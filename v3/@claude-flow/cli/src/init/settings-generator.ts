@@ -17,11 +17,14 @@ export const RUFLO_MCP_WILDCARD_ALLOW = 'mcp__claude-flow__*';
  *  - testgen_tdd_repair: runs a caller-supplied test command and a headless
  *    claude with Bash/Edit tools.
  *  - browser_eval: runs caller-supplied JavaScript in a live browser session.
+ *  - hooks_fast-apply: writes caller-supplied code into a project file, like
+ *    the Edit tool, which Claude Code also asks about.
  */
 export const RUFLO_ASK_RULES: readonly string[] = [
   'mcp__claude-flow__terminal_execute',
   'mcp__claude-flow__testgen_tdd_repair',
   'mcp__claude-flow__browser_eval',
+  'mcp__claude-flow__hooks_fast-apply',
 ];
 
 /**
