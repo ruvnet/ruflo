@@ -24,7 +24,7 @@ import { DEFAULT_SEARCH_THRESHOLD } from './search-defaults.js';
 import { encodeEmbeddingQ8, MAX_LIST_EMBEDDINGS } from './embedding-q8.js';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { validateFeedbackPatterns } from './feedback-patterns.js';
@@ -1712,7 +1712,7 @@ export async function bridgeSearchEntries(options: {
 /**
  * List entries via AgentDB v3.
  */
-export async function bridgeListEntries(options: {
+type BridgeListOptions = {
   namespace?: string;
   limit?: number;
   offset?: number;
@@ -1727,7 +1727,9 @@ export async function bridgeListEntries(options: {
   includeExpired?: boolean;
   /** Require entries to include all of these tags (AND). */
   tags?: string[];
-}): Promise<{
+};
+
+type BridgeListResult = {
   success: boolean;
   entries: {
     id: string;
@@ -1749,14 +1751,22 @@ export async function bridgeListEntries(options: {
   }[];
   total: number;
   error?: string;
-} | null> {
+};
+
+export async function bridgeListEntries(options: BridgeListOptions): Promise<BridgeListResult | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeListEntries(options));
+  const quick = readOnlyStoreRead(options.dbPath, db => listEntriesFromDb(db, options));
+  if (quick) return quick;
+
   const registry = await getRegistry(options.dbPath);
   if (!registry) return null;
 
   const ctx = getDb(registry);
   if (!ctx) return null;
+  return listEntriesFromDb(ctx.db, options);
+}
 
+function listEntriesFromDb(db: any, options: BridgeListOptions): BridgeListResult | null {
   try {
     const { namespace, limit = 20, offset = 0, provenanceFilter, tags: requiredTags } = options;
     if (provenanceFilter?.some(p => !isValidProvenanceType(p))) return null;
@@ -1808,7 +1818,7 @@ export async function bridgeListEntries(options: {
     // Count
     let total = 0;
     try {
-      const countStmt = ctx.db.prepare(
+      const countStmt = db.prepare(
         `SELECT COUNT(*) as cnt FROM memory_entries WHERE ${statusFilter} ${extraFilter}`
       );
       const countRow = countStmt.get(...filterParams);
@@ -1846,11 +1856,11 @@ export async function bridgeListEntries(options: {
       `;
       let rows: any[];
       try {
-        rows = ctx.db.prepare(pagedSql).all(...filterParams, listLimit, safeOffset);
+        rows = db.prepare(pagedSql).all(...filterParams, listLimit, safeOffset);
       } catch {
         // WITHOUT ROWID/legacy tables have no _rowid_: preserve the original
         // query rather than failing the page.
-        rows = ctx.db.prepare(originalSql).all(...filterParams, listLimit, safeOffset);
+        rows = db.prepare(originalSql).all(...filterParams, listLimit, safeOffset);
       }
       for (const row of rows) {
         let tags: string[] = [];
@@ -1893,6 +1903,41 @@ export async function bridgeListEntries(options: {
     return { success: true, entries, total };
   } catch {
     return null;
+  }
+}
+
+/**
+ * A one-shot read such as `memory list` needs only the SQLite handle, but
+ * opening the registry imports @claude-flow/memory and initializes AgentDB,
+ * the embedder and the vector backend: about 280 ms before the first row.
+ * While no registry is open for this store, read it through a short-lived
+ * read-only handle instead. Returns null when that is not possible (no file,
+ * a schema the registry has not migrated yet, an encrypted store, a test
+ * registry in place), and the caller opens the registry as before.
+ */
+let readOnlyReads = 0;
+/** Reads served by readOnlyStoreRead (for tests). */
+export function bridgeReadOnlyReadCount(): number {
+  return readOnlyReads;
+}
+
+function readOnlyStoreRead<T>(dbPath: string | undefined, read: (db: any) => T | null): T | null {
+  if (shouldDisableNativeBridge() || testRegistryOverride || testRegistryFactory) return null;
+  const resolved = canonicalDbPath(dbPath);
+  if (resolved === ':memory:' || registryInstances.has(resolved) || registryPromises.has(resolved)) return null;
+  if (!existsSync(resolved)) return null;
+  const Database = resolveAgentdbBetterSqlite3();
+  if (!Database) return null;
+  let db: any = null;
+  try {
+    db = new Database(resolved, { readonly: true, fileMustExist: true });
+    const result = read(db);
+    if (result) readOnlyReads++;
+    return result;
+  } catch {
+    return null;
+  } finally {
+    try { db?.close(); } catch { /* already closed */ }
   }
 }
 
