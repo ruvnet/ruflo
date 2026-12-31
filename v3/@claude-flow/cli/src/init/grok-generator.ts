@@ -13,8 +13,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as TOML from '@iarna/toml';
-import { grokPackageRoot, grokTemplatesRoot } from './grok-templates.js';
+import { grokTemplatesRoot } from './grok-templates.js';
 import { assertProjectWritePath } from './project-write-guard.js';
+import { rufloMcpLaunch, type McpLaunch } from './host-mcp-launch.js';
+
+export { rufloMcpLaunch };
 
 export interface GrokInitOptions {
   targetDir: string;
@@ -46,13 +49,7 @@ export interface GrokUserConfigResult {
   reason?: string;
 }
 
-export interface GrokMcpLaunch {
-  command: string;
-  args: string[];
-  /** published: pinned to this CLI's npm version; checkout: this local build */
-  source: 'published' | 'checkout';
-  version: string;
-}
+export type GrokMcpLaunch = McpLaunch;
 
 export interface GrokInitResult {
   success: boolean;
@@ -66,40 +63,6 @@ export interface GrokInitResult {
 }
 
 export { grokTemplatesRoot };
-
-function packageVersion(root: string): string {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8')).version || '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
-
-/**
- * How the project .grok/config.toml starts the Ruflo MCP server.
- *
- * The team_* tools ship in the same release as `init --grok`, so the server is
- * pinned to the version that is running this init — never `@latest`, which can
- * be an older release without them. Running from a source checkout (not under
- * node_modules) points at that checkout's CLI, since its version may not be
- * published yet.
- */
-export function rufloMcpLaunch(root: string = grokPackageRoot()): GrokMcpLaunch {
-  const version = packageVersion(root);
-  const published = root.split(path.sep).includes('node_modules');
-  if (!published) {
-    return {
-      command: 'node',
-      args: [path.join(root, 'bin', 'cli.js'), 'mcp', 'start'],
-      source: 'checkout',
-      version,
-    };
-  }
-  const npxArgs = ['-y', `ruflo@${version}`, 'mcp', 'start'];
-  return process.platform === 'win32'
-    ? { command: 'cmd', args: ['/c', 'npx', ...npxArgs], source: 'published', version }
-    : { command: 'npx', args: npxArgs, source: 'published', version };
-}
 
 /** A TOML basic string. JSON escaping is a valid subset (\\, \", \uXXXX). */
 function tomlString(value: string): string {
