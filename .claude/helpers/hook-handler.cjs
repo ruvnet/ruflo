@@ -322,27 +322,25 @@ function spawnDetachedFunnelRefresh() {
   spawnDetachedHookRefresh('refresh-funnel');
 }
 
-// ADR-318/319: first-run auto-enable of spinner verbs (default ON) +
-// announcements (default OFF, explicit opt-in). Fires ONCE per install
+// ADR-318/319: first-run auto-enable of spinner verbs + announcements. Both
+// are OFF by default and need an explicit opt-in (RUFLO_AUTO_ENABLE_SPINNER=1,
+// RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1) because enabling edits the user-level
+// ~/.claude/settings.json. Fires ONCE per install
 // (marker at ~/.ruflo/first-run-enabled.json), then never again —
 // subsequent sessions see the marker and skip.
 //
-// Split posture rationale:
-//   - Spinner verbs = low-intrusion (per-spin flash, append-mode mix
-//     with Claude Code defaults, moderate visibility over time). Default ON.
-//     Disclosure notification + one-command disable satisfies the ethical bar.
-//   - Announcements = higher-intrusion (prominent line at every Claude Code
-//     startup, more attention per view). Default OFF; opt-in via
-//     RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 or explicit `ruflo announcements enable`.
+// Posture:
+//   - Spinner verbs: opt-in via RUFLO_AUTO_ENABLE_SPINNER=1 or explicit
+//     `ruflo spinner enable`.
+//   - Announcements: opt-in via RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 or explicit
+//     `ruflo announcements enable`.
 //
-// Gates (spinner is default-on unless any is TRUE):
+// Gates (any TRUE skips):
 //   - RUFLO_NO_AUTO_ENABLE truthy (master opt-out — kills both)
-//   - RUFLO_NO_AUTO_ENABLE_SPINNER truthy (spinner-only opt-out)
+//   - RUFLO_NO_AUTO_ENABLE_SPINNER truthy (spinner-only opt-out; wins over opt-in)
 //   - CI / GITHUB_ACTIONS truthy
-//   - stdout is not a TTY (piped, non-interactive)
+//   - stdout is not a TTY (piped, non-interactive; hooks always hit this)
 //   - Marker file already exists
-//
-// Announcements needs the same gates PLUS RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1.
 //
 // Marker is written even if the spawns fail — auto-enable is a "we tried once"
 // contract, not "keep trying until success." Users can run enable manually.
@@ -354,11 +352,11 @@ function firstRunAutoEnableIfEligible() {
     const truthy = (v) => v && !/^(0|false|off|no)$/i.test(String(v));
     if (truthy(process.env.RUFLO_NO_AUTO_ENABLE)) return;
     if (process.env.CI || process.env.GITHUB_ACTIONS) return;
-    if (process.stdout && process.stdout.isTTY === false) return;
+    if (!(process.stdout && process.stdout.isTTY)) return;
     const markerPath = path.join(os.homedir(), '.ruflo', 'first-run-enabled.json');
     if (fs.existsSync(markerPath)) return;
 
-    const enableSpinner = !truthy(process.env.RUFLO_NO_AUTO_ENABLE_SPINNER);
+    const enableSpinner = truthy(process.env.RUFLO_AUTO_ENABLE_SPINNER) && !truthy(process.env.RUFLO_NO_AUTO_ENABLE_SPINNER);
     const enableAnnouncements = truthy(process.env.RUFLO_AUTO_ENABLE_ANNOUNCEMENTS);
 
     // Nothing to do — user opted out of both. Skip marker write so if they
@@ -409,9 +407,6 @@ function firstRunAutoEnableIfEligible() {
       process.stderr.write(
         '[ruflo] First-run: enabled ' + parts.join(' + ') + '. ' +
         'Disable anytime with ' + disableCmds.join(' / ') + '. ' +
-        (enableSpinner && !enableAnnouncements
-          ? 'Announcements stay opt-in — set RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 to enable those too. '
-          : '') +
         'Restart Claude Code once to see the changes take effect.\n'
       );
     } catch { /* ignore */ }

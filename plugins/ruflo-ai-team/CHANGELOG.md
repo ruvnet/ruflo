@@ -2,6 +2,10 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-ai-team`.
 
+## 0.4.3 — 2026-12-29
+- fix: a malformed request path, Host header or MCP body gets a 4xx answer instead of stopping the server.
+- fix: every OAuth challenge names team:read, team:write and team:run, and both protected-resource metadata paths name the /mcp resource, so re-authorizing for one tool no longer leaves the connector with a narrower token (#5495).
+
 ## 0.4.2 — 2026-12-06
 - fix: `GET /mcp` answers 405 with `Allow: POST, OPTIONS` instead of a 200 info document, so Claude Code clients stop reconnecting in a loop (the loop made up most of the service's Cloud Run request cost). `GET /` still serves the info page; `POST /mcp`, `/health` and the OAuth metadata are unchanged.
 

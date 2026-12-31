@@ -23,7 +23,10 @@
   "license": "MIT",
   "overrides": {
     "rimraf": {
-      "glob": "^14.0.2"
+      "glob": {
+        ".": "^15.0.20",
+        "minimatch": "^11.0.25"
+      }
     }
   }
 }
