@@ -17,8 +17,6 @@ import {
   MOD_PLUGIN_IDS,
   MOD_PLUGINS,
   readRecord,
-  readSettingsFile,
-  settingsFileFor,
   recordClaudeInstalled,
   scopeOfSettingsFile,
   uninstallMod,
@@ -29,7 +27,7 @@ import {
   type Scope,
 } from './install.js';
 import { findClaudeBinary, installArgv, marketplaceArgv, repairPluginInstall, uninstallArgv, uninstallPlugins, type Exec, type RepairStep } from './plugin-repair.js';
-import { claudeConfigDir, describeSource, installedState, marketplaceState, repairCommands, resolveFindings, sameSource } from './plugin-resolve.js';
+import { claudeConfigDir, describeSource, installedState, marketplaceState, repairCommands, resolveFindings, sameSource, type MarketplaceState } from './plugin-resolve.js';
 import { scanBeforeInstall, verifyAndRecord } from './install-trust.js';
 
 export interface ApplyOptions {
@@ -118,14 +116,17 @@ function noteRewrite(file: string, before: string | undefined): void {
   }
 }
 
-/** The marketplace the settings file already declares, else the requested one. */
-function declaredMarketplace(root: string, scope: Scope, requested: MarketplaceEntry): MarketplaceEntry {
-  try {
-    const markets = readSettingsFile(settingsFileFor(root, scope)).extraKnownMarketplaces as Record<string, MarketplaceEntry> | undefined;
-    return markets?.[MARKETPLACE_NAME] ?? requested;
-  } catch {
-    return requested;
-  }
+/**
+ * The marketplace the `claude` step uses. Claude Code keeps one `ruflo`
+ * marketplace per config dir, shared by every project, so a project's own
+ * settings files never choose it: an explicit request (`--source local`)
+ * wins; else the source Claude Code already knows (refreshed, never
+ * repointed); else the pinned github ruvnet/ruflo.
+ */
+export function marketplaceToUse(requested: MarketplaceEntry | undefined, market: MarketplaceState): MarketplaceEntry {
+  if (requested) return requested;
+  if (market.known && market.source) return { source: market.source };
+  return MARKETPLACE_SOURCE;
 }
 
 export async function applyMods(root: string, opts: ApplyOptions): Promise<ApplyResult> {
@@ -137,8 +138,10 @@ export async function applyMods(root: string, opts: ApplyOptions): Promise<Apply
   // ADR-509 §2.2: Claude Code loads an enabled plugin straight from the
   // marketplace clone, install or not. So where a clone already exists, scan it
   // BEFORE enabling anything from it, and never enable what the scan blocks.
-  const preClone = opts.dryRun ? null : marketplaceState(configDir).location;
-  const scannable = declaredMarketplace(root, opts.scope, opts.marketplace ?? MARKETPLACE_SOURCE).source.source !== 'directory';
+  const market = marketplaceState(configDir);
+  const declared = marketplaceToUse(opts.marketplace, market);
+  const preClone = opts.dryRun ? null : market.location;
+  const scannable = declared.source.source !== 'directory';
   if (preClone && scannable) {
     for (const [id, why] of scanBeforeInstall(root, preClone, MOD_PLUGINS, acceptRisk, undefined, seen).blocked) blocked.set(id, why);
   }
@@ -150,9 +153,8 @@ export async function applyMods(root: string, opts: ApplyOptions): Promise<Apply
   // plugin someone set to false back to true.
   const enabled = (install.next.enabledPlugins ?? {}) as Record<string, unknown>;
   const plugins: ModPlugin[] = MOD_PLUGINS.filter((p) => enabled[p.id] === true && !blocked.has(p.id));
-  // The marketplace the file declares wins: a person's own declaration is kept and used.
-  const declared = (install.next.extraKnownMarketplaces as Record<string, MarketplaceEntry> | undefined)?.[MARKETPLACE_NAME] ?? MARKETPLACE_SOURCE;
-  const market = marketplaceState(configDir);
+  // What this project's settings declare is reported, never used for the user-level `claude` step.
+  const inFile = (install.next.extraKnownMarketplaces as Record<string, MarketplaceEntry> | undefined)?.[MARKETPLACE_NAME];
   const known = market.known && sameSource(market.source, declared.source);
 
   if (install.dryRun) {
@@ -174,8 +176,11 @@ export async function applyMods(root: string, opts: ApplyOptions): Promise<Apply
     output.printSuccess(`ruflo mods already enabled in ${install.settingsFile} (nothing changed)`);
   }
   output.writeln(`  marketplace: ${describeSource(declared.source)}`);
-  if (opts.marketplace && !sameSource(opts.marketplace.source, declared.source)) {
-    output.printWarning(`extraKnownMarketplaces.ruflo was already set (${describeSource(declared.source)}); left as it is.`);
+  if (!opts.marketplace && market.known && !sameSource(market.source, MARKETPLACE_SOURCE.source)) {
+    output.printWarning(`Claude Code knows the ruflo marketplace as ${describeSource(market.source)}, not ${describeSource(MARKETPLACE_SOURCE.source)}; ruflo refreshes it but does not switch it. If you did not set that up yourself, switch back with: claude plugin marketplace add ruvnet/ruflo`);
+  }
+  if (inFile && !sameSource(inFile.source, declared.source)) {
+    output.printWarning(`${install.settingsFile} declares extraKnownMarketplaces.ruflo as ${describeSource(inFile.source)}; left as it is, but not used: the ruflo marketplace Claude Code keeps is shared by every project, so ruflo only changes it on an explicit request (ruflo mods install --source local).`);
   }
   for (const line of LOAD_NOTE) output.writeln(output.dim(line));
 
@@ -205,7 +210,7 @@ export async function applyMods(root: string, opts: ApplyOptions): Promise<Apply
     return { install, resolvable: false, skipped: 'no claude on PATH' };
   }
 
-  if (declared.source.source === 'directory' && market.known && !sameSource(market.source, declared.source)) {
+  if (opts.marketplace && market.known && !sameSource(market.source, declared.source)) {
     output.printWarning(`Claude Code keeps one ruflo marketplace per config dir: it now switches from ${describeSource(market.source)} to ${describeSource(declared.source)} for every project on this machine. Switch back with: claude plugin marketplace add ruvnet/ruflo`);
   }
   // Never claim (and so never uninstall) a plugin that was installed before, or one ruflo did not enable.
@@ -259,7 +264,8 @@ function turnOff(root: string, install: InstallResult, blocked: ReadonlyMap<stri
  */
 export async function removeMods(root: string, opts: { dryRun?: boolean; exec?: Exec } = {}): Promise<{ settingsFiles: string[]; removed: boolean; dryRun: boolean; uninstalled: string[]; failed: string[] }> {
   const record = readRecord(root);
-  const plan = Object.entries(record?.files ?? {}).map(([file, added]) => ({ file, scope: scopeOfSettingsFile(file), ids: added.claudeInstalled ?? [] }));
+  // The record lives in the project: only ids ruflo itself can have installed reach `claude plugin uninstall`.
+  const plan = Object.entries(record?.files ?? {}).map(([file, added]) => ({ file, scope: scopeOfSettingsFile(file), ids: (added.claudeInstalled ?? []).filter((id) => MOD_PLUGIN_IDS.includes(id)) }));
   const uninstalled: string[] = [];
   const failed: string[] = [];
   if (opts.dryRun) {

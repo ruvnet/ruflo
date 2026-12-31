@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.2.9 — 2026-12-29
+- fix: a malformed request path, Host header or MCP body gets a 4xx answer instead of stopping the server.
+
 ## 0.2.8 — 2026-12-11
 - fix: the per-IP rate limit can no longer be avoided by sending a different `X-Forwarded-For` with each request. The limit was keyed on the first entry of that header, which the caller writes; Cloud Run appends the real client address after it, so the key is now the last entry (`CGF_PROXY_HOPS` reads further left when you put your own proxies in front), and IPv6 clients share a bucket per /64. A full table also no longer clears every bucket (which gave limited clients a fresh allowance): it drops only expired ones and holds new clients until the minute turns over. Each instance still counts on its own, so the effective ceiling is the limit times the instance count.
 

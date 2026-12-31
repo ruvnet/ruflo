@@ -4,6 +4,7 @@
 //
 // Resolution: by default reads the most-recently-modified session jsonl in
 // ~/.claude/projects/<encoded-cwd>/. Override with TRACK_CWD or TRACK_SESSION.
+// The transcripts of the session's sub-agents (<session>/subagents/) count too.
 //
 // Optional env:
 //   TRACK_CWD=<path>          override which project's sessions to scan
@@ -24,7 +25,7 @@ import { spawnNpxSync } from './_npx.mjs';
 import { logFailure } from './_diagnostic-log.cjs';
 // iter 68 — shared PRICING table (was duplicated in counterfactual.mjs too).
 import { modelTier, costForModel } from './_prices.mjs';
-import { mergeCall } from './_claude-calls.mjs';
+import { mergeCall, sessionFiles } from './_claude-calls.mjs';
 import { encodeProjectPath } from './_encode-project-path.mjs';
 
 const PROJECTS_DIR = join(homedir(), '.claude', 'projects');
@@ -43,8 +44,7 @@ function findActiveSession(projectDir) {
 }
 
 function summarizeSession(jsonlPath) {
-  const text = readFileSync(jsonlPath, 'utf-8');
-  const lines = text.split('\n').filter(Boolean);
+  const lines = sessionFiles(jsonlPath).flatMap((f) => readFileSync(f, 'utf-8').split('\n').filter(Boolean));
   const byModel = {};
   const byTier = { haiku: 0, sonnet: 0, opus: 0, fable: 0, unknown: 0 };
   let messageCount = 0, totalCost = 0;

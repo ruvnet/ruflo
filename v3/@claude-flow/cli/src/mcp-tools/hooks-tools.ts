@@ -1102,7 +1102,7 @@ export const hooksPostEdit: MCPTool = {
     if (agent) { const v = validateIdentifier(agent, 'agent'); if (!v.valid) return { success: false, error: v.error }; }
 
     // Wire recordFeedback through bridge (issue #1209)
-    let feedbackResult: { success: boolean; controller: string; updated: number } | null = null;
+    let feedbackResult: { success: boolean; controller: string; updated: number; stored: boolean } | null = null;
     try {
       const bridge = await import('../memory/memory-bridge.js');
       feedbackResult = await bridge.bridgeRecordFeedback({
@@ -1146,9 +1146,10 @@ export const hooksPostEdit: MCPTool = {
       trajectoriesDelta,
       feedback: feedbackResult ? {
         recorded: feedbackResult.success,
+        stored: feedbackResult.stored === true,
         controller: feedbackResult.controller,
         updates: feedbackResult.updated,
-      } : { recorded: false, controller: 'unavailable', updates: 0 },
+      } : { recorded: false, stored: false, controller: 'unavailable', updates: 0 },
       note: learningPath === 'trajectory-pipeline'
         ? `Edit outcome fed to the SONA + EWC++ trajectory pipeline (trajectoriesRecorded +${trajectoriesDelta}).`
         : 'Edit outcome stored via memory-bridge only; the trajectory pipeline was not reachable in this process.',
@@ -2023,7 +2024,7 @@ export const hooksPostTask: MCPTool = {
     }
 
     // Phase 3: Wire recordFeedback through bridge → LearningSystem + ReasoningBank
-    let feedbackResult: { success: boolean; controller: string; updated: number } | null = null;
+    let feedbackResult: { success: boolean; controller: string; updated: number; stored: boolean } | null = null;
     try {
       const bridge = await import('../memory/memory-bridge.js');
       feedbackResult = await bridge.bridgeRecordFeedback({
@@ -2231,9 +2232,10 @@ export const hooksPostTask: MCPTool = {
       pheromone,
       feedback: feedbackResult ? {
         recorded: feedbackResult.success,
+        stored: feedbackResult.stored === true,
         controller: feedbackResult.controller,
         updates: feedbackResult.updated,
-      } : { recorded: false, controller: 'unavailable', updates: 0 },
+      } : { recorded: false, stored: false, controller: 'unavailable', updates: 0 },
       timestamp: new Date().toISOString(),
     };
   },
