@@ -48,6 +48,36 @@ function readBody(req, max = MAX_BODY) {
   });
 }
 
+// Parse the request target without the Host header. `new URL(req.url, 'http://' + host)` throws on
+// a target such as `//` or a Host such as `a b`, and inside the async handler that was an unhandled
+// rejection, which ends the process. Returns null when the target is unusable.
+export function parseRequestUrl(req) {
+  try { return new URL(String(req.url || '/'), 'http://localhost'); } catch { return null; }
+}
+const rpcError = (code, message) => JSON.stringify({ jsonrpc: '2.0', id: null, error: { code, message } });
+/** JSON-RPC body: an object or a non-empty array of objects; otherwise -32700 / -32600 with 400. */
+export function parseJsonRpcBody(text) {
+  let value;
+  try { value = JSON.parse(String(text ?? '')); } catch { return { ok: false, status: 400, body: rpcError(-32700, 'Parse error') }; }
+  const isMsg = (m) => m !== null && typeof m === 'object' && !Array.isArray(m);
+  const valid = Array.isArray(value) ? value.length > 0 && value.every(isMsg) : isMsg(value);
+  return valid ? { ok: true, value } : { ok: false, status: 400, body: rpcError(-32600, 'Invalid Request') };
+}
+/** Last-resort boundary: an error escaping one request answers that request, never stops the process. */
+export function guardRequestHandler(handler) {
+  return (req, res) => {
+    let p;
+    try { p = Promise.resolve(handler(req, res)); } catch (e) { p = Promise.reject(e); }
+    p.catch((e) => {
+      try { console.error(`request handler error: ${redact(String(e?.name || 'Error')).slice(0, 40)}`); } catch { /* never throw here */ }
+      try {
+        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' }).end('{"error":"internal error"}');
+        else res.destroy();
+      } catch { try { req.socket?.destroy(); } catch { /* gone */ } }
+    });
+  };
+}
+
 const buckets = new Map();
 const MAX_BUCKETS = 10000;
 /**
@@ -172,7 +202,7 @@ export function createPublisherService({ relay, keyPath, port } = {}) {
     return mcp;
   }
 
-  const server = createServer(async (req, res) => {
+  const server = createServer(guardRequestHandler(async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     // A connector running in a browser preflights /mcp before it may POST to it,
@@ -182,7 +212,8 @@ export function createPublisherService({ relay, keyPath, port } = {}) {
     // not from where the request was made.
     res.setHeader('access-control-allow-origin', '*');
     res.setHeader('access-control-expose-headers', 'www-authenticate, mcp-session-id, mcp-protocol-version');
-    const url = new URL(req.url, `http://${req.headers.host || 'x'}`);
+    const url = parseRequestUrl(req);
+    if (!url) return res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":"invalid request target"}');
     if (req.method === 'OPTIONS') {
       res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
       res.setHeader('access-control-allow-headers',
@@ -234,14 +265,18 @@ export function createPublisherService({ relay, keyPath, port } = {}) {
           'www-authenticate': challengeHeader(prmUrl(url.pathname), { error: auth.error, description: auth.description }) });
         return res.end(JSON.stringify({ error: auth.error, error_description: auth.description }));
       }
+      // Shape-check before building the MCP server: an empty body used to reach the transport as
+      // `undefined`, which makes it try to read the already-consumed request stream again.
+      // GET (SSE) and DELETE carry no JSON-RPC body; the transport answers those itself.
+      const rpc = req.method === 'POST' ? parseJsonRpcBody(body) : { ok: true, value: undefined };
+      if (!rpc.ok) return res.writeHead(rpc.status, { 'content-type': 'application/json' }).end(rpc.body);
       const mcp = buildMcp(req, auth); const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on('close', () => { transport.close(); mcp.close(); });
       await mcp.connect(transport);
-      let parsed; try { parsed = body ? JSON.parse(body) : undefined; } catch { return res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":"invalid json"}'); }
-      return transport.handleRequest(req, res, parsed);
+      return transport.handleRequest(req, res, rpc.value);
     }
     res.writeHead(404).end('not found');
-  });
+  }));
 
   return { server, pubkey: signer.pubkey, relay: RELAY,
     listen: (p = port ?? Number(process.env.PORT || 8080)) => new Promise((r) => server.listen(p, () => r(server.address().port))) };

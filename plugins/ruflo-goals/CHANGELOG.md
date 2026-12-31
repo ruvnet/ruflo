@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.8 — 2026-12-31
+- fix: `deep-research` presents the report and asks you to accept it before storing findings or patterns, and the `deep-researcher` agent records the task outcome only after you accept (#5441, thanks @sx4im)
+
 ## 0.4.7 — 2026-11-30
 - fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
 

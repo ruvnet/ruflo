@@ -6,24 +6,121 @@
  * log-up-to-date check). Legacy no-transport behavior is covered by the
  * existing consensus.test.ts.
  */
-import { describe, it, expect } from 'vitest';
-import { RaftConsensus } from '../src/consensus/raft.js';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { RaftConsensus, type RaftConfig } from '../src/consensus/raft.js';
 import { LocalTransport, LocalTransportRegistry } from '../src/consensus/transport.js';
 
 /** Build N raft nodes wired to a shared registry, each knowing the others as peers. */
-function buildCluster(ids: string[]): { nodes: Map<string, RaftConsensus>; transports: LocalTransport[]; reg: LocalTransportRegistry } {
+function buildCluster(ids: string[], firstConfig: RaftConfig = {}) {
   const reg = new LocalTransportRegistry();
   const transports: LocalTransport[] = [];
   const nodes = new Map<string, RaftConsensus>();
   for (const id of ids) {
     const t = new LocalTransport(id, { registry: reg });
     transports.push(t);
-    const r = new RaftConsensus(id, { transport: t });
+    const r = new RaftConsensus(id, { ...(id === ids[0] ? firstConfig : {}), transport: t });
     for (const other of ids) if (other !== id) r.addPeer(other);
     nodes.set(id, r);
   }
   return { nodes, transports, reg };
 }
+
+describe('Raft leader heartbeats', () => {
+  let cluster: ReturnType<typeof buildCluster>;
+  let a: RaftConsensus;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    // A times out before either peer (their minimum is 150 ms).
+    cluster = buildCluster(['a', 'b', 'c'], {
+      electionTimeoutMinMs: 100, electionTimeoutMaxMs: 100, heartbeatIntervalMs: 20,
+    });
+    a = cluster.nodes.get('a')!;
+    await a.initialize();
+  });
+
+  afterEach(async () => {
+    for (const node of cluster.nodes.values()) await node.shutdown();
+    for (const transport of cluster.transports) await transport.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('stops heartbeats on an inbound higher term and restarts just one timer on re-election', async () => {
+    const [fromA, , fromC] = cluster.transports;
+    const send = vi.spyOn(fromA, 'send');
+    const targets = () => send.mock.calls.filter(([, msg]) => msg.type === 'append-entries').map(([id]) => id);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(a.isLeader()).toBe(true);
+    expect(targets()).toEqual(['b', 'c']);
+    send.mockClear();
+
+    await fromC.send('a', {
+      type: 'append-entries', term: 2,
+      payload: { term: 2, leaderId: 'c', entries: [], leaderCommit: 0 },
+    });
+    expect(a.getState()).toBe('follower');
+    expect(a.getTerm()).toBe(2);
+    await vi.advanceTimersByTimeAsync(90);
+    expect(targets()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(30);
+    expect(a.isLeader()).toBe(true);
+    expect(targets()).toEqual(['b', 'c']);
+  });
+
+  it('ends the current heartbeat round when the first peer replies with a higher term', async () => {
+    await vi.advanceTimersByTimeAsync(100);
+    cluster.nodes.get('b')!.handleAppendEntries('c', 2, [], 0);
+    const send = vi.spyOn(cluster.transports[0], 'send');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(a.getState()).toBe('follower');
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['b']);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(a.isLeader()).toBe(true);
+  });
+
+  it('ignores stale appends and stops on a higher-term vote request through the public API', async () => {
+    await vi.advanceTimersByTimeAsync(100);
+    const send = vi.spyOn(cluster.transports[0], 'send');
+    expect(a.handleAppendEntries('c', 0, [], 0)).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(send).toHaveBeenCalledTimes(2);
+    send.mockClear();
+    expect(a.handleVoteRequest('c', 2, 0, 0)).toBe(true);
+    await vi.advanceTimersByTimeAsync(90);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not start heartbeats when the first vote response forces a step-down', async () => {
+    cluster.nodes.get('b')!.handleAppendEntries('c', 2, [], 0);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(a.getTerm()).toBe(2);
+    expect(a.getState()).toBe('follower');
+    expect(cluster.nodes.get('c')!.getTerm()).toBe(0);
+  });
+
+  it('stops on a same-term public append without changing the vote already cast', async () => {
+    await vi.advanceTimersByTimeAsync(100);
+    const send = vi.spyOn(cluster.transports[0], 'send');
+    expect(a.handleAppendEntries('c', 1, [], 0)).toBe(true);
+    expect(a.getState()).toBe('follower');
+    expect(a.getLeaderId()).toBe('c');
+    expect(a.handleVoteRequest('c', 1, 0, 0)).toBe(false);
+    await vi.advanceTimersByTimeAsync(90);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not restart elections if a higher-term heartbeat reply arrives after shutdown', async () => {
+    await vi.advanceTimersByTimeAsync(100);
+    const send = vi.spyOn(cluster.transports[0], 'send').mockImplementationOnce(async () => {
+      await a.shutdown();
+      return { type: 'append-entries-response', from: 'b', term: 2, payload: { term: 2, success: false } };
+    });
+    await vi.advanceTimersByTimeAsync(140);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('ADR-095 G2 — Raft RequestVote over transport', () => {
   it('a peer grants a vote to a candidate with an up-to-date log', async () => {

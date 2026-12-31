@@ -113,7 +113,7 @@ describe('tool-time npx is isolated from the project directory', () => {
     const real = await vi.importActual<typeof import('node:child_process')>('node:child_process');
     let cwd: string;
     try {
-      cwd = real.execFileSync('npm', ['exec', ...npxIsolationArgs(home), '-c', 'node -p process.cwd()'], {
+      cwd = real.execFileSync('npm', ['exec', ...npxIsolationArgs(home), '-c', 'node -p "process.cwd()"'], {
         cwd: project, encoding: 'utf-8', env: { ...process.env, HOME: home },
       }).trim();
     } catch {
