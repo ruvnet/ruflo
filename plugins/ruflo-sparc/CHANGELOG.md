@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.8 — 2026-12-31
+- fix: `sparc-implement` evaluates the Phase 2 gate before it designs the architecture, stops after Phase 3 instead of writing code, and only implements when rerun in Phase 4. The Phase 1 gate asks for and records stakeholder sign-off, and the Phase 3 gate checks that DDD invariants are documented (#5440, thanks @sx4im)
+
 ## 0.3.7 — 2026-10-14
 - fix: the README says plainly that `smoke.sh` is an offline structure and documentation check that calls no MCP tool and runs no workflow, not a contract proving the workflow works (#4133, thanks @ronmikailov)
 
