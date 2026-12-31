@@ -1260,7 +1260,7 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const dualMode = ctx.flags.dual as boolean;
   const grokMode = ctx.flags.grok as boolean;
   const antigravityMode = ctx.flags.antigravity === true || ctx.flags.agy === true;
-  const commandCodeMode = ctx.flags.commandcode === true || ctx.flags['command-code'] === true;
+  const commandCodeMode = ctx.flags.commandcode === true || ctx.flags.commandCode === true;
 
   // ADR-545 — upgrade path for an existing project; writes nothing else.
   if (ctx.flags.repin === true) return repinAction(ctx);

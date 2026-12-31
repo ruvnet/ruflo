@@ -2,6 +2,10 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.0 — 2026-12-31
+- feat: the hook shim recognises Command Code hook events (`tool_display_name`, `COMMANDCODE_*` env) and maps them onto the Claude Code fields it reads (#5588).
+- fix: on Android/Termux the shim starts node entrypoints with the running node binary, since `#!/usr/bin/env node` shims fail without termux-exec (#5588).
+
 ## 0.3.4 — 2026-12-29
 - fix: hook stdin reading retries a non-blocking read briefly and treats end-of-file as the end of input, instead of dropping the event.
 
