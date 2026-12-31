@@ -1001,6 +1001,9 @@ export const memoryTools: MCPTool[] = [
           searchTime: `${duration.toFixed(2)}ms`,
           backend: await describeBackend(),
           ...(smartFallbackReason ? { smartFallback: smartFallbackReason } : {}),
+          // Rows embedded by a different model (vector length differs) were
+          // scored by keyword only; tell the caller the store is mixed.
+          ...(result.skippedMismatchedEmbeddings ? { skippedMismatchedEmbeddings: result.skippedMismatchedEmbeddings } : {}),
         };
       } catch (error) {
         return {
