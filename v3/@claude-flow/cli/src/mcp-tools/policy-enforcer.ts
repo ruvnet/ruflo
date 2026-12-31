@@ -48,7 +48,25 @@
  *     untraced/unaddressed and not implied safe by omission. A tool not in
  *     `MCP_TOOL_CAPABILITY` is unaffected by these three flags, same as
  *     before.
+ *     2026-12-31 traced the next disclosed item from 2026-12-05/12-10's own
+ *     follow-up list (the ~9 remaining `allowNetwork`-gap `fetch()` sites):
+ *     the x.ruv.io open-swarm federation family. All 8 `x-federation-tools.ts`
+ *     handlers (`x_federation_sync`/`roster`/`claims`/`registry`/`publish`/
+ *     `invite_mint`/`invite_revoke`/`admit`) route through that file's own
+ *     `gatewayRpc()`/`gatewayTool()`/`gatewayResource()`, which `fetch()`
+ *     the configured `RUFLO_X_GATEWAY_URL` directly inside their own MCP
+ *     handler; `x_federation_join` (`x-federation-join.ts`) does the same via
+ *     its own inline `fetch()` against the gateway's `/claim` endpoint. Added
+ *     as `'network'` — same shape `http_fetch` already covers, confirmed via
+ *     file:line read of all 9 handlers (not inferred from the `x_federation_`
+ *     name prefix: the 6 `x-federation-channels.ts` tools were individually
+ *     checked and excluded — they only read/write a local JSON store via
+ *     `node:fs`, zero network). `seraphina_guidance`, `agent_execute`/
+ *     `workflow_execute`, and the 8 `managed_agent_*` tools (corrected count:
+ *     2026-12-05 disclosed "≥5") from that same follow-up list remain
+ *     untraced/unaddressed here, not implied safe by omission.
  *
+
  * Fully opt-in via `RUFLO_MCP_ENFORCE_POLICY=1` (or `true`). Unset/false
  * means every function below is a no-op on the hot path — the pre-existing
  * `tools/call` behavior is unchanged.
@@ -271,6 +289,15 @@ export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = 
   browser_session_replay: 'shell',
   browser_template_apply: 'shell',
   browser_cookie_use: 'shell',
+  x_federation_sync: 'network',
+  x_federation_roster: 'network',
+  x_federation_claims: 'network',
+  x_federation_registry: 'network',
+  x_federation_publish: 'network',
+  x_federation_invite_mint: 'network',
+  x_federation_invite_revoke: 'network',
+  x_federation_admit: 'network',
+  x_federation_join: 'network',
 });
 
 const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' | 'allowNetwork' | 'allowFileWrite'>> =
