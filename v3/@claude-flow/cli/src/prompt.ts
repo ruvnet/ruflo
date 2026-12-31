@@ -77,11 +77,19 @@ class PromptManager {
     }
 
     // Display options
-    const displayChoices = (currentIndex: number, startIndex: number = 0) => {
-      // Move cursor up to overwrite
-      if (startIndex > 0 || currentIndex > 0) {
+    let startIndex = 0;
+    let displayed = false;
+    const displayChoices = (currentIndex: number) => {
+      // Move cursor up and clear the previous page
+      if (displayed) {
         process.stdout.write(`\x1b[${Math.min(choices.length, pageSize)}A`);
+        process.stdout.write('\x1b[J');
       }
+      displayed = true;
+
+      // Scroll the page to keep the current option visible
+      startIndex = Math.min(startIndex, currentIndex);
+      startIndex = Math.max(startIndex, currentIndex - pageSize + 1);
 
       const endIndex = Math.min(startIndex + pageSize, choices.length);
       for (let i = startIndex; i < endIndex; i++) {

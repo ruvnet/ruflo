@@ -126,6 +126,37 @@ describe('#4714 agentdb_pattern-search zero-match classification', () => {
     expect(found.semanticError).toBe('HNSW index unavailable');
   });
 
+  it.each([
+    ['searchEntries', searchEntries, 'semanticError', 'searchEntries returned success:false'],
+    ['listEntries', listEntries, 'listError', 'listEntries returned success:false'],
+    ['getEntry', getEntry, 'listError', 'getEntry(pattern-1) returned success:false'],
+  ] as const)('#5537: %s failing with an empty message is not a no-match', async (_, reader, field, expected) => {
+    bridgeSearchPatterns.mockResolvedValue({ results: [], controller: 'reasoningBank' });
+    emptyLegacy();
+    if (reader === getEntry) {
+      listEntries.mockResolvedValue({ success: true, entries: [{ key: 'pattern-1' }], total: 1 });
+    }
+    reader.mockResolvedValue({ success: false, error: '' });
+
+    const found = await search({ query: 'anything' });
+
+    expect(found.degraded).toBe(true);
+    expect(found.noMatch).toBeUndefined();
+    expect(found[field]).toBe(expected);
+  });
+
+  it('a thrown Error without a message still reports a semantic failure', async () => {
+    bridgeSearchPatterns.mockResolvedValue({ results: [], controller: 'reasoningBank' });
+    emptyLegacy();
+    searchEntries.mockRejectedValue(new Error());
+
+    const found = await search({ query: 'anything' });
+
+    expect(found.degraded).toBe(true);
+    expect(found.noMatch).toBeUndefined();
+    expect(found.semanticError).toBe('searchEntries threw an error');
+  });
+
   it('ReasoningBank empty + legacy hits keeps the existing degraded labelling', async () => {
     bridgeSearchPatterns.mockResolvedValue({ results: [], controller: 'reasoningBank' });
     searchEntries.mockResolvedValue({

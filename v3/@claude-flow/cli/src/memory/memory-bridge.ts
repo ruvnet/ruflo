@@ -2663,7 +2663,7 @@ export async function bridgeStorePattern(options: {
   confidence: number;
   metadata?: Record<string, unknown>;
   dbPath?: string;
-}): Promise<{ success: boolean; patternId: string; controller: string; hasEmbedding?: boolean; embeddingError?: string; error?: string } | null> {
+}): Promise<{ success: boolean; patternId: string; controller: string; hasEmbedding?: boolean; embeddingError?: string; persisted?: boolean; error?: string } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeStorePattern(options));
   const registry = await getRegistry(options.dbPath);
   if (!registry) return null;
@@ -2725,7 +2725,21 @@ export async function bridgeStorePattern(options: {
         metadata: options.metadata,
       });
       // Saves are debounced; a short-lived CLI process can exit first.
-      if (typeof reasoningBank.flushToDisk === 'function') reasoningBank.flushToDisk();
+      // #5538: flushToDisk() returns false when the write fails (#4880). The
+      // pattern stays in memory and the bank stays dirty for a later save, but
+      // this call must not report it as stored.
+      const flushed = typeof reasoningBank.flushToDisk === 'function' ? reasoningBank.flushToDisk() : undefined;
+      if (flushed === false) {
+        const state = typeof reasoningBank.getFlushState === 'function' ? reasoningBank.getFlushState() : null;
+        return {
+          success: false,
+          patternId,
+          controller: 'reasoningBank',
+          hasEmbedding: embedding.length > 0,
+          persisted: false,
+          error: `pattern kept in memory but not saved to disk${state?.lastFlushError ? `: ${state.lastFlushError}` : ''}`,
+        };
+      }
       return {
         success: true,
         patternId,
@@ -2759,16 +2773,21 @@ export async function bridgeStorePattern(options: {
       };
     }
 
-    // Add to HNSW index for fast semantic search (bridgeStoreEntry stores SQL only)
-    if (result.rawEmbedding) {
+    // Mirror into the sibling AgentDB store only when bridgeStoreEntry wrote
+    // to the default CLI memory.db; explicit non-default paths must neither
+    // write into the default store nor replay the primary write (#5536).
+    if (result.rawEmbedding && options.dbPath) {
       try {
-        const { addToHNSWIndex } = await import('./memory-initializer.js');
-        await addToHNSWIndex(result.id, result.rawEmbedding, {
-          id: result.id,
-          key: patternId,
-          namespace: 'pattern',
-          content: patternValue,
-        });
+        const { addToHNSWIndex, isDefaultMemoryDbPath } = await import('./memory-initializer.js');
+        if (isDefaultMemoryDbPath(options.dbPath)) {
+          const mirrorDbPath = siblingAgentDbPath(options.dbPath) ?? undefined;
+          await addToHNSWIndex(result.id, result.rawEmbedding, {
+            id: result.id,
+            key: patternId,
+            namespace: 'pattern',
+            content: patternValue,
+          }, { tags: [options.type, 'reasoning-pattern'], expiresAt: result.expiresAt ?? null }, mirrorDbPath);
+        }
       } catch { /* HNSW is best-effort */ }
     }
 
@@ -2980,7 +2999,7 @@ export async function bridgeRecordFeedback(options: {
   // root lead session (0 = lead, 1+ = subagent). Both undefined for top-level work.
   parentAgentId?: string;
   depth?: number;
-}): Promise<{ success: boolean; controller: string; updated: number } | null> {
+}): Promise<{ success: boolean; controller: string; updated: number; stored: boolean } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeRecordFeedback(options));
   const patterns = validateFeedbackPatterns(options.patterns);
   const registry = await getRegistry(options.dbPath);
@@ -3083,19 +3102,29 @@ export async function bridgeRecordFeedback(options: {
     }
 
     // Always store feedback as a memory entry for retrieval (ensures it persists)
-    const storeResult = await bridgeStoreEntry({
-      key: `feedback-${options.taskId}`,
-      value: JSON.stringify(options),
-      namespace: 'feedback',
-      tags: [options.success ? 'success' : 'failure', options.agent || 'unknown'],
-      dbPath: options.dbPath,
-    });
-    if (storeResult?.success) {
+    let stored = false;
+    try {
+      const storeResult = await bridgeStoreEntry({
+        key: `feedback-${options.taskId}`,
+        value: JSON.stringify(options),
+        namespace: 'feedback',
+        tags: [options.success ? 'success' : 'failure', options.agent || 'unknown'],
+        dbPath: options.dbPath,
+      });
+      stored = storeResult?.success === true;
+    } catch {
+      // A thrown store is a refused store. It must not erase controllers
+      // that already accepted the feedback above.
+    }
+    if (stored) {
       controller = controller === 'none' ? 'bridge-store' : `${controller}+bridge-store`;
       updated++;
     }
 
-    return { success: true, controller, updated };
+    // #5474: success means a controller actually accepted the feedback.
+    // `stored` is separate so a caller that needs the feedback entry itself
+    // can tell a trajectory-only recording from a persisted one.
+    return { success: updated > 0, controller, updated, stored };
   } catch {
     return null;
   }

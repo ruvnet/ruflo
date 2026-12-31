@@ -33,7 +33,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { resolveDbPath } from './memory-initializer.js';
 import { encodeEmbedding } from './embedding-quantization.js';
 import { loadBetterSqlite3 } from './shared-sqlite.js';
@@ -106,6 +106,33 @@ const ENCRYPTION_SNIFF_LEN = 64;
 function isRfe1EncryptedAtRest(filePath: string): boolean {
   try {
     return isEncryptedBlob(readHeaderBytes(filePath, ENCRYPTION_SNIFF_LEN));
+  } catch {
+    return false;
+  }
+}
+
+/** Async form of `readHeaderBytes`, for paths that are already async. The
+ * same isolated child does the read (#4040), but the caller's event loop keeps
+ * running while it starts: spawning node synchronously held it for 100-250 ms,
+ * which stalled unrelated tool responses behind a fire-and-forget edge write. */
+function readHeaderBytesAsync(filePath: string, len: number): Promise<Buffer> {
+  if (process.platform === 'win32') return Promise.resolve(readHeaderBytes(filePath, len));
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', HEADER_READER, filePath, String(len)], {
+      env: {},
+      timeout: HEADER_READ_TIMEOUT_MS,
+      maxBuffer: len * 2 + 64,
+      encoding: 'utf8',
+    }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(Buffer.from(stdout, 'hex'));
+    }).stdin?.end();
+  });
+}
+
+async function isRfe1EncryptedAtRestAsync(filePath: string): Promise<boolean> {
+  try {
+    return isEncryptedBlob(await readHeaderBytesAsync(filePath, ENCRYPTION_SNIFF_LEN));
   } catch {
     return false;
   }
@@ -254,7 +281,7 @@ export async function getBridgeDb(customDbPath?: string, opts?: { createIfMissin
     // only throw SQLITE_NOTADB, caught by the generic catch below with no
     // way to tell it apart from genuine corruption. Skip straight to a
     // clear, actionable warning instead.
-    if (dbExists && isRfe1EncryptedAtRest(dbPath)) {
+    if (dbExists && await isRfe1EncryptedAtRestAsync(dbPath)) {
       warnRfe1EncryptedOnce(dbPath);
       return null;
     }

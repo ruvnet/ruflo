@@ -21,7 +21,7 @@ The comms layer for multi-agent AI. Cross-installation agent federation with zer
 
 ## Budget & Circuit Breaker
 
-`/federation send` accepts optional cumulative-spend caps so a single delegation cannot spawn an unbounded fan-out:
+The standalone 1.0.8 CLI has no `send` subcommand. The following example illustrates the budget limits for integrations that support `/federation send`.
 
 ```bash
 /federation send <node-id> task-assignment '{"task":"…"}' \
@@ -46,7 +46,7 @@ Phase 1 enforces at the **send** side. Phase 2 (peer state machine: ACTIVE / SUS
 
 | Command | Description |
 |---------|-------------|
-| `/federation <subcommand>` | Dispatcher for `init`, `join`, `leave`, `peers`, `send`, `status`, `audit`, `trust`, `config` (see [`commands/federation.md`](commands/federation.md)) |
+| `/federation <subcommand>` | Dispatcher for `init`, `join`, `leave`, `peers`, `status`, `audit`, `trust`, `config` (see [`commands/federation.md`](commands/federation.md)) |
 
 ## Skills (auto-invoked by description)
 
@@ -77,9 +77,15 @@ These skills carry `disable-model-invocation: true`: Claude does not pick them o
 
 ## Compatibility
 
-- **CLI:** pinned to `@claude-flow/cli` v3.6 major+minor.
-- **Federation runtime:** `@claude-flow/plugin-agent-federation` (resolved via `npx -y -p`).
+- **CLI:** the coordinator runs memory and hook commands with `@claude-flow/cli@latest`.
+- **Federation runtime:** `@claude-flow/plugin-agent-federation@1.0.8`. Run `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation --help` to list the available subcommands.
 - **Verification:** `bash plugins/ruflo-federation/scripts/smoke.sh` is the contract.
+
+Check the federation runtime before running the examples or updating its version.
+
+```bash
+npm view @claude-flow/plugin-agent-federation@1.0.8 repository.url dist.tarball dist.integrity
+```
 
 ## Alignment with the canonical 3-gate pattern
 

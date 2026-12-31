@@ -19,6 +19,8 @@
  *   3. Refuses existing target dirs (no overwrites).
  *   4. Subprocess + 10-minute hard timeout. No library import; no
  *      static `@metaharness/*` dependency.
+ *   5. metaharness is an exact version, and npx runs isolated from the
+ *      calling repo: its .npmrc and node_modules never pick the package.
  *
  * ADR-150 ARCHITECTURAL CONSTRAINT
  *   When metaharness is unavailable (offline, no network), the command
@@ -34,6 +36,8 @@ import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { resolve as resolvePath } from 'path';
 import { tmpdir } from 'os';
+import { thirdPartySpec } from '../init/pinning.js';
+import { isolatedNpx } from '../runtime/npx-isolation.js';
 
 interface EjectOptions {
   name: string | null;
@@ -54,23 +58,25 @@ function parseArgs(args: string[]): EjectOptions {
   return o;
 }
 
+function metaharnessArgs(repoRoot: string, targetDir: string, name: string): string[] {
+  return ['-y', thirdPartySpec('metaharness'), '--from-existing', repoRoot, '--name', name, '--target', targetDir, '--yes'];
+}
+
 function runEject(targetDir: string, name: string): { exitCode: number; stderr: string; degraded?: boolean } {
-  const r = spawnSync(
-    'npx',
-    ['-y', 'metaharness@latest', '--from-existing', process.cwd(), '--name', name, '--target', targetDir, '--yes'],
-    {
-      stdio: 'inherit',
-      env: process.env,
-      timeout: 10 * 60 * 1000,
-      shell: process.platform === 'win32',
-    }
-  );
+  const npx = isolatedNpx(metaharnessArgs(process.cwd(), targetDir, name));
+  if (!npx) return { exitCode: 127, stderr: 'npx not found', degraded: true };
+  const r = spawnSync(npx.command, npx.args, {
+    stdio: 'inherit',
+    env: process.env,
+    timeout: 10 * 60 * 1000,
+  });
   const stderr = '';  // stdio: inherit — captured by terminal not by us
+  // Before the null-status check: a failed spawn also has status null.
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    return { exitCode: 127, stderr: 'metaharness binary unavailable', degraded: true };
+  }
   if (r.status === null) {
     return { exitCode: 124, stderr: 'subprocess timed out after 10 minutes', degraded: false };
-  }
-  if (r.error && /ENOENT|spawn/.test(String(r.error.message || ''))) {
-    return { exitCode: 127, stderr: 'metaharness binary unavailable', degraded: true };
   }
   return { exitCode: r.status, stderr };
 }
@@ -160,7 +166,7 @@ export const ejectCommand: Command = {
       sourceRepo: repoRoot,
       target,
       confirm: opts.confirm,
-      command: `npx -y metaharness@latest --from-existing ${repoRoot} --name ${opts.name} --target ${target} --yes`,
+      command: `npx ${metaharnessArgs(repoRoot, target, opts.name).join(' ')}`,
     };
 
     if (!opts.confirm) {
@@ -197,13 +203,17 @@ export const ejectCommand: Command = {
       if (r.stderr) output.writeln(output.dim(r.stderr.slice(0, 400)));
       return { success: false, exitCode: r.exitCode, data: { ...plan, exitCode: r.exitCode } };
     }
+    // metaharness before 0.4.28 detected the project, exited 0 and wrote nothing.
+    if (!existsSync(target)) {
+      output.writeln(output.error(`eject: metaharness exited 0 but wrote nothing to ${target}`));
+      return { success: false, exitCode: 1, data: { ...plan, error: 'nothing-written' } };
+    }
     output.writeln('');
     output.writeln(output.bold(`✓ Ejected to ${target}`));
     output.writeln('');
     output.writeln(output.dim('Next steps:'));
     output.writeln(output.dim(`  cd ${target}`));
-    output.writeln(output.dim('  npm install'));
-    output.writeln(output.dim('  npx harness doctor'));
+    output.writeln(output.dim('  Review .mcp.json and .claude/ before you use it.'));
     return { success: true, exitCode: 0, data: { ...plan, ejected: true } };
   },
 };

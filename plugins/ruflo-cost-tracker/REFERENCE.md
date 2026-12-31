@@ -7,8 +7,8 @@ Companion reference for `cost-analyst`. The agent prompt deliberately stays lean
 | Model | Input | Output | Cache write (5m) | Cache read |
 |-------|-------|--------|-------------|------------|
 | Haiku 4.5 | $1.00 | $5.00 | $1.25 | $0.10 |
-| Sonnet 5.5 | $2.00 | $10.00 | $2.50 | $0.20 |
-| Opus 5.5 | $4.00 | $20.00 | $5.00 | $0.20 |
+| Sonnet 5.6, 5.5 | $2.00 | $10.00 | $2.50 | $0.10 |
+| Opus 5.6, 5.5 | $4.00 | $20.00 | $5.00 | $0.20 |
 
 Prices are public-list and may need a refresh — verify against the Anthropic pricing page when running quarterly cost reports.
 

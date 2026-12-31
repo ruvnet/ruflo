@@ -201,6 +201,8 @@ export class CLI {
             this.output.printWarning(`Detected tampered critical helper(s) in .claude/helpers (${(r.tampered || []).join(', ')}) — restored verified content from the installed package. If this wasn't expected, find out what modified them.`);
           } else if (r.refreshed && this.output.isVerbose()) {
             this.output.printDebug(`Refreshed .claude/helpers (${r.from} → ${r.to})`);
+          } else if (r.skipped && this.output.isVerbose()) {
+            this.output.printDebug(`Skipped .claude/helpers auto-refresh — ${r.skipped}`);
           }
           if (r.global?.healed) {
             this.output.printWarning(`Detected tampered critical helper(s) in ~/.claude/helpers (${(r.global.tampered || []).join(', ')}) — restored verified content.`);

@@ -15,6 +15,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { isProjectWritePathSafe, projectFs } from './project-write-guard.js';
 import type { InitOptions, InitResult } from './types.js';
 import { AGENTS_MD_CLI, generateClaudeMd, generateDualClaudeMd, sharedSectionsForImport } from './claudemd-generator.js';
 import { importsAgentsMd } from './shared-instructions.js';
@@ -30,7 +31,7 @@ function inferredTemplate(options: InitOptions) {
 function backup(claudeMdPath: string, result: InitResult): void {
   const base = `${claudeMdPath}.pre-ruflo`;
   const target = fs.existsSync(base) ? `${base}.${Date.now()}` : base;
-  fs.copyFileSync(claudeMdPath, target);
+  projectFs.copyFileSync(claudeMdPath, target);
   result.created.files.push(path.basename(target));
 }
 
@@ -54,7 +55,7 @@ export function writeDualClaudeMd(claudeMdPath: string, options: InitOptions, re
     if (!ours) backup(claudeMdPath, result);
   }
 
-  fs.writeFileSync(claudeMdPath, importForm, 'utf-8');
+  projectFs.writeFileSync(claudeMdPath, importForm, 'utf-8');
   result.created.files.push('CLAUDE.md (imports AGENTS.md)');
   result.dualInstructions = { importForm, fullForm };
 }
@@ -92,7 +93,9 @@ export function finalizeDualInstructions(targetDir: string, claudeResult: InitRe
     return { action: 'import', message: 'CLAUDE.md imports AGENTS.md (shared sections live once, in AGENTS.md)' };
   }
 
-  fs.writeFileSync(claudeMdPath, dual.fullForm, 'utf-8');
+  // Runs after init returns, outside its guarded run: check the path explicitly.
+  if (!isProjectWritePathSafe(targetDir, claudeMdPath)) return { action: 'none' };
+  projectFs.writeFileSync(claudeMdPath, dual.fullForm, 'utf-8');
   return {
     action: 'restored',
     message: `AGENTS.md is missing ${missing.length} shared section(s) (Codex init failed, or an older @claude-flow/codex ran), ` +
