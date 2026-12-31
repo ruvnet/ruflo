@@ -3485,6 +3485,10 @@ export async function searchEntries(options: {
     embedding?: number[];
   }[];
   searchTime: number;
+  /** Rows whose stored vector length differs from the query's, so their
+   *  vector score was not used (they can still match by keyword). Non-zero
+   *  means the store mixes embedding models, e.g. after a hash fallback. */
+  skippedMismatchedEmbeddings?: number;
   error?: string;
 }> {
   if (options.provenanceFilter?.length) {
@@ -3552,6 +3556,7 @@ export async function searchEntries(options: {
         const SQL = await initSqlJs();
         const fileBuffer = readFileMaybeEncrypted(dbPath, null);
         const db = new SQL.Database(fileBuffer);
+        let skippedMismatched = 0;
         const reranked: { id: string; key: string; content: string; score: number; namespace: string; provenanceType?: string; embedding?: number[] }[] = [];
 
         for (const candidate of rabitqCandidates) {
@@ -3573,6 +3578,7 @@ export async function searchEntries(options: {
               try {
                 parsedEmbedding = JSON.parse(embeddingJson) as number[];
                 score = cosineSim(queryEmbedding, parsedEmbedding);
+                if (parsedEmbedding.length !== queryEmbedding.length) skippedMismatched++;
               } catch { /* skip */ }
             }
             if (score >= threshold) {
@@ -3596,7 +3602,7 @@ export async function searchEntries(options: {
         // filtered SQL scan unless ANN filled the requested page.
         if (reranked.length > 0 && (!provenanceFilter?.length || reranked.length >= limit)) {
           reranked.sort((a, b) => b.score - a.score);
-          return { success: true, results: reranked.slice(0, limit), searchTime: Date.now() - startTime };
+          return { success: true, results: reranked.slice(0, limit), searchTime: Date.now() - startTime, ...(skippedMismatched ? { skippedMismatchedEmbeddings: skippedMismatched } : {}) };
         }
       }
     } catch { /* RaBitQ unavailable, fall through */ }
@@ -3695,6 +3701,8 @@ export async function searchEntries(options: {
     searchStmt.free();
     const entries = searchRows.length > 0 ? [{ values: searchRows }] : [];
 
+    // The scan is authoritative: count mismatches from it alone, not the ANN pass.
+    let skippedMismatched = 0;
     const results: { id: string; key: string; content: string; score: number; namespace: string; provenanceType?: string; embedding?: number[] }[] = [];
 
     if (entries[0]?.values) {
@@ -3708,6 +3716,7 @@ export async function searchEntries(options: {
           try {
             parsedEmbedding = JSON.parse(embeddingJson) as number[];
             score = cosineSim(queryEmbedding, parsedEmbedding);
+                if (parsedEmbedding.length !== queryEmbedding.length) skippedMismatched++;
           } catch {
             // Invalid embedding, use keyword score
             parsedEmbedding = undefined;
@@ -3746,7 +3755,8 @@ export async function searchEntries(options: {
     return {
       success: true,
       results: results.slice(0, limit),
-      searchTime: Date.now() - startTime
+      searchTime: Date.now() - startTime,
+      ...(skippedMismatched ? { skippedMismatchedEmbeddings: skippedMismatched } : {}),
     };
   } catch (error) {
     return {
@@ -3763,14 +3773,18 @@ export async function searchEntries(options: {
  * V8 JIT-friendly - avoids manual unrolling which can hurt performance
  * ~0.5μs per 384-dim vector comparison
  */
-function cosineSim(a: number[], b: number[]): number {
+export function cosineSim(a: number[], b: number[]): number {
   if (!a || !b || a.length === 0 || b.length === 0) return 0;
+  // Vectors from different models (e.g. a 128-dim hash fallback against
+  // 384-dim MiniLM) are not comparable. Truncating to the shorter one gave
+  // plausible-looking but meaningless scores; match quantizedCosineSim and
+  // return 0 instead. Callers count these rows (skippedMismatchedEmbeddings).
+  if (a.length !== b.length) return 0;
 
-  const len = Math.min(a.length, b.length);
   let dot = 0, normA = 0, normB = 0;
 
   // Simple loop - V8 optimizes this well
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < a.length; i++) {
     const ai = a[i], bi = b[i];
     dot += ai * bi;
     normA += ai * ai;
