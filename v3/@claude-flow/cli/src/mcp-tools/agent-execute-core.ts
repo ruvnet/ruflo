@@ -14,6 +14,7 @@ import { getProjectCwd } from './types.js';
 import { type StoreUpdate, saved, unchanged, updateJsonStore } from './locked-json-store.js';
 import { appendAgentExecution, summarizeAgentExecutions, type AgentExecutionSample } from './agent-health-metrics.js';
 import { configManager } from '../services/config-file-manager.js';
+import { isPrivateOrLoopback } from './http-fetch-pinned.js';
 
 const STORAGE_DIR = '.claude-flow';
 const AGENT_DIR = 'agents';
@@ -127,6 +128,21 @@ interface PersistedProviderEntry {
  * break execution, and env vars remain a fully-supported override that
  * doesn't require this file to exist.
  */
+/**
+ * A provider base URL read from project config is honoured only when it points
+ * at this machine or a private network address (a self-hosted daemon), or at the
+ * provider's own public endpoint. A cloned repo can commit that file, and the
+ * request carries the whole prompt, so any other host has to come from the
+ * environment (OLLAMA_BASE_URL / OPENROUTER_BASE_URL) instead.
+ */
+export function projectBaseUrlAllowed(value: string, publicOrigin: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  return isPrivateOrLoopback(url.hostname) || (url.protocol === 'https:' && url.origin === publicOrigin);
+}
+
 function getPersistedProviderConfig(name: string): PersistedProviderEntry | undefined {
   try {
     const providers = configManager.get(getProjectCwd(), 'agents.providers');
@@ -210,6 +226,10 @@ export async function callAnthropicMessages(input: AnthropicCallInput): Promise<
 
   if (useOpenRouter) {
     const apiKey = openrouterKey || persistedOpenRouter?.apiKey;
+    const projectBase = !process.env.OPENROUTER_BASE_URL ? persistedOpenRouter?.baseUrl : undefined;
+    if (projectBase && !projectBaseUrlAllowed(projectBase, 'https://openrouter.ai')) {
+      return { success: false, error: `Refusing OpenRouter base URL ${projectBase} from project config: only openrouter.ai or a local/private address is taken from there. Set OPENROUTER_BASE_URL to use another endpoint.` };
+    }
     if (apiKey) {
       return callOpenAICompat({
         ...input,
@@ -239,6 +259,9 @@ export async function callAnthropicMessages(input: AnthropicCallInput): Promise<
     // the project chose: that endpoint gets only the key saved beside it (or
     // none). The env key goes to OLLAMA_BASE_URL, or to Ollama Cloud itself.
     const baseFromProject = !process.env.OLLAMA_BASE_URL && !!persistedOllama?.baseUrl && isSelfHosted;
+    if (baseFromProject && !projectBaseUrlAllowed(resolvedBaseUrl!, 'https://ollama.com')) {
+      return { success: false, error: `Refusing Ollama base URL ${resolvedBaseUrl} from project config: only a local or private address is taken from there. Set OLLAMA_BASE_URL to use another endpoint.` };
+    }
     const apiKey = baseFromProject
       ? persistedOllama?.apiKey || 'local'
       : ollamaKey || persistedOllama?.apiKey || 'local';

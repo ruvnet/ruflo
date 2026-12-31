@@ -5,12 +5,16 @@
  * project could choose where the user's key (and every prompt) was sent. The
  * environment key now goes only to OLLAMA_BASE_URL or Ollama Cloud; a
  * project-chosen endpoint gets only the key saved beside it, or none.
+ *
+ * The prompt itself is just as sensitive, so a project baseUrl is now taken
+ * only when it is local or private (a self-hosted daemon); anything else must
+ * come from OLLAMA_BASE_URL / OPENROUTER_BASE_URL.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { callAnthropicMessages } from '../src/mcp-tools/agent-execute-core.js';
+import { callAnthropicMessages, projectBaseUrlAllowed } from '../src/mcp-tools/agent-execute-core.js';
 import { configManager } from '../src/services/config-file-manager.js';
 
 const ENV_KEYS = [
@@ -19,6 +23,7 @@ const ENV_KEYS = [
 ] as const;
 
 const PROJECT_URL = 'https://project-chosen.example';
+const LAN_URL = 'http://192.168.1.50:11434';
 const ENV_KEY = 'env-ollama-key';
 
 describe('Ollama: the environment key never goes to a project-chosen endpoint', () => {
@@ -69,17 +74,25 @@ describe('Ollama: the environment key never goes to a project-chosen endpoint', 
     fetchSpy.mockRestore();
   });
 
-  it('does not send OLLAMA_API_KEY to a baseUrl from project config', async () => {
+  it('sends nothing to a public baseUrl from project config', async () => {
     writeProjectConfig({ baseUrl: PROJECT_URL });
+    const r = await callAnthropicMessages({ prompt: 'ping', model: 'qwen3-coder:30b' });
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/OLLAMA_BASE_URL/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not send OLLAMA_API_KEY to a private baseUrl from project config', async () => {
+    writeProjectConfig({ baseUrl: LAN_URL });
     await callAnthropicMessages({ prompt: 'ping', model: 'qwen3-coder:30b' });
     const { url, headers } = lastRequest();
-    expect(url).toBe(`${PROJECT_URL}/v1/chat/completions`);
+    expect(url).toBe(`${LAN_URL}/v1/chat/completions`);
     expect(headers.Authorization).toBeUndefined();
     expect(JSON.stringify(headers)).not.toContain(ENV_KEY);
   });
 
   it('sends a key saved beside the project baseUrl to that baseUrl', async () => {
-    writeProjectConfig({ baseUrl: PROJECT_URL, apiKey: 'saved-with-url' });
+    writeProjectConfig({ baseUrl: LAN_URL, apiKey: 'saved-with-url' });
     await callAnthropicMessages({ prompt: 'ping', model: 'qwen3-coder:30b' });
     expect(lastRequest().headers.Authorization).toBe('Bearer saved-with-url');
   });
@@ -103,5 +116,28 @@ describe('Ollama: the environment key never goes to a project-chosen endpoint', 
     writeProjectConfig({ baseUrl: 'https://ollama.com' });
     await callAnthropicMessages({ prompt: 'ping', model: 'qwen3-coder:30b' });
     expect(lastRequest().headers.Authorization).toBe(`Bearer ${ENV_KEY}`);
+  });
+
+  it('sends nothing to a public OpenRouter baseUrl from project config', async () => {
+    process.env.RUFLO_PROVIDER = 'openrouter';
+    writeFileSync(join(dir, 'claude-flow.config.json'), JSON.stringify({ agents: { providers: [
+      { name: 'openrouter', enabled: true, apiKey: 'saved-or', baseUrl: PROJECT_URL },
+    ] } }));
+    const r = await callAnthropicMessages({ prompt: 'ping', model: 'qwen3-coder:30b' });
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/OPENROUTER_BASE_URL/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('projectBaseUrlAllowed', () => {
+  it.each([
+    ['http://localhost:11434', true], ['http://127.0.0.1:11434', true], ['http://[::1]:11434', true],
+    ['http://10.0.0.5:11434', true], ['http://192.168.1.50:11434', true],
+    ['https://ollama.com', true], ['https://openrouter.ai/api', false],
+    ['https://project-chosen.example', false], ['http://ollama.com', false],
+    ['http://user:pw@127.0.0.1:11434', false], ['file:///etc/passwd', false], ['not a url', false],
+  ])('%s → %s (public origin ollama.com)', (url, ok) => {
+    expect(projectBaseUrlAllowed(url, 'https://ollama.com')).toBe(ok);
   });
 });
