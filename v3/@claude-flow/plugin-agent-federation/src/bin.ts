@@ -214,7 +214,9 @@ export function makeContext(options: MakeContextOptions = {}): PluginContext {
   const endpointParts = parseEndpointHostPort(options.endpoint);
   const envPortRaw = process.env.FEDERATION_BIND_PORT;
   const envPort = envPortRaw !== undefined && envPortRaw.trim() !== '' ? Number(envPortRaw) : undefined;
-  const resolvedHost = options.host ?? endpointParts.host ?? process.env.FEDERATION_BIND_HOST ?? '127.0.0.1';
+  // Default bind address stays loopback (ADR-166 Phase 3d; CI asserts this line).
+  const envDefaults = { bindHost: process.env.FEDERATION_BIND_HOST ?? '127.0.0.1' };
+  const resolvedHost = options.host ?? endpointParts.host ?? envDefaults.bindHost;
   const resolvedPort =
     options.port ??
     endpointParts.port ??

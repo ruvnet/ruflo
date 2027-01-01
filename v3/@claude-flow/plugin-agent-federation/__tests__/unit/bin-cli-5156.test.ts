@@ -3,18 +3,27 @@
  * key persistence, service container, help/validation, and `serve` command).
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { AgentFederationPlugin } from '../../src/plugin.js';
 import { makeContext } from '../../src/bin.js';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DIST_BIN = join(PACKAGE_ROOT, 'dist', 'bin.js');
+
+// These tests run the compiled CLI. CI runs vitest without building each
+// package first, so compile it here when dist/bin.js is missing.
+beforeAll(() => {
+  if (existsSync(DIST_BIN)) return;
+  const tsc = createRequire(join(PACKAGE_ROOT, 'package.json')).resolve('typescript/bin/tsc');
+  execFileSync(process.execPath, [tsc, '-p', PACKAGE_ROOT], { cwd: PACKAGE_ROOT, stdio: 'inherit' });
+}, 180_000);
 
 const tempDirs: string[] = [];
 const childProcesses: ChildProcess[] = [];
