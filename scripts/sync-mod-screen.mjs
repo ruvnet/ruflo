@@ -14,7 +14,8 @@ const PLUGINS = join(ROOT, 'plugins')
 const ORIGIN = 'ruflo-agentdb'
 // Each kit is one file name plus its marker pair; the screen (ADR-445) and the `flag` option parser are vendored the same way.
 const KITS = [
-  { file: 'screen.ts', begin: '// BEGIN SHARED SCREEN', end: '// END SHARED SCREEN' },
+  // The CLI carries one copy outside plugins/ for its own writers (#5671: memory_import_claude); it is checked like the plugin copies.
+  { file: 'screen.ts', begin: '// BEGIN SHARED SCREEN', end: '// END SHARED SCREEN', extra: [{ name: '@claude-flow/cli', path: 'v3/@claude-flow/cli/src/mcp-tools/secret-screen.ts' }] },
   // ruflo-mods parses a richer option set of its own and has no flag helper to share.
   { file: 'options.ts', begin: '// BEGIN SHARED FLAG', end: '// END SHARED FLAG', skip: ['ruflo-mods'] },
 ]
@@ -45,6 +46,7 @@ for (const kit of KITS) {
   const copies = readdirSync(PLUGINS)
     .map(name => ({ name, path: join(PLUGINS, name, 'hooks', kit.file) }))
     .filter(c => c.name !== ORIGIN && !kit.skip?.includes(c.name) && existsSync(c.path))
+    .concat((kit.extra ?? []).map(x => ({ name: x.name, path: join(ROOT, x.path) })).filter(c => existsSync(c.path)))
   if (copies.length === 0) fail(`found 0 copies of hooks/${kit.file} besides the origin; the glob is wrong or the tree moved, so a clean result would mean nothing`)
 
   const bad = []
