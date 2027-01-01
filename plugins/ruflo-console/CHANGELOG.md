@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-console`.
 
+## 0.54.0 — 2027-01-01
+- fix: the Dev Tools WASM agents rows (gallery, categories, search, agents) say n/a, with the install command, when `@ruvector/rvagent-wasm` is not installed, instead of being buttons that can only fail (#3979, ADR-532). The package is not a dependency of any ruflo install, so opening Dev Tools asks the CLI (`agent wasm-status --format json`, local, read-only) through the same launcher the rows run with, and the rows, their palette ids (`/ruflo run dt-wasm-*`) and the WASM section note follow the answer. It asks again on each open until the package is found, so installing it and reopening the page brings the rows back. A failed, slow or unreadable probe leaves the rows runnable, and a launcher that would download the CLI (cold `npx -y`) is never used for the probe
+
 ## 0.53.0 — 2026-12-20
 - feat: `/ruflo width <40-400|auto>` sets the dock width and keeps it for the folder (cognitum-one/ruflo-ui#1613). The width could only come from `RUFLO_CONSOLE_COLUMNS`, read once at session start, and nothing remembered it. It is now stored with the folder's other UI choices and comes back next session; `RUFLO_CONSOLE_COLUMNS` still wins for a session. A bare `/ruflo width` shows the current value. Dragging the divider is the host's, not the plugin's, and is unchanged.
 
