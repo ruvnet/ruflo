@@ -1,0 +1,258 @@
+{
+  "adr": "dream-cycle-2026-12-27",
+  "surface": "intelligence",
+  "hypothesis": "MoERouter DeepSeek-style bias-only load balancing (biasBalancing/biasUpdateRate), arXiv:2408.15664",
+  "fitnessWeights": {
+    "quality": 0.35,
+    "successRate": 0.2,
+    "latency": 0.15,
+    "costEfficiency": 0.1,
+    "reproducibility": 0.1,
+    "safety": 0.1
+  },
+  "corpus": {
+    "description": "5 synthetic forced-affinity scenarios (4 artificially-skewed favored expert pairs covering all 8 experts + 1 unskewed Xavier-random control), 200 deterministic route() calls each (enableNoise:false), topK=2",
+    "scenarioCount": 5,
+    "callsPerScenario": 200
+  },
+  "shippedDefault": {
+    "biasBalancing": false,
+    "biasUpdateRate": 0.001
+  },
+  "note": "biasBalancing defaults to false (shipped diff is additive/off-by-default); biasUpdateRate=0.001 is only consulted when a caller opts in, and is the paper's own reported stable default, not re-derived from this sweep.",
+  "preExistingBugDisclosed": "MoERouter.computeGiniCoefficient()/getLoadBalance().giniCoefficient divides by totalRoutings (call count) instead of sum(routingCounts) (=totalRoutings*topK), producing values >1 and meaningless at the default topK=2 -- found incidentally while building this sweep's fitness function, which computes Gini correctly itself, locally, rather than via that method. Not fixed tonight (separate, pre-existing, out of scope for this one-conceptual-change diff) -- flagged for a future night.",
+  "baselineEval": {
+    "candidate": {
+      "biasBalancing": false
+    },
+    "quality": 0.42515398412942884,
+    "successRate": 0.25,
+    "meanGini": 0.75,
+    "latency": 1,
+    "cost": 1,
+    "fitness": 0.6488038944453001
+  },
+  "finalWinner": {
+    "candidate": {
+      "biasUpdateRate": 0.0022
+    },
+    "quality": 0.2535113546073434,
+    "successRate": 0.7066250000000001,
+    "meanGini": 0.293375,
+    "latency": 1,
+    "cost": 1,
+    "fitness": 0.6800539741125702,
+    "generation": 3
+  },
+  "promotionNote": "Evidence only -- shipped candidate keeps the literature-sourced default biasUpdateRate=0.001 (and biasBalancing=false, off by default). Darwin's fitness-maximizing rate (~0.0022, +4.8% fitness vs baseline under THIS sweep's own invented synthetic weighting) trades quality (gate-trust, 0.425->0.254) for balance (gini 0.75->0.71->... see lineage) and is NOT auto-applied (STEP 14 promotion gate, same precedent as 2026-11-18/2026-12-07).",
+  "lineage": [
+    {
+      "generation": 0,
+      "parent": null,
+      "mutation": {
+        "biasUpdateRate": 0
+      },
+      "fitness": 0.6488038944453001,
+      "quality": 0.42515398412942884,
+      "successRate": 0.25,
+      "meanGini": 0.75,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "n/a (baseline)",
+      "accepted": true
+    },
+    {
+      "generation": 1,
+      "parent": "baseline(biasBalancing=false)",
+      "mutation": {
+        "biasUpdateRate": 0.0001
+      },
+      "fitness": 0.6687028526330365,
+      "quality": 0.42500815038010475,
+      "successRate": 0.34975,
+      "meanGini": 0.65025,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": true
+    },
+    {
+      "generation": 1,
+      "parent": "baseline(biasBalancing=false)",
+      "mutation": {
+        "biasUpdateRate": 0.001
+      },
+      "fitness": 0.6716243966907263,
+      "quality": 0.42506970483064654,
+      "successRate": 0.36424999999999996,
+      "meanGini": 0.63575,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": true
+    },
+    {
+      "generation": 1,
+      "parent": "baseline(biasBalancing=false)",
+      "mutation": {
+        "biasUpdateRate": 0.01
+      },
+      "fitness": 0.632951218050881,
+      "quality": 0.07593205157394563,
+      "successRate": 0.781875,
+      "meanGini": 0.21812499999999999,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 1,
+      "parent": "baseline(biasBalancing=false)",
+      "mutation": {
+        "biasUpdateRate": 0.05
+      },
+      "fitness": 0.647782767323375,
+      "quality": 0.10595076378107163,
+      "successRate": 0.8035,
+      "meanGini": 0.1965,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 2,
+      "parent": 0.001,
+      "mutation": {
+        "biasUpdateRate": 0.0005
+      },
+      "fitness": 0.6694372835025191,
+      "quality": 0.4250350957214832,
+      "successRate": 0.353375,
+      "meanGini": 0.646625,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 2,
+      "parent": 0.001,
+      "mutation": {
+        "biasUpdateRate": 0.00075
+      },
+      "fitness": 0.6693227947482838,
+      "quality": 0.42520798499509693,
+      "successRate": 0.35250000000000004,
+      "meanGini": 0.6475,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 2,
+      "parent": 0.001,
+      "mutation": {
+        "biasUpdateRate": 0.0015
+      },
+      "fitness": 0.6662009239202878,
+      "quality": 0.35928835405796555,
+      "successRate": 0.45225000000000004,
+      "meanGini": 0.54775,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 2,
+      "parent": 0.001,
+      "mutation": {
+        "biasUpdateRate": 0.002
+      },
+      "fitness": 0.6745803094300056,
+      "quality": 0.2759437412285875,
+      "successRate": 0.64,
+      "meanGini": 0.36,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": true
+    },
+    {
+      "generation": 3,
+      "parent": 0.002,
+      "mutation": {
+        "biasUpdateRate": 0.0016
+      },
+      "fitness": 0.6648355239355935,
+      "quality": 0.3381729255302674,
+      "successRate": 0.482375,
+      "meanGini": 0.517625,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 3,
+      "parent": 0.002,
+      "mutation": {
+        "biasUpdateRate": 0.0018000000000000002
+      },
+      "fitness": 0.6728800673148938,
+      "quality": 0.30394304947112544,
+      "successRate": 0.5825,
+      "meanGini": 0.4175,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    },
+    {
+      "generation": 3,
+      "parent": 0.002,
+      "mutation": {
+        "biasUpdateRate": 0.0022
+      },
+      "fitness": 0.6800539741125702,
+      "quality": 0.2535113546073434,
+      "successRate": 0.7066250000000001,
+      "meanGini": 0.293375,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": true
+    },
+    {
+      "generation": 3,
+      "parent": 0.0022,
+      "mutation": {
+        "biasUpdateRate": 0.0024
+      },
+      "fitness": 0.6734484278542613,
+      "quality": 0.23420979386931834,
+      "successRate": 0.707375,
+      "meanGini": 0.292625,
+      "latency": 1,
+      "cost": 1,
+      "regressions": 0,
+      "rewardHackResult": "clean (manual review: no gold-data/test-threshold touch possible from a single float param)",
+      "accepted": false
+    }
+  ]
+}
