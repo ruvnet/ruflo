@@ -479,11 +479,7 @@ export const agentTools: MCPTool[] = [
         const swarmStore = swarmTools.loadSwarmStore();
         if (!targetSwarmId) {
           // Default to the most-recently-created swarm.
-          const all = Object.values(swarmStore.swarms);
-          const latest = all.sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          )[0];
-          targetSwarmId = latest?.swarmId || '';
+          targetSwarmId = swarmTools.latestSwarm(swarmStore.swarms)?.swarmId || '';
         }
       } catch { /* swarm store unavailable — agent still registered globally */ }
 

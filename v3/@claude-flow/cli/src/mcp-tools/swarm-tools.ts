@@ -150,6 +150,25 @@ export function loadSwarmStore(): SwarmStore {
   return store;
 }
 
+/**
+ * The most recently created swarm, the default home for agent_spawn and task_create. Two swarm_init calls in the
+ * same millisecond share a createdAt, and a stable sort then kept the FIRST one; ties now go to the swarm added to
+ * the store last, which is the one created last.
+ */
+export function latestSwarm<T extends { createdAt: string }>(swarms: Record<string, T>): T | undefined {
+  let latest: T | undefined;
+  let latestAt = -Infinity;
+  for (const swarm of Object.values(swarms)) {
+    const parsed = new Date(swarm.createdAt).getTime();
+    const at = Number.isNaN(parsed) ? -Infinity : parsed; // an unreadable date counts as oldest
+    if (!latest || at >= latestAt) {
+      latest = swarm;
+      latestAt = at;
+    }
+  }
+  return latest;
+}
+
 function readSwarmStore(): SwarmStore {
   // #4737: a parse error used to fall through to an empty store, and the next
   // save (or orphan reconcile) overwrote swarm-state.json. Only a missing

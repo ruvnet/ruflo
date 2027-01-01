@@ -183,14 +183,12 @@ function agentIsAssignable(id: string, stores: Array<Record<string, AgentRow>>):
  */
 async function resolveTaskSwarmId(requested: unknown): Promise<string | undefined> {
   try {
-    const { loadSwarmStore } = await import('./swarm-tools.js');
+    const { loadSwarmStore, latestSwarm } = await import('./swarm-tools.js');
     const swarms = loadSwarmStore().swarms;
     if (typeof requested === 'string' && requested) {
       return Object.hasOwn(swarms, requested) ? requested : undefined;
     }
-    const latest = Object.values(swarms)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
-    return latest?.swarmId || undefined;
+    return latestSwarm(swarms)?.swarmId || undefined;
   } catch {
     return undefined; // swarm store unavailable: the task is still created
   }
