@@ -50,7 +50,7 @@
 import type { MCPTool, getProjectCwd as _ } from './types.js';
 import { getProjectCwd } from './types.js';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -86,6 +86,43 @@ function toolFileArg(
   return { error: mode === 'write'
     ? `output path must be a ${(extensions ?? []).join(' or ')} file inside the project directory (not a symlink, not in .git)`
     : 'input path must be an existing regular file inside the project directory (not a symlink)' };
+}
+
+/**
+ * The flywheel's project root. Over MCP it is always the active project: the
+ * root also selects the policy store that judges promote and evidence-reset,
+ * so a caller-chosen root would let an agent pick the policy that rules on
+ * its own destructive action. `projectRoot` is accepted over MCP only when it
+ * names the active project itself. The local CLI passes its own operator
+ * path through unchanged.
+ */
+function flywheelProjectRoot(value: unknown, context: unknown): { root?: string; error?: string } {
+  const cwd = resolve(getProjectCwd());
+  if (value === undefined || value === null || value === '') return { root: cwd };
+  const requested = resolve(cwd, String(value));
+  if (isLocalCliCall(context)) return { root: requested };
+  const real = (p: string): string | null => {
+    try { return realpathSync.native(p); } catch { return null; }
+  };
+  const requestedReal = real(requested);
+  if (requestedReal !== null && requestedReal === real(cwd)) return { root: cwd };
+  return { error: 'projectRoot must be the active project directory when called over MCP' };
+}
+
+/**
+ * A numeric flywheel option. Absent → the default; otherwise it must be a
+ * finite number of at least `min` (numeric strings are accepted, as before),
+ * so NaN or Infinity never reaches the worker, whose clamps pass NaN through.
+ */
+function flywheelNumberArg(
+  value: unknown, name: string, fallback: number, min: number, integer: boolean,
+): { value?: number; error?: string } {
+  if (value === undefined || value === null || value === '') return { value: fallback };
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n) || n < min || (integer && !Number.isInteger(n))) {
+    return { error: `${name} must be ${integer ? 'an integer' : 'a number'} of at least ${min}` };
+  }
+  return { value: n };
 }
 
 /**
@@ -702,9 +739,13 @@ export const metaharnessTools: MCPTool[] = [
       },
       required: ['operation'],
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
       const operation = String(input.operation ?? 'status');
-      const projectRoot = resolve(String(input.projectRoot ?? getProjectCwd()));
+      const rootArg = flywheelProjectRoot(input.projectRoot, context);
+      if (!rootArg.root) {
+        return { success: false, data: { reason: rootArg.error }, degraded: false, exitCode: 2 };
+      }
+      const projectRoot = rootArg.root;
       if (operation === 'status') {
         return {
           success: true,
@@ -734,19 +775,32 @@ export const metaharnessTools: MCPTool[] = [
         return { success: true, data: { ledgerHead: state.ledgerHead, commits: state.commits }, degraded: false, exitCode: 0 };
       }
       if (operation === 'run') {
-        const privateKeyPath = input.privateKeyPath ? resolve(String(input.privateKeyPath)) : undefined;
-        const publicKeyPath = input.publicKeyPath ? resolve(String(input.publicKeyPath)) : undefined;
-        if (!!privateKeyPath !== !!publicKeyPath) {
+        if (!!input.privateKeyPath !== !!input.publicKeyPath) {
           return { success: false, data: { reason: 'privateKeyPath and publicKeyPath must be supplied together' }, degraded: false, exitCode: 2 };
+        }
+        // Key files are read like every other file argument of these tools:
+        // over MCP they must be regular files inside the project.
+        const privateKeyArg = toolFileArg(input.privateKeyPath, 'read', context);
+        const publicKeyArg = toolFileArg(input.publicKeyPath, 'read', context);
+        const keyError = privateKeyArg.error ?? publicKeyArg.error;
+        if (keyError) {
+          return { success: false, data: { reason: `key file: ${keyError}` }, degraded: false, exitCode: 2 };
+        }
+        const sample = flywheelNumberArg(input.sample, 'sample', 40, 1, true);
+        const maxConcurrency = flywheelNumberArg(input.maxConcurrency, 'maxConcurrency', 2, 1, true);
+        const timeoutMs = flywheelNumberArg(input.timeoutMs, 'timeoutMs', 120_000, 1, false);
+        const numberError = sample.error ?? maxConcurrency.error ?? timeoutMs.error;
+        if (numberError) {
+          return { success: false, data: { reason: numberError }, degraded: false, exitCode: 2 };
         }
         const data = await runFlywheelWorker(projectRoot, {
           optInOverride: true,
-          sample: Number(input.sample ?? 40),
+          sample: sample.value,
           proposer: String(input.proposer ?? 'auto') as 'local' | 'auto' | 'darwin',
-          receiptPrivateKeyPem: privateKeyPath ? readFileSync(privateKeyPath, 'utf8') : undefined,
-          receiptPublicKeyPem: publicKeyPath ? readFileSync(publicKeyPath, 'utf8') : undefined,
-          maxConcurrency: Number(input.maxConcurrency ?? 2),
-          evaluationTimeoutMs: Number(input.timeoutMs ?? 120_000),
+          receiptPrivateKeyPem: privateKeyArg.path ? readFileSync(privateKeyArg.path, 'utf8') : undefined,
+          receiptPublicKeyPem: publicKeyArg.path ? readFileSync(publicKeyArg.path, 'utf8') : undefined,
+          maxConcurrency: maxConcurrency.value,
+          evaluationTimeoutMs: timeoutMs.value,
           anchorPath: input.anchorPath ? String(input.anchorPath) : undefined,
           anchorHash: input.anchorHash ? String(input.anchorHash) : undefined,
           anchorManifestPath: input.anchorManifestPath ? String(input.anchorManifestPath) : undefined,
@@ -787,6 +841,10 @@ export const metaharnessTools: MCPTool[] = [
         if (!input.receiptId || !input.publicKeyPath) {
           return { success: false, data: { reason: 'receiptId and publicKeyPath are required' }, degraded: false, exitCode: 2 };
         }
+        const publicKeyArg = toolFileArg(input.publicKeyPath, 'read', context);
+        if (!publicKeyArg.path) {
+          return { success: false, data: { reason: `publicKeyPath: ${publicKeyArg.error}` }, degraded: false, exitCode: 2 };
+        }
         const policy = await evaluatePolicyRequest({
           identity: { id: 'metaharness-mcp', type: 'agent', roles: ['optimizer'] },
           action: {
@@ -807,7 +865,7 @@ export const metaharnessTools: MCPTool[] = [
             exitCode: 1,
           };
         }
-        const publicKey = readFileSync(resolve(String(input.publicKeyPath)), 'utf8');
+        const publicKey = readFileSync(publicKeyArg.path, 'utf8');
         const data = await promoteFlywheelCandidate(projectRoot, String(input.receiptId), {
           confirm: input.confirm === true,
           trustedPublicKeys: new Set([publicKey]),
