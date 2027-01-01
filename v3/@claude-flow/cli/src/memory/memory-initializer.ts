@@ -2480,7 +2480,29 @@ export async function loadEmbeddingModel(options?: {
  * and directly by generateLocalEmbedding() so the "bridge-free" contract the
  * #2312 comment on that function describes actually holds (#3375).
  */
-async function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()): Promise<{
+type LocalChainResult = {
+  success: boolean;
+  dimensions: number;
+  modelName: string;
+  loadTime?: number;
+  error?: string;
+};
+
+// #5349: concurrent callers share one in-flight load. The MCP server probes
+// the backend next to the first memory call, and two parallel memory calls
+// could already race; without this each would load the ONNX model itself.
+let localChainInFlight: Promise<LocalChainResult> | null = null;
+
+function loadLocalEmbeddingChain(verbose = false, startTime = Date.now()): Promise<LocalChainResult> {
+  if (localChainInFlight) return localChainInFlight;
+  const p = loadLocalEmbeddingChainOnce(verbose, startTime);
+  localChainInFlight = p;
+  const clear = () => { if (localChainInFlight === p) localChainInFlight = null; };
+  p.then(clear, clear);
+  return p;
+}
+
+async function loadLocalEmbeddingChainOnce(verbose = false, startTime = Date.now()): Promise<{
   success: boolean;
   dimensions: number;
   modelName: string;
