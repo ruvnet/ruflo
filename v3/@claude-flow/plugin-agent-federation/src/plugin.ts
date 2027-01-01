@@ -446,11 +446,18 @@ export class AgentFederationPlugin implements ClaudeFlowPlugin {
     // accept) leave it unset. Common config: port 9100 for tailscale
     // hosts. Defaults to "no listener" so existing tests/configs don't
     // need to free a port.
-    const listenPort = config['port'] as number | undefined;
-    if (transport && typeof listenPort === 'number' && transport.listen) {
+    const rawPort = config['port'] ?? config['bindPort'];
+    const listenPort =
+      typeof rawPort === 'number' && Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535
+        ? rawPort
+        : undefined;
+    if (transport && listenPort !== undefined && transport.listen) {
       // Loopback unless the operator names an interface: the listener is plaintext.
       // An empty host would bind every interface, so it counts as unset.
-      const listenHost = (config['host'] as string | undefined) || '127.0.0.1';
+      const listenHost =
+        (config['host'] as string | undefined) ||
+        (config['bindHost'] as string | undefined) ||
+        '127.0.0.1';
       if (listenHost !== '127.0.0.1' && listenHost !== 'localhost' && listenHost !== '::1') {
         context.logger.warn(`Federation listener on ${listenHost} is plaintext WebSocket; keep it on a private network (tailnet, WireGuard) or behind TLS`);
       }

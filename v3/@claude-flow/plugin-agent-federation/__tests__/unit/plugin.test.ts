@@ -332,13 +332,14 @@ describe('AgentFederationPlugin', () => {
   });
 
   describe('registerCLICommands', () => {
-    it('should return 11 CLI command definitions', () => {
+    it('should return 12 CLI command definitions', () => {
       const commands = plugin.registerCLICommands();
-      expect(commands).toHaveLength(11);
+      expect(commands).toHaveLength(12);
     });
 
     it.each([
       'federation init',
+      'federation serve',
       'federation join',
       'federation leave',
       'federation peers',
