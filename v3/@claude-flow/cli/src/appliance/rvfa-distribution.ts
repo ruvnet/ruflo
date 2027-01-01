@@ -238,8 +238,12 @@ export class RvfaPatcher {
     }
     const sec = header.targetSection;
 
-    // Verify signature
-    if (opts?.publicKey && header.signature) {
+    // Verify signature: supplying a public key opts into signature
+    // enforcement, so an unsigned patch must not bypass the check.
+    if (opts?.publicKey) {
+      if (!header.signature) {
+        return failResult(sec, ['Patch is not signed; a signature is required when a public key is provided']);
+      }
       const { section } = patchData(patchBuf);
       const unsigned = { ...header } as Record<string, unknown>;
       delete unsigned.signature; delete unsigned.signedBy;
