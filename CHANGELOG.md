@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Statusline energy and carbon estimate (opt-in): `RUFLO_STATUSLINE_ENERGY_CSV` points at the CLEER dashboard CSV and replaces the cost segment with `⚡ ~44-66 Wh · 30-45 gCO₂e` (session cost × CLEER's agentic Wh per dollar, ±1 SD). Matches any model CLEER lists; newer Claude versions use the closest same-family row, marked `~`. `RUFLO_STATUSLINE_GRID_G_PER_KWH` overrides the grid intensity, `RUFLO_STATUSLINE_ENERGY_CARBON=0` shows energy only. Unset, the display is unchanged.
+
 ### Security
 - `eject`, `init`, `doctor` and the `aidefence_*` auto-install no longer let the opened project choose the code they run. They used to call `npx` / `npm install` with the project as npm's config root, so its `.npmrc` registry, `node_modules` or lifecycle scripts could supply it. `npx` calls now use the isolation added in 3.80.3; `eject` runs an exact `metaharness` version; `init` starts its own CLI directly; `doctor` reads the TypeScript version instead of running `tsc`; auto-install goes to `~/.claude-flow/auto-install`. A private registry set only in a project's `.npmrc` is no longer used by these commands: set it in `~/.npmrc`.
 - `eject --confirm` writes the harness. It used to report success while `metaharness` wrote nothing; it now runs `metaharness` 0.4.28, which does the copy, and fails if nothing was written.
