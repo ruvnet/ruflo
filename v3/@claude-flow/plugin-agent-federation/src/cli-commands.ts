@@ -123,9 +123,11 @@ export function createCliCommands(
         }
 
         const actualNodeId = coordinator.getStatus().nodeId;
-        console.log(`Federation node serving: ${actualNodeId} at ${endpoint} (listening on ${host}:${port})`);
 
-        await new Promise<void>((resolveStop) => {
+        // Install the signal handlers BEFORE announcing readiness. A supervisor (or test) that stops the node as soon
+        // as it reads the ready line must never hit Node's default SIGTERM action, which kills the process with no
+        // shutdown and no exit code.
+        const stopped = new Promise<void>((resolveStop) => {
           const onSignal = () => {
             process.off('SIGINT', onSignal);
             process.off('SIGTERM', onSignal);
@@ -134,6 +136,8 @@ export function createCliCommands(
           process.on('SIGINT', onSignal);
           process.on('SIGTERM', onSignal);
         });
+        console.log(`Federation node serving: ${actualNodeId} at ${endpoint} (listening on ${host}:${port})`);
+        await stopped;
       },
     },
     {
