@@ -127,7 +127,7 @@ it('registered parser and real doctor action', async () => {
   it('preserves the lazy grouped memory checks on an uninitialized private project', () => {
     const { result } = run(['--component', 'memory']);
     const names = result.data.results.map((check: { name: string }) => check.name);
-    expect(names).toHaveLength(8);
+    expect(names).toHaveLength(9);
     expect(names[0]).toBe('Memory Database Presence');
     expect(names).not.toContain('Node.js Version');
     expect(names).not.toContain('npm Version');
@@ -135,7 +135,7 @@ it('registered parser and real doctor action', async () => {
 
   it('includes the discovered native authority in the grouped memory checks', () => {
     const { result } = run(['--component', 'memory'], true);
-    expect(result.data.results).toHaveLength(9);
+    expect(result.data.results).toHaveLength(10);
     const native = result.data.results.find((check: { name: string }) => check.name === 'Native AgentDB Structural Integrity (quick_check)');
     expect(native).toMatchObject({ status: 'pass' });
     expect(native.message).toContain('PRAGMA quick_check: ok');

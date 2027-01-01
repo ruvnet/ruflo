@@ -1556,6 +1556,9 @@ export async function bridgeSearchEntries(options: {
   searchMethod?: string;
   /** Rows whose stored vector length differs from the query's; matched by keyword only. */
   skippedMismatchedEmbeddings?: number;
+  /** #5349: which embedder backend produced the query vector ('mock' when
+   *  no real model was available and the search ran BM25-only). */
+  embeddingBackend?: 'onnx' | 'mock';
   error?: string;
 } | null> {
   if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeSearchEntries(options));
@@ -1578,7 +1581,11 @@ export async function bridgeSearchEntries(options: {
     // Generate query embedding — same agentdb-then-local chain as the write
     // path (#3325), so rows embedded by the local fallback are searchable.
     // No vector → keyword (BM25) search only.
-    const queryEmbedding: number[] | null = (await embedForBridge(ctx.agentdb, queryStr)).vector;
+    // #5349: keep the whole embedForBridge result — a null vector is the
+    // mock-backend signal memory_search warns about, so the backend has to
+    // travel with the results instead of being discarded here.
+    const queryEmbed = await embedForBridge(ctx.agentdb, queryStr);
+    const queryEmbedding: number[] | null = queryEmbed.vector;
 
     // better-sqlite3: .prepare().all() returns array of objects
     // ADR-323: compose namespace + provenance filters into one WHERE clause.
@@ -1703,6 +1710,9 @@ export async function bridgeSearchEntries(options: {
       searchTime: Date.now() - startTime,
       searchMethod: queryEmbedding ? 'hybrid-bm25-semantic' : 'bm25-only',
       ...(skippedMismatched ? { skippedMismatchedEmbeddings: skippedMismatched } : {}),
+      // #5349: a vector exists only when a real ONNX model produced it
+      // (embedForBridge accepts nothing else), so null means mock.
+      embeddingBackend: queryEmbedding ? 'onnx' : 'mock',
     };
   } catch {
     return null;
