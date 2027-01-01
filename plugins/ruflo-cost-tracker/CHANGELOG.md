@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
+## 0.31.11 — 2026-12-31
+- fix: the advisor compares Opus 5 sub-agents with Sonnet 5.5 instead of Sonnet 5 (#5169). The two cost the same except for cache reads, which are half the price on Sonnet 5.5, so a saving over $1 could stay under the advisor's cutoff.
+
 ## 0.31.10 — 2026-12-31
 - fix: Claude Opus 5.6 and Sonnet 5.6 have their own price-book rows and advisor targets. Without them they were priced as the pre-5 models, Opus 5.6 at $15 / $75 instead of $4 / $20, so a session that had spent a quarter of its budget could report HARD_STOP.
 - fix: an unlisted later Opus or Sonnet falls back to the current list price, as Fable does, still marked approximate.
