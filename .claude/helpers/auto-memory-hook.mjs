@@ -9,6 +9,8 @@
  *   node auto-memory-hook.mjs import   # SessionStart: import auto memory files into backend
  *   node auto-memory-hook.mjs sync     # SessionEnd: sync insights back to MEMORY.md
  *   node auto-memory-hook.mjs status   # Show bridge status
+ *   node auto-memory-hook.mjs import-agentdb   # Embed this project's notes into AgentDB now (#5670)
+ *   node auto-memory-hook.mjs import-all       # Embed every Claude project's notes into AgentDB
  *   node auto-memory-hook.mjs read <namespace> <key>   # Read-only exact lookup, prints JSON
  *   node auto-memory-hook.mjs read --all <namespace> <key>   # Read-only: every match + multiplicity
  *   node auto-memory-hook.mjs read-id <id>             # Read-only lookup by entry id
@@ -19,8 +21,9 @@
  * "block"), so a failed write is visible without stopping the session.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, rmdirSync, rmSync, statSync } from 'fs';
-import { execFileSync } from 'child_process';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, rmdirSync, rmSync, statSync } from 'fs';
+import { execFileSync, spawn } from 'child_process';
+import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { homedir } from 'os';
 import { join, dirname, resolve, sep } from 'path';
@@ -609,7 +612,183 @@ async function doImport() {
   dim(`├─ Backend entries: ${await backend.count()}`);
   dim(`├─ Learning: ${config.learningBridge.enabled ? 'active' : 'disabled'}`);
   dim(`├─ Graph: ${config.memoryGraph.enabled ? 'active' : 'disabled'}`);
-  dim(`└─ Agent scopes: ${config.agentScopes.enabled ? 'active' : 'disabled'}`);
+  dim(`├─ Agent scopes: ${config.agentScopes.enabled ? 'active' : 'disabled'}`);
+  await startAgentdbImport();
+}
+
+// ============================================================================
+// #5670: embed the notes into AgentDB (`claude-memories`)
+// ============================================================================
+// The import above fills the JSON store only, without embeddings, so
+// memory_search_unified could not find a note until someone ran
+// memory_import_claude by hand. After a successful import the hook now runs
+// that tool through the installed CLI, in the background, so the session is
+// not delayed and the hook's exit code never depends on it. It inherits the
+// tool's secret screen (#5671).
+//
+// - Only an installed CLI is used (project, helper dir, global prefix, or this
+//   repository's built CLI). There is no npx fallback: nothing is downloaded.
+// - It runs only when the notes changed since the last successful import
+//   (a fingerprint of file names, sizes and mtimes), and one run at a time
+//   (a lock file), because SessionStart can fire more than once.
+// - Rows of notes deleted since are not removed (the tool upserts only).
+// - RUFLO_AUTO_MEMORY_AGENTDB=0 turns it off; =sync runs it in the foreground.
+const AGENTDB_MARKER = join(DATA_DIR, 'claude-memories-import.json');
+const AGENTDB_LOCK = join(DATA_DIR, 'claude-memories-import.lock');
+const AGENTDB_TIMEOUT_MS = 120_000;
+const AGENTDB_LOCK_STALE_MS = 10 * 60_000;
+
+function cliBinFrom(dir) {
+  for (const chain of CLI_HOSTS) {
+    let pkgJson = packageJsonFrom(dir, chain[0]);
+    for (let i = 1; pkgJson && i < chain.length; i++) pkgJson = packageJsonFrom(dirname(pkgJson), chain[i]);
+    if (!pkgJson) continue;
+    const bin = join(dirname(pkgJson), 'bin', 'cli.js');
+    if (existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+/** bin/cli.js of an installed @claude-flow/cli, or null. Never npx. */
+function resolveCliBin() {
+  const local = join(MODULE_ROOT, 'v3', '@claude-flow', 'cli');
+  if (existsSync(join(local, 'bin', 'cli.js')) && existsSync(join(local, 'dist', 'src', 'index.js'))) return join(local, 'bin', 'cli.js');
+  for (const dir of [MODULE_ROOT, __dirname, ...globalModuleRoots()]) {
+    const bin = cliBinFrom(dir);
+    if (bin) return bin;
+  }
+  return null;
+}
+
+/** The project path Claude Code keys the notes folder by: the main checkout in a worktree. */
+function notesProjectPath() {
+  return mainCheckoutRoot(PROJECT_ROOT) || PROJECT_ROOT;
+}
+
+function notesFingerprint(projectPath) {
+  const key = projectPath.split(sep).join('/').replace(/[\/_:]/g, '-');
+  const dir = join(process.env.HOME || process.env.USERPROFILE || homedir(), '.claude', 'projects', key, 'memory');
+  let names;
+  try { names = readdirSync(dir).filter((n) => n.endsWith('.md')).sort(); } catch { return null; }
+  if (names.length === 0) return null;
+  const h = createHash('sha256');
+  for (const n of names) {
+    try { const st = statSync(join(dir, n)); h.update(`${n}\0${st.size}\0${st.mtimeMs}\n`); } catch { h.update(`${n}\0gone\n`); }
+  }
+  return h.digest('hex');
+}
+
+function readAgentdbMarker() {
+  try { return JSON.parse(readFileSync(AGENTDB_MARKER, 'utf-8')); } catch { return null; }
+}
+
+/** Why the background import would not run now, or null when it should. */
+function agentdbImportBlocker(projectPath, fingerprint) {
+  if (process.env.RUFLO_AUTO_MEMORY_AGENTDB === '0') return 'turned off (RUFLO_AUTO_MEMORY_AGENTDB=0)';
+  if (!fingerprint) return 'no notes for this project';
+  const marker = readAgentdbMarker();
+  if (marker && marker.fingerprint === fingerprint && marker.projectPath === projectPath) return 'up to date';
+  return null;
+}
+
+function takeAgentdbLock() {
+  ensureDataDir();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { closeSync(openSync(AGENTDB_LOCK, 'wx')); return true; } catch (err) {
+      if (err && err.code !== 'EEXIST') return false;
+      try {
+        if (Date.now() - statSync(AGENTDB_LOCK).mtimeMs < AGENTDB_LOCK_STALE_MS) return false;
+        unlinkSync(AGENTDB_LOCK);
+      } catch { return false; }
+    }
+  }
+  return false;
+}
+
+/**
+ * Run memory_import_claude through the installed CLI, in this process.
+ * Returns { ran, ok, detail }. Records the fingerprint only after a successful
+ * import, so a failed or partial one is retried next session.
+ */
+function runAgentdbImport({ allProjects = false, force = false } = {}) {
+  const projectPath = notesProjectPath();
+  const fingerprint = allProjects ? null : notesFingerprint(projectPath);
+  if (!allProjects && !force) {
+    const blocker = agentdbImportBlocker(projectPath, fingerprint);
+    if (blocker) return { ran: false, ok: true, detail: blocker };
+  }
+  const cli = resolveCliBin();
+  if (!cli) return { ran: false, ok: false, detail: 'no installed @claude-flow/cli found (run memory_import_claude by hand)' };
+  if (!takeAgentdbLock()) return { ran: false, ok: true, detail: 'another import is running' };
+  try {
+    const params = allProjects ? { allProjects: true } : { projectPath };
+    let out;
+    try {
+      out = execFileSync(process.execPath, [cli, 'mcp', 'exec', '-t', 'memory_import_claude', '-p', JSON.stringify(params)], {
+        cwd: PROJECT_ROOT,
+        env: { ...process.env, RUFLO_DAEMON_AUTOSTART: '0' },
+        encoding: 'utf-8',
+        timeout: AGENTDB_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      const detail = `memory_import_claude failed: ${(err && (err.stderr || err.message) || String(err)).toString().trim().slice(0, 300)}`;
+      if (!allProjects) writeFileAtomic(AGENTDB_MARKER, JSON.stringify({ fingerprint: null, projectPath, at: new Date().toISOString(), error: detail }, null, 2));
+      return { ran: true, ok: false, detail };
+    }
+    const at = out.lastIndexOf('Result:');
+    let result = null;
+    try { result = JSON.parse(out.slice(at < 0 ? out.indexOf('{') : out.indexOf('{', at))); } catch { /* reported below */ }
+    const ok = !!(result && result.success === true);
+    const secrets = result && Array.isArray(result.skippedSecrets) ? result.skippedSecrets.length : 0;
+    const detail = result
+      ? `${result.imported ?? 0} imported into ${result.namespace || 'claude-memories'}, ${result.skipped ?? 0} failed${secrets ? `, ${secrets} note(s) left out for holding a key or token` : ''}`
+      : 'memory_import_claude printed no result';
+    if (!allProjects) {
+      writeFileAtomic(AGENTDB_MARKER, JSON.stringify(ok
+        ? { fingerprint, projectPath, at: new Date().toISOString(), imported: result.imported ?? 0, skippedSecrets: secrets }
+        : { fingerprint: null, projectPath, at: new Date().toISOString(), error: detail }, null, 2));
+    }
+    return { ran: true, ok, detail };
+  } finally {
+    try { unlinkSync(AGENTDB_LOCK); } catch { /* already gone */ }
+  }
+}
+
+/** Called at the end of a successful SessionStart import. Never throws. */
+async function startAgentdbImport() {
+  try {
+    const mode = process.env.RUFLO_AUTO_MEMORY_AGENTDB;
+    const projectPath = notesProjectPath();
+    const blocker = agentdbImportBlocker(projectPath, notesFingerprint(projectPath));
+    if (blocker) { dim(`└─ AgentDB (claude-memories): ${blocker}`); return; }
+    if (mode === 'sync') {
+      const r = runAgentdbImport();
+      dim(`└─ AgentDB (claude-memories): ${r.detail}`);
+      return;
+    }
+    if (!resolveCliBin()) { dim('└─ AgentDB (claude-memories): no installed @claude-flow/cli found (run memory_import_claude by hand)'); return; }
+    const child = spawn(process.execPath, [__filename, 'import-agentdb-background'], {
+      cwd: PROJECT_ROOT,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT_ROOT },
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => { /* best effort */ });
+    child.unref();
+    dim('└─ AgentDB (claude-memories): importing in the background');
+  } catch (err) {
+    dim(`└─ AgentDB (claude-memories): not started (${err && err.message ? err.message : err})`);
+  }
+}
+
+function doImportAgentdb({ allProjects = false, background = false } = {}) {
+  const r = runAgentdbImport({ allProjects, force: !background });
+  if (background) return 0;
+  (r.ok ? success : log)(`AgentDB (claude-memories): ${r.detail}`);
+  return r.ok ? 0 : 1;
 }
 
 // A store committed to the repository came from whoever wrote the repo. Its
@@ -868,7 +1047,7 @@ async function doDedupe(args) {
 // Older settings.json files run `node -e "…import(file)" import`, where the
 // subcommand lands in argv[1] and argv[2] is empty, so both hooks fell through
 // to `status` and never imported or synced (#4058). Accept that shape too.
-const COMMANDS = ['import', 'sync', 'status', 'read', 'read-id', 'dedupe'];
+const COMMANDS = ['import', 'sync', 'status', 'read', 'read-id', 'dedupe', 'import-agentdb', 'import-all'];
 const argvBase = process.argv[2] ? 2 : 1;
 const command = process.argv[2] || (COMMANDS.includes(process.argv[1]) ? process.argv[1] : 'status');
 const commandArgs = process.argv.slice(argvBase + 1);
@@ -930,8 +1109,11 @@ try {
     case 'read': exitCode = await doRead(commandArgs); break;
     case 'read-id': exitCode = await doReadId(commandArgs); break;
     case 'dedupe': exitCode = await doDedupe(commandArgs); break;
+    case 'import-agentdb': exitCode = doImportAgentdb(); break;
+    case 'import-agentdb-background': exitCode = doImportAgentdb({ background: true }); break;
+    case 'import-all': exitCode = doImportAgentdb({ allProjects: true }); break;
     default:
-      console.log('Usage: auto-memory-hook.mjs <import|sync|status|read [--all] <namespace> <key>|read-id <id>|dedupe <namespace> <key> [--keep <id>] [--apply]>');
+      console.log('Usage: auto-memory-hook.mjs <import|sync|status|import-agentdb|import-all|read [--all] <namespace> <key>|read-id <id>|dedupe <namespace> <key> [--keep <id>] [--apply]>');
       break;
   }
 } catch (err) {
