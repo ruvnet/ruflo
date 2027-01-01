@@ -64,11 +64,11 @@ describe('loader reports the missing binding', () => {
     vi.stubEnv('CLAUDE_FLOW_MEMORY_PATH', undefined);
   });
 
+  // No vi.doUnmock here. Vitest 3 keeps doMock/doUnmock calls in one queue and applies the whole batch with
+  // Promise.all, each action as soon as its path resolves, so an unmock queued here could land after the next
+  // test's doMock of the same module and load the real package (the intermittent `mock` in CI). Every test
+  // below mocks all four modules itself, and resetModules drops the cached copies.
   afterEach(() => {
-    vi.doUnmock('@huggingface/transformers');
-    vi.doUnmock('@xenova/transformers');
-    vi.doUnmock('agentic-flow/reasoningbank');
-    vi.doUnmock('ruvector');
     vi.resetModules();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -124,6 +124,7 @@ describe('loader reports the missing binding', () => {
       cwd: process.cwd(), root, dbPath: process.env.CLAUDE_FLOW_DB_PATH,
       warnings: warn.mock.calls.map((c) => String(c[0]).slice(0, 200)),
     };
+    expect(initOnnxEmbedder, `#5347 the loader did not reach the mocked ruvector: ${JSON.stringify(diag)}`).toHaveBeenCalled();
     expect(r.backend, `#5347 loader diagnostics: ${JSON.stringify(diag)}`).toBe('onnx');
     expect(mod.getLocalEmbeddingFailure()).toBeNull();
     expect(warn.mock.calls.some((c) => String(c[0]).includes('embedding model unavailable'))).toBe(false);
