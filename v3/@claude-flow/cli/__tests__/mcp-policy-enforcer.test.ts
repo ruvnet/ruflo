@@ -474,6 +474,34 @@ describe('checkCapabilityAllowed — direct network egress tools (dream-cycle 20
   });
 });
 
+describe('checkCapabilityAllowed — session_export (dream-cycle 2027-01-01)', () => {
+  it('denies session_export when allowFileWrite is explicitly false', () => {
+    const result = checkCapabilityAllowed({ allowFileWrite: false }, 'session_export');
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('allowFileWrite');
+    expect(result.reason).toContain('session_export');
+  });
+
+  it('allows session_export when allowFileWrite is left undefined (no behavior change absent an explicit false)', () => {
+    expect(checkCapabilityAllowed({}, 'session_export').allowed).toBe(true);
+  });
+
+  it('allows session_export when allowFileWrite is explicitly true', () => {
+    expect(checkCapabilityAllowed({ allowFileWrite: true }, 'session_export').allowed).toBe(true);
+  });
+
+  it('does not cross-wire: denying allowShell/allowNetwork does not deny session_export', () => {
+    expect(checkCapabilityAllowed({ allowShell: false, allowNetwork: false }, 'session_export').allowed).toBe(true);
+  });
+
+  it('registers session_export in sessionTools with a caller-supplied outputPath reaching writeFileSync (reachability check)', async () => {
+    const { sessionTools } = await import('../src/mcp-tools/session-tools.js');
+    const tool = sessionTools.find((t: { name: string }) => t.name === 'session_export');
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool!.inputSchema)).toContain('outputPath');
+  });
+});
+
 describe('evaluateToolCall — capability denial (dream-cycle 2026-11-26)', () => {
   let logFile: string;
   beforeEach(() => {

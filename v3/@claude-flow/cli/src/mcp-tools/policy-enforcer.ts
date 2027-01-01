@@ -47,7 +47,13 @@
  *     egress (not gated by this `'shell'`-only classification) are still
  *     untraced/unaddressed and not implied safe by omission. A tool not in
  *     `MCP_TOOL_CAPABILITY` is unaffected by these three flags, same as
- *     before.
+ *     before. 2026-12-06 disclosed, without fixing, the next concrete item
+ *     in that list: `session_export` (`session-tools.ts`) writes its caller-
+ *     supplied `outputPath` via `writeFileSync` directly inside its own
+ *     handler (path-containment-checked, but untraced here) — picked up
+ *     2027-01-01, added as `'fileWrite'`. The remaining ~21 files with a
+ *     `writeFileSync`/`fetch(` call are still untraced/unaddressed and not
+ *     implied safe by omission.
  *
  * Fully opt-in via `RUFLO_MCP_ENFORCE_POLICY=1` (or `true`). Unset/false
  * means every function below is a no-op on the hot path — the pre-existing
@@ -310,6 +316,7 @@ export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = 
   browser_session_replay: 'shell',
   browser_template_apply: 'shell',
   browser_cookie_use: 'shell',
+  session_export: 'fileWrite',
 });
 
 const CAPABILITY_POLICY_FIELD: Readonly<Record<McpToolCapability, 'allowShell' | 'allowNetwork' | 'allowFileWrite'>> =
