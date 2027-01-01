@@ -110,7 +110,7 @@ if (process.platform !== 'win32') {
     assert.deepEqual(imp.calls.filter((l) => l.startsWith('npx ')), []);
 
     const re = run('reindex.mjs', { ...env, REINDEX_FORMAT: 'json' });
-    for (const cmd of ['ruflo memory purge --namespace=adr-patterns --force', 'ruflo memory store --namespace=adr-patterns', 'ruflo memory list --namespace adr-patterns']) {
+    for (const cmd of ['ruflo memory store --namespace=adr-patterns', 'ruflo memory list --namespace=adr-patterns --format=json']) {
       assert.ok(re.calls.some((l) => l.startsWith(cmd)), `reindex: expected "${cmd}" in ${re.calls.join(' | ')}`);
     }
     assert.deepEqual(re.calls.filter((l) => l.startsWith('npx ')), []);

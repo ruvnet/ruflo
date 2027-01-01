@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-adr`.
 
+## 0.5.10 — 2027-01-01
+- adr-reindex stores every current record first and then removes only rows with no ADR file or relation line, so an interrupted or failing run no longer leaves the index empty (#5666).
+
 ## 0.5.9 — 2027-01-01
 - fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
 

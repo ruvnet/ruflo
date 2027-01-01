@@ -79,4 +79,4 @@ not create duplicate copies of an unchanged semantic edge.
 - `adr-create` — produces the ADR files this skill consumes
 - `adr-review` — runs over `adr-patterns` for compliance checks
 - `adr-verify` (sibling skill) — runs `scripts/verify.mjs` for graph-integrity gating
-- `adr-reindex` (sibling skill) — drop-and-rebuild reconcile for a deleted ADR file (this skill can only add, never remove)
+- `adr-reindex` (sibling skill) — store-first reconcile for a deleted ADR file (this skill can only add, never remove)
