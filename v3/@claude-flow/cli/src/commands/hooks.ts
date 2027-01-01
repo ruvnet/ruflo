@@ -3,10 +3,10 @@
  * Self-learning hooks system for intelligent workflow automation
  */
 
-import type { Command, CommandContext, CommandResult } from '../types.js';
+import type { Command, CommandContext, CommandResult, SpinnerOptions } from '../types.js';
 import { validateFeedbackPatterns } from '../memory/feedback-patterns.js';
 import { readCoverageFromDisk } from './coverage-reader.js';
-import { output } from '../output.js';
+import { output, type Spinner } from '../output.js';
 import { select, confirm, input } from '../prompt.js';
 import { callMCPTool, MCPClientError } from '../mcp-client.js';
 import { storeCommand } from './transfer-store.js';
@@ -51,6 +51,21 @@ function suggestAgentsForFile(filePath: string): string[] {
   if (lower.includes('api') || lower.includes('route') || lower.includes('controller')) return ['coder', 'tester'];
   if (lower.includes('model') || lower.includes('schema') || lower.includes('entity')) return ['coder', 'tester'];
   return ['tester', 'coder'];
+}
+
+type StatusSpinner = Pick<Spinner, 'start' | 'stop' | 'succeed' | 'fail' | 'setText'>;
+
+const SILENT_SPINNER: StatusSpinner = {
+  start() {}, stop() {}, succeed() {}, fail() {}, setText() {},
+};
+
+/**
+ * Spinner for a command that can also print JSON. A spinner draws its frames and
+ * its result line on stdout, which `--format json` reserves for the document, so
+ * in that mode it stays silent.
+ */
+function createStatusSpinner(ctx: CommandContext, options: SpinnerOptions): StatusSpinner {
+  return ctx.flags.format === 'json' ? SILENT_SPINNER : output.createSpinner(options);
 }
 
 // Hook types
@@ -1025,9 +1040,11 @@ const pretrainCommand: Command = {
     const embeddingModel = (ctx.flags['embedding-model'] || ctx.flags.embeddingModel || 'Xenova/all-MiniLM-L6-v2') as string;
     const fileTypes = (ctx.flags['file-types'] || ctx.flags.fileTypes || 'ts,js,py,md,json') as string;
 
-    output.writeln();
-    output.writeln(output.bold('Pretraining Intelligence (4-Step Pipeline + Embeddings)'));
-    output.writeln();
+    if (ctx.flags.format !== 'json') {
+      output.writeln();
+      output.writeln(output.bold('Pretraining Intelligence (4-Step Pipeline + Embeddings)'));
+      output.writeln();
+    }
 
     const steps = [
       { name: 'RETRIEVE', desc: 'Top-k memory injection with MMR diversity' },
@@ -1044,7 +1061,7 @@ const pretrainCommand: Command = {
       );
     }
 
-    const spinner = output.createSpinner({ text: 'Starting pretraining...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Starting pretraining...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -1197,7 +1214,7 @@ const buildAgentsCommand: Command = {
 
     output.printInfo(`Building agent configs (focus: ${output.highlight(focus)})`);
 
-    const spinner = output.createSpinner({ text: 'Generating configs...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Generating configs...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -1312,9 +1329,11 @@ const metricsCommand: Command = {
     const period = ctx.flags.period as string || '24h';
     const v3Dashboard = ctx.flags.v3Dashboard as boolean;
 
-    output.writeln();
-    output.writeln(output.bold(`Learning Metrics Dashboard (${period})`));
-    output.writeln();
+    if (ctx.flags.format !== 'json') {
+      output.writeln();
+      output.writeln(output.bold(`Learning Metrics Dashboard (${period})`));
+      output.writeln();
+    }
 
     try {
       // Call MCP tool for metrics. The tool returns `{ summary, routing,
@@ -1557,7 +1576,7 @@ const transferFromProjectCommand: Command = {
 
     output.printInfo(`Transferring patterns from: ${output.highlight(sourcePath)}`);
 
-    const spinner = output.createSpinner({ text: 'Analyzing source patterns...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Analyzing source patterns...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -2362,9 +2381,11 @@ const intelligenceCommand: Command = {
     const enableHnsw = ctx.flags.enableHnsw as boolean ?? true;
     const embeddingProvider = ctx.flags.embeddingProvider as string || 'transformers';
 
-    output.writeln();
-    output.writeln(output.bold('RuVector Intelligence System'));
-    output.writeln();
+    if (ctx.flags.format !== 'json') {
+      output.writeln();
+      output.writeln(output.bold('RuVector Intelligence System'));
+      output.writeln();
+    }
 
     if (reset) {
       const confirmed = await confirm({
@@ -2388,7 +2409,7 @@ const intelligenceCommand: Command = {
       }
     }
 
-    const spinner = output.createSpinner({ text: 'Initializing intelligence system...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Initializing intelligence system...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -2537,9 +2558,10 @@ const intelligenceCommand: Command = {
       const trainingResult = (mcpResult as { training?: { attempted: boolean; trained: boolean; patternsDistilled?: number; reason?: string } } | null)?.training;
       if (forceTraining) {
         if (trainingResult?.trained && trainingResult.patternsDistilled) {
-          spinner.succeed(
-            `Training cycle completed — distilled ${trainingResult.patternsDistilled} pattern${trainingResult.patternsDistilled === 1 ? '' : 's'}`
-          );
+          const message = `Training cycle completed — distilled ${trainingResult.patternsDistilled} pattern${trainingResult.patternsDistilled === 1 ? '' : 's'}`;
+          spinner.succeed(message);
+          // The document has no field for this; like the warnings below it goes to stderr.
+          if (ctx.flags.format === 'json') output.printInfo(message);
         } else if (trainingResult?.trained) {
           // Ran (SONA/EWC++ distillation pass executed, lastAdaptation
           // moved) but found zero new patterns — deliberately NOT the same
@@ -3265,7 +3287,7 @@ const coverageRouteCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    const spinner = output.createSpinner({ text: 'Analyzing coverage and routing task...' });
+    const spinner = createStatusSpinner(ctx, { text: 'Analyzing coverage and routing task...' });
     spinner.start();
 
     // Try reading coverage from disk first
@@ -3480,6 +3502,10 @@ const coverageRouteCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
+      if (ctx.flags.format === 'json') {
+        output.printError('No coverage data found. Run your test suite with coverage first.');
+        return { success: false, exitCode: 1 };
+      }
       spinner.fail('No coverage data found');
       output.writeln();
       output.printWarning('No coverage data found. Run your test suite with coverage first.');
@@ -3537,7 +3563,7 @@ const coverageSuggestCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    const spinner = output.createSpinner({ text: `Analyzing coverage for ${targetPath}...` });
+    const spinner = createStatusSpinner(ctx, { text: `Analyzing coverage for ${targetPath}...` });
     spinner.start();
 
     // Try reading coverage from disk first
@@ -3715,6 +3741,10 @@ const coverageSuggestCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
+      if (ctx.flags.format === 'json') {
+        output.printError('No coverage data found. Run your test suite with coverage first.');
+        return { success: false, exitCode: 1 };
+      }
       spinner.fail('No coverage data found');
       output.writeln();
       output.printWarning('No coverage data found. Run your test suite with coverage first.');
@@ -3766,7 +3796,7 @@ const coverageGapsCommand: Command = {
     const groupByAgent = (ctx.flags.groupByAgent ?? ctx.flags['group-by-agent']) !== false;
     const criticalOnly = (ctx.flags.criticalOnly ?? ctx.flags['critical-only']) === true;
 
-    const spinner = output.createSpinner({ text: 'Analyzing project coverage gaps...' });
+    const spinner = createStatusSpinner(ctx, { text: 'Analyzing project coverage gaps...' });
     spinner.start();
 
     // Try reading coverage from disk first
@@ -3974,6 +4004,10 @@ const coverageGapsCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
+      if (ctx.flags.format === 'json') {
+        output.printError('No coverage data found. Run your test suite with coverage first.');
+        return { success: false, exitCode: 1 };
+      }
       spinner.fail('No coverage data found');
       output.writeln();
       output.printWarning('No coverage data found. Run your test suite with coverage first.');
@@ -4030,7 +4064,7 @@ const progressHookCommand: Command = {
 
     try {
       if (summary) {
-        const spinner = output.createSpinner({ text: 'Getting progress summary...' });
+        const spinner = createStatusSpinner(ctx, { text: 'Getting progress summary...' });
         spinner.start();
         const result = await callMCPTool<{ summary: string }>('progress_summary', {});
         spinner.stop();
@@ -4046,7 +4080,7 @@ const progressHookCommand: Command = {
       }
 
       if (sync) {
-        const spinner = output.createSpinner({ text: 'Syncing progress...' });
+        const spinner = createStatusSpinner(ctx, { text: 'Syncing progress...' });
         spinner.start();
         const result = await callMCPTool<{
           progress: number;
@@ -4069,7 +4103,7 @@ const progressHookCommand: Command = {
       }
 
       // Default: check progress
-      const spinner = output.createSpinner({ text: 'Checking V3 progress...' });
+      const spinner = createStatusSpinner(ctx, { text: 'Checking V3 progress...' });
       spinner.start();
       const result = await callMCPTool<{
         progress?: number;
