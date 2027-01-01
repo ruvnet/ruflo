@@ -632,11 +632,16 @@ export const taskTools: MCPTool[] = [
           return unchanged({ response: { taskId, error: 'Task not found' } });
         }
 
-        // Completed and cancelled tasks are terminal (#4725). Assigning a
-        // completed task marks the agent busy, and task_complete then returns
-        // without releasing it; task_cancel refuses a finished task too, so
-        // nothing ever sets that agent back to idle.
-        if (task.status === 'completed' || task.status === 'cancelled') {
+        // Completed, failed, and cancelled tasks are terminal (#4725, #5630).
+        // Assigning a finished task marks the agent busy, and task_complete /
+        // task_cancel will not release it, so nothing sets that agent back to
+        // idle. Keep `unassign: true` allowed on a failed task so an agent
+        // already stuck on one can still be released.
+        if (
+          task.status === 'completed' ||
+          task.status === 'cancelled' ||
+          (task.status === 'failed' && !input.unassign)
+        ) {
           return unchanged({
             response: {
               success: false,
