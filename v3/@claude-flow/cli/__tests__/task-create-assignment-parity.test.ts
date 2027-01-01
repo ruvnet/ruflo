@@ -12,9 +12,17 @@ vi.mock('../src/mcp-client.js', async () => {
 });
 import { taskCommand } from '../src/commands/task.js';
 afterEach(() => { if (state.cwd) rmSync(state.cwd, { recursive: true, force: true }); });
+// Assignees must be real agents (#5631), so each fixture seeds the ones it names.
+const seedAgents = (cwd: string, ids: string[]) => {
+  mkdirSync(join(cwd, '.claude-flow', 'agents'), { recursive: true });
+  writeFileSync(join(cwd, '.claude-flow', 'agents', 'store.json'), JSON.stringify({
+    agents: Object.fromEntries(ids.map(id => [id, { agentId: id, status: 'idle', currentTask: null }])),
+  }));
+};
 describe('task create CLI/MCP assignment parity', () => {
   it.each(['agent-one', 'agent-one, agent-two', ''])('persists --assign %s', async (assign) => {
     state.cwd = mkdtempSync(join(tmpdir(), 'ruflo-task-create-'));
+    seedAgents(state.cwd, ['agent-one', 'agent-two']);
     const action = taskCommand.subcommands!.find(c => c.name === 'create')!.action!;
     const result = await action({ args: [], flags: { _: [], type: 'implementation', description: 'Implement feature', assign }, cwd: state.cwd, interactive: false });
     expect(result.success).toBe(true);
@@ -85,6 +93,7 @@ describe('task retry CLI/MCP state parity (#4723)', () => {
 
 it('lists all, running and agent-filtered tasks using the persisted handler contract', async () => {
   state.cwd = mkdtempSync(join(tmpdir(), 'ruflo-task-list-'));
+  seedAgents(state.cwd, ['alice', 'bob']);
   const call = (name: string, input: any): Promise<any> => taskTools.find(t=>t.name===name)!.handler(input) as Promise<any>;
   const active=await call('task_create',{type:'test',description:'active',assignTo:['alice']});
   const done=await call('task_create',{type:'test',description:'done',assignTo:['bob']});

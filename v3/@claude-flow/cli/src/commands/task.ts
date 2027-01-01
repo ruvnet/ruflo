@@ -297,6 +297,13 @@ const listCommand: Command = {
         offset: 0
       });
 
+      // task_list refuses a bad limit (#5632) with no tasks array.
+      const refused = result as unknown as { success?: boolean; error?: string };
+      if (refused.success === false) {
+        output.printError(refused.error || 'task list failed');
+        return { success: false, exitCode: 1 };
+      }
+
       if (ctx.flags.format === 'json') {
         output.printJson(result);
         return { success: true, data: result };
