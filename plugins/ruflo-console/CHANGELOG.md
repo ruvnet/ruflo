@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-console`.
 
+## 0.54.1 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.54.0 — 2027-01-01
 - fix: the Dev Tools WASM agents rows (gallery, categories, search, agents) say n/a, with the install command, when `@ruvector/rvagent-wasm` is not installed, instead of being buttons that can only fail (#3979, ADR-532). The package is not a dependency of any ruflo install, so opening Dev Tools asks the CLI (`agent wasm-status --format json`, local, read-only) through the same launcher the rows run with, and the rows, their palette ids (`/ruflo run dt-wasm-*`) and the WASM section note follow the answer. It asks again on each open until the package is found, so installing it and reopening the page brings the rows back. A failed, slow or unreadable probe leaves the rows runnable, and a launcher that would download the CLI (cold `npx -y`) is never used for the probe
 

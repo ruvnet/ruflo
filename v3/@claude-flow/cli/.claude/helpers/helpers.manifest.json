@@ -7,11 +7,11 @@
       "intelligence.cjs": "1fa94c1cc97ea494286cb4959457a8437177a8e59bdd368c60e7c2669b040f79",
       "statusline.cjs": "8bc18c1866beb7ba840384232c65ed7fb3bce458369fee6d6617bd8c75eca8bc",
       "router.cjs": "16648b3c0d73b6681ac2d8d13def6a68286c57f5a11004de5b19a0fa088c833d",
-      "learning-loop.cjs": "1f1f7ae25ade2ca8b01b15f337ab31c67f500015c18dfd9f3c076e1152505c84",
+      "learning-loop.cjs": "176954dd5ccf2cc6d958b933dcf8bcabcb99615c61395fb24eae75eaed91b878",
       "session.cjs": "d17e1475f5f8d499a523affbd09dee6095d65878c28501546df55717990ba1c5",
       "memory.cjs": "2ef989f4640e357c1ac3eae09330242c1f6b037e6ef676a5999b8a7c11d53c33"
     }
   },
-  "signature": "koSLe1MkPFQD7boLWqikHw1Oto7YWTtT8OwKUSdNEm4BJRQKpDwLiXObhe1t6apgFtx/VvT9inNp+hJpEvnxBg==",
+  "signature": "Xiwf0g01WJdIb3wFwxlzGAgw7UWPDt3ubLwunsCf8wBPL4VVyWyjpFWm8cXdtqmEYhE5028odiQOstR/jJGiBA==",
   "algorithm": "ed25519"
 }

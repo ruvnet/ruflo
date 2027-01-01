@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.9 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.3.8 — 2026-12-31
 - fix: `sparc-implement` evaluates the Phase 2 gate before it designs the architecture, stops after Phase 3 instead of writing code, and only implements when rerun in Phase 4. The Phase 1 gate asks for and records stakeholder sign-off, and the Phase 3 gate checks that DDD invariants are documented (#5440, thanks @sx4im)
 

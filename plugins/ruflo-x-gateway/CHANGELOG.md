@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-x-gateway`.
 
+## 0.11.8 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.11.7 — 2026-12-31
 - chore: the lockfile moves `ws` to 8.23.4 (GHSA-rx28-c24h-x234 and related, high) and the `glob` under `rimraf` to 15.0.20 (GHSA-c2rc-mfgr-7g6v and related, moderate). No code change.
 
