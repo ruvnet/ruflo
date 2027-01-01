@@ -1292,17 +1292,17 @@ const compositionScanCommand: Command = {
     const { scanToolDescriptions } = await import('../security/mcp-composition-inspector.js');
     const result = scanToolDescriptions(tools, { minFragment });
 
+    if (ctx.flags.format === 'json') {
+      output.printJson(result);
+      return { success: true, data: result };
+    }
+
     output.writeln();
     output.printBox(
       `Scanned ${result.stats.toolsScanned} MCP tools; compared ${result.stats.pairsCompared} pairs.\n` +
       `Suspects: ${result.suspects.length}`,
       'MCP Composition Inspector (#2783)'
     );
-
-    if (ctx.flags.format === 'json') {
-      output.printJson(result);
-      return { success: true, data: result };
-    }
 
     if (result.suspects.length === 0) {
       output.writeln();

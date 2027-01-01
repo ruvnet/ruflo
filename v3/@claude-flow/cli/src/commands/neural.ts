@@ -871,12 +871,17 @@ const predictCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    output.writeln();
-    output.writeln(output.bold('Neural Prediction (Real)'));
-    output.writeln(output.dim('─'.repeat(50)));
+    // In JSON mode stdout carries only the matches.
+    const jsonOutput = format === 'json';
+
+    if (!jsonOutput) {
+      output.writeln();
+      output.writeln(output.bold('Neural Prediction (Real)'));
+      output.writeln(output.dim('─'.repeat(50)));
+    }
 
     const spinner = output.createSpinner({ text: 'Running inference...', spinner: 'dots' });
-    spinner.start();
+    if (!jsonOutput) spinner.start();
 
     try {
       const { initializeIntelligence, findSimilarPatterns } = await import('../memory/intelligence.js');
@@ -889,16 +894,23 @@ const predictCommand: Command = {
       const matches = await findSimilarPatterns(input, { k });
       const searchTime = performance.now() - startSearch;
 
-      spinner.succeed(`Prediction complete (search: ${searchTime.toFixed(1)}ms)`);
-
-      output.writeln();
+      if (!jsonOutput) {
+        spinner.succeed(`Prediction complete (search: ${searchTime.toFixed(1)}ms)`);
+        output.writeln();
+      }
 
       if (matches.length === 0) {
-        output.writeln(output.warning('No similar patterns found. Try training first: claude-flow neural train'));
+        const hint = 'No similar patterns found. Try training first: claude-flow neural train';
+        if (jsonOutput) {
+          output.printJson(matches);
+          output.printWarning(hint);
+        } else {
+          output.writeln(output.warning(hint));
+        }
         return { success: true, data: { matches: [] } };
       }
 
-      if (format === 'json') {
+      if (jsonOutput) {
         output.writeln(JSON.stringify(matches, null, 2));
       } else {
         // Determine best prediction based on patterns
@@ -940,7 +952,7 @@ const predictCommand: Command = {
 
       return { success: true, data: { matches, searchTime } };
     } catch (error) {
-      spinner.fail('Prediction failed');
+      if (!jsonOutput) spinner.fail('Prediction failed');
       output.printError(error instanceof Error ? error.message : String(error));
       return { success: false, exitCode: 1 };
     }
