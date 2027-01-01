@@ -963,6 +963,8 @@ export async function searchHNSWIndex(
     namespace?: string;
     /** #5065: search only an index already open in this process; never open or build one. */
     existingOnly?: boolean;
+    /** #5665: explicit database path; skip the default-store singleton for other stores. */
+    dbPath?: string;
   }
 ): Promise<Array<{ id: string; key: string; content: string; score: number; namespace: string }> | null> {
   if (options?.existingOnly && !hnswIndex?.initialized) return null;
@@ -971,6 +973,12 @@ export async function searchHNSWIndex(
   if (bridge) {
     const bridgeResult = await bridge.bridgeSearchBruteForceCosine(queryEmbedding, options);
     if (bridgeResult) return bridgeResult;
+  }
+
+  // The in-process HNSW cache indexes only the default store; an explicit
+  // path pointing at another database must never read from it (#5665).
+  if (options?.dbPath !== undefined && !isDefaultMemoryDbPath(options.dbPath)) {
+    return null;
   }
 
   const index = await getHNSWIndex({ dimensions: queryEmbedding.length });
@@ -3612,8 +3620,10 @@ export async function searchEntries(options: {
       // populated by the explicit `embeddings_rabitq_build` tool, so this
       // pre-filter always missed.
       // #5065: built in memory only; a search does not write rabitq.meta.json.
-      await ensureRabitqIndex({ dbPath, dimensions: queryEmbedding.length, persistMeta: false });
-      const rabitqCandidates = await searchRabitq(queryEmbedding, { k: limit * 2, namespace: effectiveNamespace });
+      const rabitqReady = await ensureRabitqIndex({ dbPath, dimensions: queryEmbedding.length, persistMeta: false });
+      const rabitqCandidates = rabitqReady
+        ? await searchRabitq(queryEmbedding, { k: limit * 2, namespace: effectiveNamespace })
+        : null;
       if (rabitqCandidates && rabitqCandidates.length > 0) {
         // Rerank candidates with exact cosine similarity from SQLite
         const initSqlJs = (await import('sql.js')).default;
@@ -3674,11 +3684,16 @@ export async function searchEntries(options: {
     // Try HNSW search (150x faster than brute-force)
     // #5065: only an index this process already opened. Opening one creates
     // and writes hnsw.index (and saves its metadata); the scan below covers it.
-    const hnswResults = await searchHNSWIndex(queryEmbedding, {
-      k: provenanceFilter?.length ? Math.max(limit * 4, limit + 32) : limit,
-      namespace: effectiveNamespace,
-      existingOnly: true,
-    });
+    // #5665: the in-process HNSW singleton only indexes the default store;
+    // skip it for any explicit non-default dbPath so the SQL scan reads that file.
+    const hnswResults = isDefaultMemoryDbPath(dbPath)
+      ? await searchHNSWIndex(queryEmbedding, {
+          k: provenanceFilter?.length ? Math.max(limit * 4, limit + 32) : limit,
+          namespace: effectiveNamespace,
+          existingOnly: true,
+          dbPath,
+        })
+      : null;
     if (hnswResults && hnswResults.length > 0) {
       // Filter by threshold
       let filtered: Array<{ id: string; key: string; content: string; score: number; namespace: string; provenanceType?: string }> =
