@@ -176,6 +176,19 @@ function agentIsAssignable(id: string, stores: Array<Record<string, AgentRow>>):
 }
 
 /**
+ * #5631 — the error task_assign returns for ids in neither agent store, or
+ * null when every id names a real agent. task_create and task_update use it so
+ * no entry point can give a task a ghost owner.
+ */
+function unknownAgentsError(ids: readonly string[]): string | null {
+  const stores = assignableAgentStores();
+  const missing = ids.filter((id) => !agentIsAssignable(id, stores));
+  if (missing.length === 0) return null;
+  const listed = missing.join(', ');
+  return missing.length === 1 ? `Agent not found: ${listed}` : `Agents not found: ${listed}`;
+}
+
+/**
  * #5154 — the swarm a new task belongs to: the swarmId the caller named, else
  * the most recently created swarm, the same default agent_spawn uses for its
  * agents. Undefined when no swarm exists (or the named one does not), so a
@@ -259,6 +272,11 @@ export const taskTools: MCPTool[] = [
       const swarmId = await resolveTaskSwarmId(input.swarmId);
       // An explicit swarmId must name a swarm, as it must for swarm_status.
       if (input.swarmId && !swarmId) return { success: false, error: `Swarm ${input.swarmId} not found` };
+
+      if (Array.isArray(input.assignTo) && input.assignTo.length > 0) {
+        const unknown = unknownAgentsError(input.assignTo as string[]);
+        if (unknown) return { success: false, error: unknown };
+      }
 
       const taskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -391,8 +409,13 @@ export const taskTools: MCPTool[] = [
       // Count matches before applying the limit so callers can tell when the list was truncated
       const total = tasks.length;
 
-      // Apply limit
-      const limit = (input.limit as number) || 50;
+      // Apply limit. slice(0, -1) drops tasks from the end, so a negative or
+      // non-finite limit is refused (#5632); 0 keeps meaning "the default".
+      if (input.limit !== undefined && input.limit !== null
+        && (typeof input.limit !== 'number' || !Number.isFinite(input.limit) || input.limit < 0)) {
+        return { success: false, error: 'limit must be a non-negative number' };
+      }
+      const limit = Math.floor((input.limit as number) || 50);
       tasks = tasks.slice(0, limit);
 
       return {
@@ -518,6 +541,13 @@ export const taskTools: MCPTool[] = [
         const task = store.tasks[taskId];
 
         if (task) {
+          // #5631 — refuse a ghost assignee before anything changes, as task_assign does.
+          if (Array.isArray(input.assignTo) && input.assignTo.length > 0) {
+            const unknown = unknownAgentsError(input.assignTo as string[]);
+            if (unknown) {
+              return unchanged({ response: { success: false, taskId, status: task.status, error: unknown } });
+            }
+          }
           // Worker effects run AFTER the task store is saved, as task_complete does: a failed save must not leave
           // workers freed and counted against a task that still reads unfinished.
           let afterSave: (() => Promise<void>) | undefined;
