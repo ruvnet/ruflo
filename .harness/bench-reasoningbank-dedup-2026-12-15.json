@@ -1,0 +1,37 @@
+{
+  "adr": "dream-cycle-2026-12-15",
+  "surface": "performance",
+  "hypothesis": "ReasoningBank.deduplicateMemories() HNSW-candidate routing: dedupCandidateK recall-vs-cost tradeoff",
+  "note": "Local deterministic parameter sweep, not a metaharness Darwin run (local CLI unbuilt this session, same recurring limitation noted 11-23/11-28/12-01). Reported as research evidence informing the shipped dedupCandidateK default, not an evolutionary search.",
+  "corpus": {
+    "n": 200,
+    "description": "150 singleton (unique, no duplicate) memories + 20 pair-clusters (2 members each, 20 true-duplicate pairs) + 2 clusters of 5 near-identical members each. All cluster members within a cluster share a spike-encoded embedding (cosine ~1.0 to each other, ~0 to every other cluster) via a deterministic test harness, not the real AgentDB backend (unavailable this session without network-installed deps).",
+    "clusterCount": 172,
+    "maxClusterSize": 5,
+    "dedupThreshold": 0.95,
+    "enableContradictionDetection": false
+  },
+  "groundTruth": {
+    "metric": "survivingClusters (final memoryCount after consolidate())",
+    "fullyCollapsedValue": 172,
+    "note": "The original brute-force algorithm's own `removed` counter increments once per pair exceeding dedupThreshold, not once per distinct node actually removed -- for a cluster of 5 mutually-near-duplicate members (C(5,2)=10 exceeding pairs, but only 4 possible removals), `removed` over-counts relative to distinct nodes removed. survivingClusters (did every cluster collapse to exactly 1 member, matching what full brute force achieves) is the correct ground truth here, not removedDuplicates."
+  },
+  "sweep": [
+    { "dedupCandidateK": 2,  "survivingClusters": 178, "fullyCollapsed": false, "ownCosineSimilarityCalls": 172  },
+    { "dedupCandidateK": 4,  "survivingClusters": 174, "fullyCollapsed": false, "ownCosineSimilarityCalls": 562  },
+    { "dedupCandidateK": 8,  "survivingClusters": 172, "fullyCollapsed": true,  "ownCosineSimilarityCalls": 1345 },
+    { "dedupCandidateK": 16, "survivingClusters": 172, "fullyCollapsed": true,  "ownCosineSimilarityCalls": 2855 },
+    { "dedupCandidateK": 32, "survivingClusters": 172, "fullyCollapsed": true,  "ownCosineSimilarityCalls": 5695 }
+  ],
+  "bruteForceCeiling": {
+    "n": 200,
+    "comparisons": 19900,
+    "note": "C(200,2) = 200*199/2, the fixed per-consolidate() cost deduplicateMemories() paid before this fix, regardless of cluster structure."
+  },
+  "conclusion": {
+    "knee": 8,
+    "shippedDefault": 20,
+    "decision": "Shipped default (20) kept as-is, not re-tuned to the knee (8) found on this synthetic corpus -- 20 clears full recall on every tested K>=8 with margin for real-world duplicate clusters larger than this corpus's max (5), at an own-call cost (n*20=4000 worst case) still well under the brute-force ceiling (19900) at n=200 and increasingly favorable as n grows (brute force is O(n^2), this path is O(n*dedupCandidateK) with dedupCandidateK fixed).",
+    "precedent": "Same 'measured winner not promoted, default kept, evidence retained' pattern as 2026-11-18 (cache-eviction frequencyWeight) and 2026-12-07 (HNSW escalation params) -- this sweep validates the shipped default rather than motivating a change."
+  }
+}

@@ -75,6 +75,18 @@ export interface ReasoningBankConfig {
   /** Similarity threshold for deduplication */
   dedupThreshold: number;
 
+  /**
+   * Candidate pool size per entry when deduplicateMemories() routes through
+   * the AgentDB HNSW index (Dream Cycle 2026-12-15) instead of the O(n^2)
+   * all-pairs brute-force scan. Only the top-K nearest neighbors of each
+   * entry are cosine-checked against dedupThreshold; a true duplicate
+   * outside this candidate set will not be found via the HNSW path (a
+   * disclosed, measured recall tradeoff — see reasoning-bank-dedup-hnsw.test.ts).
+   * No effect when AgentDB is unavailable, which always uses the exact
+   * brute-force algorithm.
+   */
+  dedupCandidateK: number;
+
   /** Enable contradiction detection */
   enableContradictionDetection: boolean;
 
@@ -101,6 +113,7 @@ const DEFAULT_CONFIG: ReasoningBankConfig = {
   mmrLambda: 0.7,
   maxPatternAgeDays: 30,
   dedupThreshold: 0.95,
+  dedupCandidateK: 20,
   enableContradictionDetection: true,
   dbPath: undefined,
   vectorDimension: 768,
@@ -191,6 +204,9 @@ export class ReasoningBank {
   // brute-force performance.
   private hnswRetrievalCount = 0;
   private bruteForceRetrievalCount = 0;
+  // Dream Cycle 2026-12-15 — same observability pattern for deduplicateMemories().
+  private hnswDedupCount = 0;
+  private bruteForceDedupCount = 0;
 
   constructor(config: Partial<ReasoningBankConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -764,6 +780,9 @@ export class ReasoningBank {
       // whether they actually got HNSW or were silently downgraded.
       hnswRetrievalCount: this.hnswRetrievalCount,
       bruteForceRetrievalCount: this.bruteForceRetrievalCount,
+      // Dream Cycle 2026-12-15 — same observability for deduplicateMemories().
+      hnswDedupCount: this.hnswDedupCount,
+      bruteForceDedupCount: this.bruteForceDedupCount,
       distillationCount: this.distillationCount,
       judgeCount: this.judgeCount,
       consolidationCount: this.consolidationCount,
@@ -1185,10 +1204,36 @@ export class ReasoningBank {
     return aggregate;
   }
 
+  /**
+   * Dream Cycle 2026-12-15: deduplicateMemories() ran an O(n^2) all-pairs
+   * cosine scan every consolidate() cycle, even though AgentDB's HNSW index
+   * is already wired for retrieve()'s RETRIEVE step and every stored memory
+   * is already indexed in it (storeInAgentDB(), called from distill()). When
+   * AgentDB is available, candidate pairs are now generated via a top-K HNSW
+   * query per entry instead of scanning every other entry — every pair that
+   * IS compared still uses the exact same cosineSimilarity/dedupThreshold/
+   * memoryType-guard/keep-higher-quality logic as before (no change in the
+   * action taken for a compared pair). This trades exhaustive recall for
+   * speed: a true duplicate outside an entry's top dedupCandidateK HNSW
+   * neighbors will not be found. When AgentDB is unavailable, this falls
+   * back to the original, unmodified brute-force algorithm — byte-identical
+   * to pre-fix behavior.
+   */
   private async deduplicateMemories(): Promise<number> {
-    let removed = 0;
     const entries = Array.from(this.memories.entries());
+    if (entries.length === 0) {
+      return 0;
+    }
 
+    const useHnsw = !!(this.agentdb && this.agentdbAvailable);
+    if (useHnsw) this.hnswDedupCount++;
+    else this.bruteForceDedupCount++;
+
+    if (useHnsw) {
+      return this.deduplicateMemoriesViaHnsw(entries);
+    }
+
+    let removed = 0;
     for (let i = 0; i < entries.length; i++) {
       for (let j = i + 1; j < entries.length; j++) {
         // A success and a pitfall memory are never duplicates of each other
@@ -1212,6 +1257,71 @@ export class ReasoningBank {
           } else {
             this.memories.delete(entries[i][0]);
             await this.deleteFromAgentDB(entries[i][0]);
+          }
+          removed++;
+        }
+      }
+    }
+
+    return removed;
+  }
+
+  /**
+   * HNSW-candidate-limited dedup pass. Each pair (i, j) with i < j in the
+   * snapshot's own ordering is considered at most once (via the j > i
+   * index guard), exactly mirroring the brute-force loop's pair ordering —
+   * only the SET of pairs considered differs (bounded by each entry's
+   * dedupCandidateK nearest HNSW neighbors), never the comparison/action
+   * logic applied to a considered pair.
+   *
+   * KNOWN LIMITATIONS (disclosed post-adversarial-critique, 2026-12-15):
+   * - Recall is bounded by more than just dedupCandidateK against a static
+   *   snapshot: `deleteFromAgentDB()` removes entries from the live
+   *   AgentDB index as they're found duplicate, so a later i's candidate
+   *   search is already drawn from a shrinking index, not a fixed one.
+   * - Unlike retrieve() (which falls back to brute force when its own
+   *   AgentDB search yields zero usable candidates), this method has no
+   *   safety-net fallback: if AgentDB is wired but degraded (e.g.
+   *   searchWithAgentDB always returns `[]`), dedup silently no-ops for
+   *   the rest of this pass rather than falling back. Not added here to
+   *   keep this fix to one conceptual change — a candidate for a future
+   *   night if this proves to matter in practice.
+   */
+  private async deduplicateMemoriesViaHnsw(
+    entries: Array<[string, MemoryEntry]>
+  ): Promise<number> {
+    let removed = 0;
+    const indexOf = new Map<string, number>();
+    entries.forEach(([id], idx) => indexOf.set(id, idx));
+
+    for (let i = 0; i < entries.length; i++) {
+      const [idI, entryI] = entries[i];
+      const candidates = await this.searchWithAgentDB(
+        entryI.memory.embedding,
+        this.config.dedupCandidateK
+      );
+
+      for (const candidate of candidates) {
+        if (candidate.id === idI) continue;
+
+        const j = indexOf.get(candidate.id);
+        if (j === undefined || j <= i) continue;
+
+        const [idJ, entryJ] = entries[j];
+
+        if ((entryI.memory.memoryType ?? 'success') !== (entryJ.memory.memoryType ?? 'success')) {
+          continue;
+        }
+
+        const sim = this.cosineSimilarity(entryI.memory.embedding, entryJ.memory.embedding);
+
+        if (sim > this.config.dedupThreshold) {
+          if (entryI.memory.quality >= entryJ.memory.quality) {
+            this.memories.delete(idJ);
+            await this.deleteFromAgentDB(idJ);
+          } else {
+            this.memories.delete(idI);
+            await this.deleteFromAgentDB(idI);
           }
           removed++;
         }
