@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-cost-tracker`.
 
+## 0.31.12 — 2027-01-01
+- fix: the Stop hook records the session that fired it, in the project's memory store. It took the newest transcript of the directory it ran in: none or an old one after Claude had `cd`ed into a subfolder or with `CLAUDE_CONFIG_DIR` set, and another session's while two worked in one project.
+
 ## 0.31.11 — 2026-12-31
 - fix: the advisor compares Opus 5 sub-agents with Sonnet 5.5 instead of Sonnet 5 (#5169). The two cost the same except for cache reads, which are half the price on Sonnet 5.5, so a saving over $1 could stay under the advisor's cutoff.
 

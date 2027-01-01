@@ -12,8 +12,10 @@
  * so cost tracking continues to capture session data without bash.
  *
  * Behaviour mirrors the bash hook:
- *   1. Reads hook event payload from stdin (best effort — discarded).
- *   2. Spawns track.mjs with TRACK_QUIET=1 and swallows all output.
+ *   1. Reads the hook event payload from stdin (best effort) and takes the
+ *      transcript of the session that fired the hook from it.
+ *   2. Spawns track.mjs for that transcript, in the project root, with
+ *      TRACK_QUIET=1 and swallows all output.
  *   3. Always exits 0 — telemetry is best-effort, must NEVER block a turn.
  *   4. Times out at 30s so a hung track.mjs can't stall session shutdown.
  *   5. If the spawn itself errors, times out, or exits non-zero, that
@@ -33,11 +35,33 @@ function done() {
   process.exit(0);
 }
 
-// Best-effort drain of stdin so the pipe doesn't EPIPE on the parent
+// Reading the event also drains stdin, so the pipe doesn't EPIPE on the parent
+let event = null;
 try {
-  fs.readFileSync(0);
+  event = JSON.parse(fs.readFileSync(0, 'utf8'));
 } catch {
-  /* ignore */
+  /* no payload, or not JSON */
+}
+
+/**
+ * The transcript of the session that fired this hook. Left to itself, track.mjs
+ * takes the newest one of its directory: none, an old one or another session's.
+ * Claude Code names the file <session_id>.jsonl. Any other name is another
+ * host's (Codex: rollout-*.jsonl), which track.mjs cannot read.
+ */
+function eventTranscript() {
+  const file = event?.transcript_path;
+  return typeof file === 'string' && path.basename(file) === `${event.session_id}.jsonl` ? file : undefined;
+}
+
+/**
+ * The directory the session started in, as in ruflo-core's shim (#4176): Claude
+ * Code runs hooks where Claude last `cd`ed to. undefined keeps the process cwd.
+ */
+function projectCwd() {
+  const dir = process.env.CLAUDE_PROJECT_DIR;
+  if (!dir || !path.isAbsolute(dir)) return undefined;
+  try { return fs.statSync(dir).isDirectory() ? dir : undefined; } catch { return undefined; }
 }
 
 // CLAUDE_PLUGIN_ROOT is set by Claude Code; fall back to this script's parent
@@ -50,8 +74,13 @@ if (!fs.existsSync(trackScript)) {
   done();
 }
 
+const env = { ...process.env, TRACK_QUIET: '1' };
+const transcript = eventTranscript();
+if (transcript && !env.TRACK_SESSION && !env.TRACK_CWD) env.TRACK_SESSION = transcript;
+
 const result = spawnSync(process.execPath, [trackScript], {
-  env: { ...process.env, TRACK_QUIET: '1' },
+  cwd: projectCwd(),
+  env,
   stdio: 'ignore',
   timeout: 30_000,
 });

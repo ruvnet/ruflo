@@ -29,6 +29,8 @@ export type Verifier = { readonly kind: VerifierKind; readonly command: string; 
 export const MAX_EVIDENCE = 80
 
 const RUNNERS = '(?:npm|pnpm|yarn|bun)'
+const NPX_FLAGS = ['-y', '--yes', '--no-install', '--no', '--offline', '--prefer-offline', '-q', '--quiet'] as const
+const NPX = `npx(?:\\s+(?:${NPX_FLAGS.join('|')}))*\\s+`
 const SCRIPT_KIND: Record<string, VerifierKind> = {
   test: 'test',
   'test:unit': 'test',
@@ -46,10 +48,10 @@ const SCRIPT_KIND: Record<string, VerifierKind> = {
 /** One command segment's verifier kind, or null. Matched on the command head only. */
 const RULES: ReadonlyArray<readonly [RegExp, VerifierKind | ((m: RegExpMatchArray) => VerifierKind | null)]> = [
   // npm test / pnpm test / yarn test / bun test (with or without run, workspace flags before the script)
-  [new RegExp(`^${RUNNERS}(?:\\s+(?:-r|--recursive|-w|--workspaces|--filter\\s+\\S+|--silent|-s))*\\s+(?:run\\s+)?([a-z][a-z:-]*)\\b`), m => SCRIPT_KIND[m[1]!] ?? null],
-  [/^(?:npx\s+|pnpm\s+exec\s+|pnpm\s+dlx\s+|yarn\s+|bunx\s+)?(?:vitest|jest|mocha|ava|playwright\s+test)\b/, 'test'],
-  [/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+|bunx\s+)?tsc\b/, 'typecheck'],
-  [/^(?:npx\s+|pnpm\s+exec\s+|yarn\s+|bunx\s+)?eslint\b/, 'lint'],
+  [new RegExp(`^${RUNNERS}(?:\\s+(?:-r|--recursive|-w|--workspaces|--filter(?:=\\S+|\\s+\\S+)|--silent|-s))*\\s+(?:run\\s+)?([a-z][a-z:-]*)\\b`), m => SCRIPT_KIND[m[1]!] ?? null],
+  [new RegExp(`^(?:${NPX}|pnpm\\s+exec\\s+|pnpm\\s+dlx\\s+|yarn\\s+|bunx\\s+)?(?:vitest|jest|mocha|ava|playwright\\s+test)\\b`), 'test'],
+  [new RegExp(`^(?:${NPX}|pnpm\\s+exec\\s+|yarn\\s+|bunx\\s+)?tsc\\b`), 'typecheck'],
+  [new RegExp(`^(?:${NPX}|pnpm\\s+exec\\s+|yarn\\s+|bunx\\s+)?eslint\\b`), 'lint'],
   [/^node\s+--test\b/, 'test'],
   [/^cargo\s+(?:\+\S+\s+)?(test|nextest|build|check|clippy)\b/, m => (m[1] === 'build' ? 'build' : m[1] === 'check' ? 'typecheck' : m[1] === 'clippy' ? 'lint' : 'test')],
   [/^go\s+(test|build|vet)\b/, m => (m[1] === 'test' ? 'test' : m[1] === 'build' ? 'build' : 'lint')],
@@ -62,8 +64,11 @@ const RULES: ReadonlyArray<readonly [RegExp, VerifierKind | ((m: RegExpMatchArra
 ]
 
 /** Segments that only set up where and how the verifier runs. */
-const SETUP = /^(?:cd\s+\S+|export\s+[A-Za-z_][A-Za-z0-9_]*=\S*)$/
-const ENV_PREFIX = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/
+const ENV_VALUE = String.raw`(?:[^\s'"\\]|\\[^\s'"<>&]|'[^']*'|"(?:[^"\\]|\\.)*")*`
+const ASSIGNMENT = String.raw`[A-Za-z_][A-Za-z0-9_]*=${ENV_VALUE}`
+const SETUP = new RegExp(`^(?:cd\\s+\\S+|export\\s+${ASSIGNMENT})$`)
+const ENV_PREFIX = new RegExp(`^(?:${ASSIGNMENT}\\s+)+`)
+const QUOTED_RUNNER_OPTIONS = /(?:^|\s)(?:PYTEST_ADDOPTS|GOFLAGS|MAKEFLAGS)=\S*["']/
 
 /** Redirections that are not a background `&`. */
 const REDIRECTS = /\s*(?:\d?>&\d|&>>?\s*\S+|\d?>>?\s*\S+|<\s*\S+)/g
@@ -98,7 +103,10 @@ const NO_RUN_FOR: Record<string, RegExp> = {
 function programAt(words: readonly string[]): number {
   const name = (i: number) => (words[i] ?? '').split('/').at(-1)!
   let i = 0
-  if (['npx', 'bunx'].includes(name(i))) i++
+  if (name(i) === 'npx') {
+    i++
+    while ((NPX_FLAGS as readonly string[]).includes(words[i] ?? '')) i++
+  } else if (name(i) === 'bunx') i++
   else if (name(i) === 'pnpm' && ['exec', 'dlx'].includes(words[1] ?? '')) i += 2
   else if (['python', 'python3'].includes(name(i)) && words[1] === '-m') i += 2
   else if (['uv', 'poetry'].includes(name(i)) && words[1] === 'run') i += 2
@@ -113,8 +121,8 @@ export function runsNothing(segment: string): boolean {
   const args = words.slice(at + 1)
   if (program === 'vitest' && args[0] === 'list') return true
   if (program === 'cargo' && args.filter(a => !a.startsWith('+'))[0] === 'nextest' && args.filter(a => !a.startsWith('+'))[1] === 'list') return true
-  // go test -c / -n build or print the test binary without running it.
-  if (program === 'go' && args[0] === 'test' && args.some(a => a === '-c' || a === '-n')) return true
+  // go test -c / -n build or print the test binary; test.list only lists tests.
+  if (program === 'go' && args[0] === 'test' && args.some(a => a === '-c' || a === '-n' || /^(?:-test\.list|--test\.list)(?:=|$)/.test(a))) return true
   const own = NO_RUN_FOR[program]
   return args.some(word => NO_RUN.test(word) || (own !== undefined && own.test(word)))
 }
@@ -138,11 +146,18 @@ export function classify(command: unknown): Verifier | null {
   if (/[\n\r`]|\$\(|\|\||;|\|/.test(flat)) return null
   // A comment hides what follows from the shell: `npm run build # && npm test` runs only the build.
   if (hasComment(flat)) return null
-  const segments = flat.split('&&').map(s => s.replace(REDIRECTS, '').trim())
+  const rawSegments = flat.split('&&').map(s => s.trim())
+  for (const segment of rawSegments) {
+    const prefix = segment.match(ENV_PREFIX)?.[0]
+    if (prefix !== undefined && /['"]/.test(prefix) && prefix.replace(REDIRECTS, '') !== prefix) return null
+  }
+  const segments = rawSegments.map(s => s.replace(REDIRECTS, '').trim())
   if (segments.some(s => s.length === 0 || s.includes('&'))) return null
 
   let found = null as Verifier | null
   for (const segment of segments) {
+    const prefix = segment.match(ENV_PREFIX)?.[0] ?? ''
+    if (QUOTED_RUNNER_OPTIONS.test(prefix) || (segment.startsWith('export ') && QUOTED_RUNNER_OPTIONS.test(segment))) return null
     if (SETUP.test(segment)) continue
     const bare = segment.replace(ENV_PREFIX, '')
     const kind = kindOf(bare)

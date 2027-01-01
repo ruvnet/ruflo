@@ -130,14 +130,14 @@ function persistToMemory(summary) {
 function main() {
   const targetCwd = process.env.TRACK_CWD || process.cwd();
   const projectDir = findProjectDir(targetCwd);
-  if (!projectDir) {
+  if (!projectDir && !process.env.TRACK_SESSION) {
     console.error(`cost-track: no Claude Code project dir for cwd=${targetCwd}`);
     console.error(`looked under ${PROJECTS_DIR}/${encodeProjectPath(targetCwd)}`);
     process.exit(2);
   }
   const sessionPath = process.env.TRACK_SESSION || findActiveSession(projectDir);
   if (!sessionPath || !existsSync(sessionPath)) {
-    console.error(`cost-track: no session jsonl in ${projectDir}`);
+    console.error(`cost-track: no session jsonl at ${sessionPath || projectDir}`);
     process.exit(2);
   }
 
