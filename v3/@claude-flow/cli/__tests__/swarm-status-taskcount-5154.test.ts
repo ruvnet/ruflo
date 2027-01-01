@@ -80,6 +80,23 @@ describe('#5154 swarm_status taskCount follows the task store', () => {
     expect((await call('task_summary')).total).toBe(3);
   });
 
+  it('two swarms created in the same millisecond: new tasks and agents go to the later one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+      const first = (await call('swarm_init', { topology: 'mesh', maxAgents: 3 })).swarmId;
+      const second = (await call('swarm_init', { topology: 'mesh', maxAgents: 3 })).swarmId;
+      expect(second).not.toBe(first);
+      const task = await call('task_create', { type: 'feature', description: 'tie' });
+      expect(task.swarmId).toBe(second);
+      await call('agent_spawn', { agentType: 'coder', name: 'tie' });
+      expect((await call('swarm_status', { swarmId: second })).agentCount).toBe(1);
+      expect((await call('swarm_status', { swarmId: first })).agentCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('counts a pre-#5154 task (no swarmId) assigned to a swarm member', async () => {
     const { swarmId } = await call('swarm_init', { topology: 'mesh', maxAgents: 3 });
     const { agentId } = await call('agent_spawn', { agentType: 'coder' });
