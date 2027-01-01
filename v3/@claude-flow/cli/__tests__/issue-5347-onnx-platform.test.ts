@@ -99,15 +99,32 @@ describe('loader reports the missing binding', () => {
     vi.doMock('@huggingface/transformers', () => { throw new Error(ISSUE_ERROR); });
     vi.doMock('@xenova/transformers', () => { throw new Error("Cannot find package '@xenova/transformers'"); });
     vi.doMock('agentic-flow/reasoningbank', () => { throw new Error('absent'); });
+    // Spies so a failure says which of the four `mock` paths it took: config/import gate (init never called),
+    // init or probe threw, or a probe/dimension mismatch.
+    const initOnnxEmbedder = vi.fn(async () => {});
+    const embed = vi.fn(async () => Array.from({ length: 384 }, (_, i) => (i % 7) + 1));
     vi.doMock('ruvector', () => ({
-      initOnnxEmbedder: async () => {},
-      getOptimizedOnnxEmbedder: () => ({ embed: async () => Array.from({ length: 384 }, (_, i) => (i % 7) + 1) }),
+      initOnnxEmbedder,
+      getOptimizedOnnxEmbedder: () => ({ embed }),
     }));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const mod = await import('../src/memory/memory-initializer.js');
     const r = await mod.generateLocalEmbedding('hello');
-    expect(r.backend).toBe('onnx');
+    const cfgMod = await import('../src/memory/embedding-config.js');
+    const cfg = await cfgMod.resolveEffectiveEmbeddingConfig({
+      root: process.cwd(),
+      dbPaths: [process.env.CLAUDE_FLOW_DB_PATH, join(root, '.swarm', 'agentdb-memory.db')],
+    }).catch((e: unknown) => ({ error: String(e) }));
+    const diag = {
+      backend: r.backend, dimensions: r.dimensions, model: r.model,
+      initCalls: initOnnxEmbedder.mock.calls.length, embedCalls: embed.mock.calls.length,
+      failure: mod.getLocalEmbeddingFailure(), cfg,
+      bundledMiniLmFits: 'model' in cfg ? cfgMod.canUseBundledMiniLm(cfg) : null,
+      cwd: process.cwd(), root, dbPath: process.env.CLAUDE_FLOW_DB_PATH,
+      warnings: warn.mock.calls.map((c) => String(c[0]).slice(0, 200)),
+    };
+    expect(r.backend, `#5347 loader diagnostics: ${JSON.stringify(diag)}`).toBe('onnx');
     expect(mod.getLocalEmbeddingFailure()).toBeNull();
     expect(warn.mock.calls.some((c) => String(c[0]).includes('embedding model unavailable'))).toBe(false);
   });
