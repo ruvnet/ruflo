@@ -21,10 +21,12 @@ import {
   chmodSync,
   closeSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -194,6 +196,62 @@ export function existingFileIsEncrypted(path: string): boolean | null {
   }
 }
 
+const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
+
+/**
+ * The file a database write should land on (#5664).
+ *
+ * writeFileAtomic renames a temp file over its target, so writing to a symlink
+ * replaced the link with a regular file: from then on the link and its target
+ * were two separate stores, and both reported every save as a success.
+ *
+ * A link whose target is an existing SQLite image (plain or RFE1-encrypted), or
+ * an empty regular file, resolves to that target, so the write updates the
+ * shared file and the link survives. Any other link is refused rather than
+ * followed: a dangling link, or one pointing at a file that is not a database,
+ * would otherwise have that file overwritten with a database image.
+ * A path that is not a link, or does not exist yet, is returned unchanged.
+ */
+export function resolveDbWriteTarget(path: string): string {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch {
+    return path;
+  }
+  if (!st.isSymbolicLink()) return path;
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    throw new Error(`memory database ${path} is a symlink to a missing file; refusing to write through it`);
+  }
+  let target;
+  try {
+    target = lstatSync(real);
+  } catch {
+    throw new Error(`memory database ${path} is a symlink to a missing file; refusing to write through it`);
+  }
+  if (!target.isFile()) {
+    throw new Error(`memory database ${path} is a symlink to something other than a regular file; refusing to write through it`);
+  }
+  if (target.size === 0) return real;
+  let fd: number | undefined;
+  try {
+    fd = openSync(real, 'r');
+    const head = Buffer.alloc(SQLITE_MAGIC.length);
+    const n = readSync(fd, head, 0, head.length, 0);
+    if ((n === head.length && head.equals(SQLITE_MAGIC)) || (n >= 4 && hasVaultMagic(head.subarray(0, 4)))) return real;
+  } catch {
+    // fall through to the refusal below
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* best effort */ }
+    }
+  }
+  throw new Error(`memory database ${path} is a symlink to a file that is not a memory database; refusing to overwrite it`);
+}
+
 /**
  * Write a whole-file database image back in the format it was read in (#4057).
  *
@@ -215,10 +273,11 @@ export function writeDbImagePreservingFormat(
   data: Uint8Array | Buffer,
   opts: { encrypt?: boolean } = {},
 ): void {
+  const target = resolveDbWriteTarget(path);
   const requested = opts.encrypt ?? true;
-  const existing = existingFileIsEncrypted(path);
+  const existing = existingFileIsEncrypted(target);
   const encrypt = requested === false ? false : (existing ?? requested);
-  writeFileRestricted(path, Buffer.isBuffer(data) ? data : Buffer.from(data), { encrypt });
+  writeFileRestricted(target, Buffer.isBuffer(data) ? data : Buffer.from(data), { encrypt });
 }
 
 /**
