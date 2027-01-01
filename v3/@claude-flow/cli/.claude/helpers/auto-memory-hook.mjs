@@ -25,7 +25,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { execFileSync, spawn } from 'child_process';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
-import { homedir } from 'os';
+import { homedir, setPriority } from 'os';
 import { join, dirname, resolve, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -226,11 +226,28 @@ function mainCheckoutRoot(dir) {
   } catch { return null; }
 }
 
+/**
+ * The notes folder Claude Code keeps for a project path. Claude Code replaces
+ * every character that is not a letter or digit with '-' (as the memory
+ * package and memory_import_claude do); the older '/', '_', ':' rule gave a
+ * different key for a path holding a dot or a space. The first folder that
+ * exists wins; with neither, the Claude Code key.
+ */
+function notesDirFor(projectPath) {
+  const projects = join(process.env.HOME || process.env.USERPROFILE || homedir(), '.claude', 'projects');
+  const unified = projectPath.split(sep).join('/');
+  const keys = [unified.replace(/[^a-zA-Z0-9]/g, '-'), unified.replace(/[\/_:]/g, '-')];
+  for (const key of keys) {
+    const dir = join(projects, key, 'memory');
+    if (existsSync(dir)) return dir;
+  }
+  return join(projects, keys[0], 'memory');
+}
+
 function worktreeMemoryDir() {
   const main = mainCheckoutRoot(PROJECT_ROOT);
   if (!main) return undefined;
-  const key = main.split(sep).join('/').replace(/[\/_:]/g, '-');
-  return join(process.env.HOME || process.env.USERPROFILE || homedir(), '.claude', 'projects', key, 'memory');
+  return notesDirFor(main);
 }
 
 // ============================================================================
@@ -635,7 +652,13 @@ async function doImport() {
 // - RUFLO_AUTO_MEMORY_AGENTDB=0 turns it off; =sync runs it in the foreground.
 const AGENTDB_MARKER = join(DATA_DIR, 'claude-memories-import.json');
 const AGENTDB_LOCK = join(DATA_DIR, 'claude-memories-import.lock');
+// Bumped when the marker format changes, or when earlier markers may describe
+// imports that did not reach the store sessions read; older markers re-import.
+const AGENTDB_MARKER_VERSION = 2;
+// The foreground run blocks SessionStart; the background one does not, and the
+// first import of a large notes folder can take minutes on a small machine.
 const AGENTDB_TIMEOUT_MS = 120_000;
+const AGENTDB_BACKGROUND_TIMEOUT_MS = 15 * 60_000;
 const AGENTDB_LOCK_STALE_MS = 10 * 60_000;
 
 function cliBinFrom(dir) {
@@ -665,16 +688,23 @@ function notesProjectPath() {
   return mainCheckoutRoot(PROJECT_ROOT) || PROJECT_ROOT;
 }
 
-function notesFingerprint(projectPath) {
-  const key = projectPath.split(sep).join('/').replace(/[\/_:]/g, '-');
-  const dir = join(process.env.HOME || process.env.USERPROFILE || homedir(), '.claude', 'projects', key, 'memory');
+/** Each note's absolute path and size:mtime, or null when the project has none. */
+function notesSnapshot(projectPath) {
+  const dir = notesDirFor(projectPath);
   let names;
   try { names = readdirSync(dir).filter((n) => n.endsWith('.md')).sort(); } catch { return null; }
   if (names.length === 0) return null;
-  const h = createHash('sha256');
+  const files = {};
   for (const n of names) {
-    try { const st = statSync(join(dir, n)); h.update(`${n}\0${st.size}\0${st.mtimeMs}\n`); } catch { h.update(`${n}\0gone\n`); }
+    try { const st = statSync(join(dir, n)); files[join(dir, n)] = `${st.size}:${st.mtimeMs}`; } catch { /* vanished */ }
   }
+  return files;
+}
+
+function notesFingerprint(files) {
+  if (!files) return null;
+  const h = createHash('sha256');
+  for (const [file, sig] of Object.entries(files)) h.update(`${file}\0${sig}\n`);
   return h.digest('hex');
 }
 
@@ -687,7 +717,7 @@ function agentdbImportBlocker(projectPath, fingerprint) {
   if (process.env.RUFLO_AUTO_MEMORY_AGENTDB === '0') return 'turned off (RUFLO_AUTO_MEMORY_AGENTDB=0)';
   if (!fingerprint) return 'no notes for this project';
   const marker = readAgentdbMarker();
-  if (marker && marker.fingerprint === fingerprint && marker.projectPath === projectPath) return 'up to date';
+  if (marker && marker.v === AGENTDB_MARKER_VERSION && marker.fingerprint === fingerprint && marker.projectPath === projectPath) return 'up to date';
   return null;
 }
 
@@ -710,9 +740,10 @@ function takeAgentdbLock() {
  * Returns { ran, ok, detail }. Records the fingerprint only after a successful
  * import, so a failed or partial one is retried next session.
  */
-function runAgentdbImport({ allProjects = false, force = false } = {}) {
+function runAgentdbImport({ allProjects = false, force = false, background = false } = {}) {
   const projectPath = notesProjectPath();
-  const fingerprint = allProjects ? null : notesFingerprint(projectPath);
+  const files = allProjects ? null : notesSnapshot(projectPath);
+  const fingerprint = notesFingerprint(files);
   if (!allProjects && !force) {
     const blocker = agentdbImportBlocker(projectPath, fingerprint);
     if (blocker) return { ran: false, ok: true, detail: blocker };
@@ -721,20 +752,27 @@ function runAgentdbImport({ allProjects = false, force = false } = {}) {
   if (!cli) return { ran: false, ok: false, detail: 'no installed @claude-flow/cli found (run memory_import_claude by hand)' };
   if (!takeAgentdbLock()) return { ran: false, ok: true, detail: 'another import is running' };
   try {
-    const params = allProjects ? { allProjects: true } : { projectPath };
+    // Notes unchanged since the last successful import are skipped, so a
+    // session re-embeds only what changed. A forced run imports everything.
+    const previous = readAgentdbMarker();
+    const done = !force && previous && previous.v === AGENTDB_MARKER_VERSION && previous.projectPath === projectPath && previous.files ? previous.files : {};
+    const unchanged = files ? Object.keys(files).filter((file) => done[file] === files[file]) : [];
+    const params = allProjects ? { allProjects: true } : { projectPath, ...(unchanged.length ? { excludeFiles: unchanged } : {}) };
+    // On failure keep the files that were already imported, so the retry stays incremental.
+    const failed = (error) => ({ v: AGENTDB_MARKER_VERSION, fingerprint: null, projectPath, files: done, at: new Date().toISOString(), error });
     let out;
     try {
       out = execFileSync(process.execPath, [cli, 'mcp', 'exec', '-t', 'memory_import_claude', '-p', JSON.stringify(params)], {
         cwd: PROJECT_ROOT,
         env: { ...process.env, RUFLO_DAEMON_AUTOSTART: '0' },
         encoding: 'utf-8',
-        timeout: AGENTDB_TIMEOUT_MS,
+        timeout: background ? AGENTDB_BACKGROUND_TIMEOUT_MS : AGENTDB_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
       const detail = `memory_import_claude failed: ${(err && (err.stderr || err.message) || String(err)).toString().trim().slice(0, 300)}`;
-      if (!allProjects) writeFileAtomic(AGENTDB_MARKER, JSON.stringify({ fingerprint: null, projectPath, at: new Date().toISOString(), error: detail }, null, 2));
+      if (!allProjects) writeFileAtomic(AGENTDB_MARKER, JSON.stringify(failed(detail), null, 2));
       return { ran: true, ok: false, detail };
     }
     const at = out.lastIndexOf('Result:');
@@ -747,8 +785,8 @@ function runAgentdbImport({ allProjects = false, force = false } = {}) {
       : 'memory_import_claude printed no result';
     if (!allProjects) {
       writeFileAtomic(AGENTDB_MARKER, JSON.stringify(ok
-        ? { fingerprint, projectPath, at: new Date().toISOString(), imported: result.imported ?? 0, skippedSecrets: secrets }
-        : { fingerprint: null, projectPath, at: new Date().toISOString(), error: detail }, null, 2));
+        ? { v: AGENTDB_MARKER_VERSION, fingerprint, projectPath, files, at: new Date().toISOString(), imported: result.imported ?? 0, unchanged: unchanged.length, skippedSecrets: secrets }
+        : failed(detail), null, 2));
     }
     return { ran: true, ok, detail };
   } finally {
@@ -761,7 +799,7 @@ async function startAgentdbImport() {
   try {
     const mode = process.env.RUFLO_AUTO_MEMORY_AGENTDB;
     const projectPath = notesProjectPath();
-    const blocker = agentdbImportBlocker(projectPath, notesFingerprint(projectPath));
+    const blocker = agentdbImportBlocker(projectPath, notesFingerprint(notesSnapshot(projectPath)));
     if (blocker) { dim(`└─ AgentDB (claude-memories): ${blocker}`); return; }
     if (mode === 'sync') {
       const r = runAgentdbImport();
@@ -785,7 +823,9 @@ async function startAgentdbImport() {
 }
 
 function doImportAgentdb({ allProjects = false, background = false } = {}) {
-  const r = runAgentdbImport({ allProjects, force: !background });
+  // The background import embeds every changed note; keep it out of the way of the session.
+  if (background) { try { setPriority(19); } catch { /* not permitted here */ } }
+  const r = runAgentdbImport({ allProjects, force: !background, background });
   if (background) return 0;
   (r.ok ? success : log)(`AgentDB (claude-memories): ${r.detail}`);
   return r.ok ? 0 : 1;
