@@ -66,7 +66,7 @@ The script's `PRICING` constant mirrors REFERENCE.md "Model pricing (USD per 1M 
 | Env | Default | Purpose |
 |---|---|---|
 | `TRACK_CWD` | `process.cwd()` | Override which project's sessions to scan |
-| `TRACK_SESSION` | most-recent jsonl | Pin a specific session file |
+| `TRACK_SESSION` | most-recent jsonl (Stop hook: the session that fired it) | Pin a specific session file |
 | `TRACK_OUT` | unset | Also write the JSON summary to this path |
 | `TRACK_DRY_RUN=1` | unset | Skip the `memory store` call |
 | `TRACK_QUIET=1` | unset | Suppress markdown output |
