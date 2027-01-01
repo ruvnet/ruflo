@@ -9,12 +9,12 @@
     "subfolder": "ruflo"
   },
   "websiteUrl": "https://github.com/ruvnet/ruflo",
-  "version": "3.88.25",
+  "version": "3.88.26",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "ruflo",
-      "version": "3.88.25",
+      "version": "3.88.26",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
