@@ -118,6 +118,7 @@ plugins/ruflo-core/scripts/command-recording-switch.test.cjs
 plugins/ruflo-core/scripts/stdin-utf8.test.cjs
 tests/regression/oct12-coverage.test.cjs
 plugins/ruflo-adr/scripts/__tests__/adr-status-forms-4126.test.mjs
+plugins/ruflo-adr/scripts/__tests__/reindex-store-first-5666.test.mjs
 scripts/__tests__/probe-mod-guards.test.mjs
 scripts/__tests__/verify-npm-provenance.test.mjs
 scripts/__tests__/readme-absolute-urls.test.mjs
