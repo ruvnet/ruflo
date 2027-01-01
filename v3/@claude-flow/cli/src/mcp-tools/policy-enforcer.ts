@@ -226,8 +226,27 @@ export type McpToolCapability = 'shell' | 'network' | 'fileWrite';
  * path, but ALSO drives real outbound network egress to an LLM provider via
  * its own loopback proxy (`startLocalLLMProxy` in `browser-intent-tools.ts`)
  * that `allowNetwork: false` does not gate — disclosed, not fixed here, to
- * avoid scope creep on a single-conceptual-change patch. This is
- * deliberately the narrow, traced subset, not every tool the broader
+ * avoid scope creep on a single-conceptual-change patch.
+ *
+ * 2026-12-05 traced the next disclosed class: direct outbound `fetch()` inside
+ * an MCP handler. `seraphina_guidance` (three calls in
+ * `seraphina-tools.ts:29/38/62`, reached from its handler via
+ * `askSeraphina()`); the eight `x_federation_*` tools
+ * (`x-federation-tools.ts:21` `gatewayRpc()`, invoked by every handler);
+ * `x_federation_join` (`x-federation-join.ts:133`);
+ * `agent_execute` (`agent-execute-core.ts:272/403/493`, via
+ * `executeAgentTask()`); `workflow_execute` (`workflow-tools.ts:517`, which
+ * calls `executeAgentTask()` for task steps); and eight `managed_agent_*`
+ * tools (`managed-agent-tools.ts:68` `maRequest()`, invoked by each handler)
+ * are now classified `'network'`. `managed_agent_capabilities` and
+ * `managed_agent_learning` are deliberately NOT classified — their handlers
+ * read local state and the local learning store and issue no request.
+ * `workflow_execute` also persists workflow state; the table records one
+ * capability per tool, so this closes the traced egress gap without claiming
+ * file-write coverage. The separate `browser_act` LLM-proxy egress above
+ * remains unaddressed.
+ *
+ * This is deliberately the narrow, traced subset, not every tool the broader
  * 2026-11-26 scan also turned up (several more `fetch(`/`writeFileSync` call
  * sites, and `runArgv()`'s callers for argv-injection) — those remain a
  * disclosed, not-yet-audited follow-up, not implied safe by omission from
@@ -236,6 +255,26 @@ export type McpToolCapability = 'shell' | 'network' | 'fileWrite';
 export const MCP_TOOL_CAPABILITY: Readonly<Record<string, McpToolCapability>> = Object.freeze({
   terminal_execute: 'shell',
   http_fetch: 'network',
+  seraphina_guidance: 'network',
+  x_federation_sync: 'network',
+  x_federation_roster: 'network',
+  x_federation_claims: 'network',
+  x_federation_registry: 'network',
+  x_federation_publish: 'network',
+  x_federation_invite_mint: 'network',
+  x_federation_invite_revoke: 'network',
+  x_federation_admit: 'network',
+  x_federation_join: 'network',
+  agent_execute: 'network',
+  workflow_execute: 'network',
+  managed_agent_create: 'network',
+  managed_agent_prompt: 'network',
+  managed_agent_status: 'network',
+  managed_agent_events: 'network',
+  managed_agent_list: 'network',
+  managed_agent_interrupt: 'network',
+  managed_agent_terminate: 'network',
+  managed_agent_control: 'network',
   'hooks_fast-apply': 'fileWrite',
   hooks_codemod: 'fileWrite',
   github_repo_analyze: 'shell',

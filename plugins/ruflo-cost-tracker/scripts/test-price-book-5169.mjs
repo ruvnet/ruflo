@@ -23,6 +23,7 @@ delete process.env.COST_PRICES;
 const { lookup, priceUsage, downshift } = await import('./_pricebook.mjs');
 const { costForModel, PRICING } = await import('./_prices.mjs');
 const { mergeCall } = await import('./_claude-calls.mjs');
+const { advise } = await import('./advise.mjs');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let failed = 0;
@@ -148,6 +149,15 @@ test('advise: every listed Opus, Sonnet and Fable version has a downshift target
     const to = downshift(id, 'claude');
     assert.ok(to && lookup(to, 'claude')?.id === to, `${id} → ${to}`);
   }
+});
+
+test('advise: Opus 5 sub-agents are compared with Sonnet 5.5, whose cache reads cost less than Sonnet 5', () => {
+  // Saves $0.99 against Sonnet 5 (under the $1 cutoff) and $1.22 against Sonnet 5.5.
+  const row = { model: 'claude-opus-5', provider: 'claude', session: 's', sidechain: true, input: 100_000, output: 0, reasoning: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 2_300_000 };
+  const finding = advise([row]).find(({ id }) => id === 'subagents-claude-opus-5');
+  assert.ok(finding, 'no sub-agent finding');
+  close(finding.saving, 1.22);
+  assert.match(finding.action, /claude-sonnet-5-5/);
 });
 
 test('tiers: PRICING keeps its ids and the corrected rates', () => {
