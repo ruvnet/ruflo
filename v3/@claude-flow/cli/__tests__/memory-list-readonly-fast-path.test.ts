@@ -111,3 +111,56 @@ describe('bridgeListEntries read-only fast path', () => {
     expect(getAgentDB).toHaveBeenCalled();
   });
 });
+
+describe('bridgeGetEntry read-only fast path', () => {
+  const lookups = [
+    { key: 'alpha', namespace: 'ns1' },
+    { key: 'beta', namespace: 'ns1' },
+    { key: 'gamma', namespace: 'ns2' },
+    { key: 'gamma', namespace: 'ns1' },
+    { key: 'delta', namespace: 'ns1' },
+    { key: 'eps', namespace: 'ns1' },
+    { key: 'nope' },
+  ];
+
+  it('returns the registry path’s entry without opening the registry', async () => {
+    for (const q of lookups) {
+      bridge.__setMemoryBridgeRegistryForTests(null);
+      const before = bridge.bridgeReadOnlyReadCount();
+      const quick = await bridge.bridgeGetEntry({ ...q, dbPath: fullPath });
+      expect(bridge.bridgeReadOnlyReadCount()).toBe(before + 1);
+
+      const db = new Database(fullPath);
+      try {
+        bridge.__setMemoryBridgeRegistryForTests({ getAgentDB: () => ({ database: db }), get: () => null });
+        const viaRegistry = await bridge.bridgeGetEntry({ ...q, dbPath: fullPath });
+        const strip = (r: any) => r?.entry ? { ...r, entry: { ...r.entry, createdAt: undefined, updatedAt: undefined } } : r;
+        expect(strip(quick)).toEqual(strip(viaRegistry));
+      } finally {
+        bridge.__setMemoryBridgeRegistryForTests(null);
+        db.close();
+      }
+    }
+  });
+
+  it('finds live rows only', async () => {
+    const hit = await bridge.bridgeGetEntry({ key: 'alpha', namespace: 'ns1', dbPath: fullPath });
+    expect(hit).toMatchObject({ success: true, found: true, entry: { key: 'alpha', content: 'first entry', hasEmbedding: true, tags: ['prod', 'x'] } });
+    for (const key of ['delta', 'eps']) {
+      expect(await bridge.bridgeGetEntry({ key, namespace: 'ns1', dbPath: fullPath })).toEqual({ success: true, found: false });
+    }
+  });
+
+  it('leaves a schema that predates a read column to the registry', async () => {
+    const before = bridge.bridgeReadOnlyReadCount();
+    await bridge.bridgeGetEntry({ key: 'old', dbPath: legacyPath }).catch(() => null);
+    expect(bridge.bridgeReadOnlyReadCount()).toBe(before);
+  });
+
+  it('leaves a test registry in charge', async () => {
+    const getAgentDB = vi.fn(() => null);
+    bridge.__setMemoryBridgeRegistryForTests({ getAgentDB, get: () => null });
+    expect(await bridge.bridgeGetEntry({ key: 'alpha', namespace: 'ns1', dbPath: fullPath })).toBeNull();
+    expect(getAgentDB).toHaveBeenCalled();
+  });
+});
