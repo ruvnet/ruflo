@@ -47,8 +47,10 @@ export function isVerifierConfig(path: string): boolean {
 
 /** Flags that weaken any verifier. */
 const WEAKEN = /^(?:--passWithNoTests|--exclude|--testPathIgnorePatterns)(?:=|$)/
-/** Flags that select a subset of tests. `-run` is `go test`'s name filter. */
-const SELECT = /^(?:-t|--testNamePattern|-k|--skip|-run)(?:=|$)/
+/** Flags that select a subset of tests, including Go's source and test-binary spellings. */
+const SELECT = /^(?:-t|--testNamePattern|-k|--skip|-run|-skip|--?test\.(?:run|skip))(?:=|$)/
+/** Go's long spelling; `--run` means something else to runners such as Vitest. */
+const GO_SELECT = /^--run(?:=|$)/
 
 
 const unquote = (token: string) => token.replace(/^['"]|['"]$/g, '')
@@ -63,6 +65,7 @@ export function narrows(segment: string, kind: string): boolean {
   const tokens = shellWords(segment).filter(Boolean)
   if (tokens.some(t => WEAKEN.test(t))) return true
   if (kind !== 'test') return false
+  if (tokens[0]?.split('/').at(-1) === 'go' && tokens.some(t => GO_SELECT.test(t))) return true
   if (tokens.some(t => SELECT.test(t))) return true
   return tokens.some(t => !t.startsWith('-') && (t.includes('::') || isTestPath(t.split('::')[0]!)))
 }

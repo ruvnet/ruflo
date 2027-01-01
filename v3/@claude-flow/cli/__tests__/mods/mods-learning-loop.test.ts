@@ -47,18 +47,25 @@ describe('verifier classification (pure)', () => {
     const cases: Array<[string, string]> = [
       ['npm test', 'test'], ['pnpm test', 'test'], ['yarn test', 'test'], ['npm run test:unit', 'test'],
       ['npm run build', 'build'], ['pnpm -r build', 'build'], ['pnpm --filter @x/y test', 'test'],
+      ['pnpm --filter=cli test', 'test'], ['npx -y vitest run', 'test'], ['npx --yes jest', 'test'], ['npx --no-install mocha', 'test'],
+      ['npx --no ava', 'test'], ['npx --offline playwright test', 'test'], ['npx --prefer-offline tsc --noEmit', 'typecheck'],
+      ['npx -q eslint .', 'lint'], ['npx --quiet vitest run', 'test'], ['npx -y tsc --noEmit', 'typecheck'],
       ['npx vitest run __tests__/a.test.ts', 'test'], ['npx tsc --noEmit', 'typecheck'], ['cargo test --workspace', 'test'],
       ['cargo build --release', 'build'], ['cargo clippy -- -D warnings', 'lint'], ['go test ./...', 'test'],
       ['python -m pytest -q', 'test'], ['pytest tests/', 'test'], ['dotnet test', 'test'], ['make test', 'test'],
-      ['cd v3 && npm test', 'test'], ['CI=1 npx vitest run', 'test'], ['npm test 2>&1', 'test'],
-      ['npm run build && npm test', 'test'], ['export NODE_ENV=test && npm test', 'test'],
+      ['cd v3 && npm test', 'test'], ['CI=1 npx vitest run', 'test'], ['NODE_OPTIONS="--no-warnings --enable-source-maps" npm test', 'test'],
+      ["NODE_OPTIONS='--no-warnings --enable-source-maps' npm test", 'test'], ['npm test 2>&1', 'test'],
+      ['PYTEST_ADDOPTS=--collect-only pytest', 'test'], ['GOFLAGS=-run=TestX go test ./...', 'test'], ['MAKEFLAGS=-n make test', 'test'],
+      ['npm run build && npm test', 'test'], ['export NODE_ENV=test && npm test', 'test'], ['export NODE_OPTIONS="--no-warnings --enable-source-maps" && npm test', 'test'],
     ];
     for (const [cmd, kind] of cases) expect(classify(cmd)?.kind, cmd).toBe(kind);
   });
 
   it('refuses anything whose exit status could belong to something else', () => {
     for (const cmd of ['npm test || true', 'npm test | tail -5', 'npm test; echo done', 'npm test & sleep 1', 'echo $(npm test)', 'npm test\nexit 0',
-      'npm install', 'npm run deploy', 'git commit -m test', 'npm run build # && npm test', 'npm test # --help', 'echo npm test', 'rm -rf x && npm test', 'npm test && rm -rf dist', '`npm test`', 'ls', '']) {
+      'npm install', 'npm run deploy', 'git commit -m test', 'npm run build # && npm test', 'npm test # --help', 'echo npm test', 'rm -rf x && npm test', 'npm test && rm -rf dist', '`npm test`',
+      String.raw`X=\>x true npm test`, String.raw`PYTEST_ADDOPTS=--collect-only\ -q pytest`, String.raw`export PYTEST_ADDOPTS=--collect-only\ -q && pytest`,
+      String.raw`GOFLAGS=-run=TestX\ -v go test ./...`, String.raw`MAKEFLAGS=-n\ -k make test`, String.raw`X=\" true " npm test`, 'ls', '']) {
       expect(classify(cmd), cmd).toBeNull();
     }
     for (const bad of [undefined, null, 5, {}, 'x'.repeat(3000)]) expect(classify(bad)).toBeNull();
@@ -69,12 +76,17 @@ describe('verifier classification (pure)', () => {
       'npx jest --listTests', 'npx jest --showConfig', 'npx playwright test --list', 'pytest --collect-only', 'pytest --co -q',
       'python -m pytest --version', 'cargo test --no-run', 'cargo test -- --list', 'go test -list .', 'node --test --help',
       'npx tsc --help', 'npx eslint --print-config src/a.ts', 'cd v3 && npm test -- --help', 'npm run build && npm test --help',
-      'npx vitest list', 'pnpm exec vitest list src/', 'cargo nextest list', "npx jest '--listTests'", 'CI=1 npx jest --listTests', 'npm test -- --help=true',
+      'npx vitest list', 'npx --no-install vitest list', 'npx --yes jest --listTests', 'npx -y tsc --version',
+      'npx -p pkg vitest run', 'npx --help vitest run', 'pnpm exec vitest list src/', 'cargo nextest list', "npx jest '--listTests'", 'CI=1 npx jest --listTests', 'npm test -- --help=true',
+      'X="a npm test" false', "X='npm test'", 'X="unterminated npm test',
       "npx vitest 'list'", "cargo +stable nextest 'list'", 'npx jest \\--listTests',
       // Per-program forms: tsc/eslint/vitest/jest -v are a version, make -n/-q only print, go test -c only compiles.
       'npx tsc -v', 'npx tsc --listFilesOnly', 'npx tsc -b --dry', 'npx tsc --init', 'npx eslint --env-info', 'npx eslint -v',
       'npx vitest -v', 'npx jest -v', 'make test -n', 'make -nk test', 'make -q check', 'npm test --if-present', 'pnpm run test --if-present',
       'pytest --fixtures', 'python -m pytest --markers', 'go test -c ./...', 'go test -n ./...', 'dotnet test -t',
+      'PYTEST_ADDOPTS="--collect-only -q" pytest', 'GOFLAGS="-run=TestX -v" go test ./...', 'GOFLAGS=-run" -v" go test ./...', 'MAKEFLAGS="-n -k" make test',
+      'export PYTEST_ADDOPTS="--collect-only -q" && pytest', 'X=">x" true \'\\" npm test\'',
+      'go test -test.list Test ./...', 'go test --test.list=Test ./...',
       'npx tsc --ver\\\nsion' /* bash joins a backslash-newline with no space: this is --version */]) {
       expect(classify(cmd), cmd).toBeNull();
     }
@@ -84,7 +96,7 @@ describe('verifier classification (pure)', () => {
       'npx jest "\\--listTests"' /* bash keeps the backslash inside double quotes: jest gets a pattern, not the flag */,
       'npx jest --testNamePattern vitest list' /* "vitest list" is a pattern here, not the program */, 'pytest -v tests/', 'make test',
       'npx tsc --noEmit -p tsconfig.json', 'go test -v -count=1 ./...', 'dotnet test --logger trx', 'npx eslint --max-warnings 0 src',
-      'npx vitest run a\\ #b.test.ts' /* an escaped space keeps # inside the word: no comment */]) {
+      'npx vitest run a\\ #b.test.ts' /* an escaped space keeps # inside the word: no comment */, String.raw`X=C:\\tmp npm test`]) {
       expect(classify(cmd), cmd).not.toBeNull();
     }
   });
