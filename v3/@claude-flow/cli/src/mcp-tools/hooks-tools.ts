@@ -443,7 +443,7 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
 
       nativeVectorDb = db;
       routerBackend = 'native';
-      console.log(`[hooks] Semantic router initialized: native VectorDb (HNSW, 16k+ routes/s), embedder=${routerEmbedder}`);
+      console.error(`[hooks] Semantic router initialized: native VectorDb (HNSW, 16k+ routes/s), embedder=${routerEmbedder}`);
       return handle();
     }
   } catch (err) {
@@ -474,11 +474,11 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
     }
 
     routerBackend = 'pure-js';
-    console.log(`[hooks] Semantic router initialized: pure JS (cosine, 47k routes/s), embedder=${routerEmbedder}`);
+    console.error(`[hooks] Semantic router initialized: pure JS (cosine, 47k routes/s), embedder=${routerEmbedder}`);
   } catch {
     semanticRouter = null;
     routerBackend = 'none';
-    console.log('[hooks] Semantic router initialized: none (no backend available)');
+    console.error('[hooks] Semantic router initialized: none (no backend available)');
   }
 
   return handle();
