@@ -119,6 +119,43 @@ describe('task_assign validation', () => {
     expect(after.assignedTo).toEqual([]);
   });
 
+  it('refuses a failed task and leaves the agent idle', async () => {
+    const taskId = await create();
+    writeAgents({ worker: { ...idleWorker } });
+    await tool('task_update').handler({ taskId, status: 'failed', result: { reason: 'boom' } });
+    const before = await status(taskId);
+
+    const result = await assign(taskId, ['worker']);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Cannot assign a failed task');
+    expect(storedAgent('worker')).toMatchObject({ status: 'idle', currentTask: null, taskCount: 0 });
+    const after = await status(taskId);
+    expect(after.status).toBe('failed');
+    expect(after.assignedTo).toEqual([]);
+    expect(after.result).toEqual({ reason: 'boom' });
+    expect(after.completedAt).toBe(before.completedAt);
+  });
+
+  it('allows unassigning an agent already stuck on a failed task', async () => {
+    const taskId = await create();
+    writeAgents({ worker: { ...idleWorker, status: 'busy', currentTask: taskId } });
+    // Simulate a pre-existing failed task that still holds an assigned worker
+    const storePath = join(dir, '.claude-flow/tasks/store.json');
+    const store = JSON.parse(readFileSync(storePath, 'utf8'));
+    store.tasks[taskId].status = 'failed';
+    store.tasks[taskId].assignedTo = ['worker'];
+    writeFileSync(storePath, JSON.stringify(store));
+
+    const result = await tool('task_assign').handler({ taskId, unassign: true }) as AssignResult;
+
+    expect(result.success).toBeUndefined();
+    expect(result.status).toBe('failed');
+    expect(result.assignedTo).toEqual([]);
+    expect(storedAgent('worker')).toMatchObject({ status: 'idle', currentTask: null });
+    expect((await status(taskId)).assignedTo).toEqual([]);
+  });
+
   it('refuses to unassign a completed task', async () => {
     const taskId = await create();
     writeAgents({ worker: { ...idleWorker } });
@@ -198,6 +235,20 @@ describe('task_assign validation', () => {
     expect(result?.success).toBe(false);
     expect(result?.exitCode).toBe(1);
     expect(printError).toHaveBeenCalledWith(`Failed to assign task ${taskId}: Cannot assign a completed task`);
+    expect(output.printSuccess).not.toHaveBeenCalled();
+  });
+
+  it('task assign exits 1 and prints the refusal for a failed task', async () => {
+    const taskId = await create();
+    await tool('task_update').handler({ taskId, status: 'failed' });
+    const printError = vi.mocked(output.printError);
+    const ctx = { args: [taskId], flags: { agent: 'worker' }, cwd: dir, interactive: false } as unknown as CommandContext;
+
+    const result = await assignCommand.action!(ctx);
+
+    expect(result?.success).toBe(false);
+    expect(result?.exitCode).toBe(1);
+    expect(printError).toHaveBeenCalledWith(`Failed to assign task ${taskId}: Cannot assign a failed task`);
     expect(output.printSuccess).not.toHaveBeenCalled();
   });
 });
