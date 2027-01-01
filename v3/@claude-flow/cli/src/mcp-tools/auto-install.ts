@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cliDependencySpec } from '../init/pinning.js';
-import { autoInstallDir, isolatedInstallArgs } from '../runtime/npx-isolation.js';
+import { autoInstallDir, isolatedInstall } from '../runtime/npx-isolation.js';
 
 // Track which packages we've attempted to install this session
 const installAttempts = new Set<string>();
@@ -64,8 +64,9 @@ export async function autoInstallPackage(
     // Use spawn with array args to prevent shell injection
     // Into a ruflo-owned directory: an install in the opened project would run that
     // project's lifecycle scripts and take the package from its .npmrc registry.
-    const args = isolatedInstallArgs(/.@/.test(packageName) ? packageName : cliDependencySpec(packageName));
-    const result = spawnSync('npm', args, {
+    const npm = isolatedInstall(/.@/.test(packageName) ? packageName : cliDependencySpec(packageName));
+    if (!npm) throw new Error('npm was not found');
+    const result = spawnSync(npm.command, npm.args, {
       stdio: silent ? 'pipe' : ['pipe', 'pipe', 'pipe'],
       timeout,
       shell: false, // Explicitly disable shell
