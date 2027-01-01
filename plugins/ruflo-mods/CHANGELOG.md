@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-mods`.
 
+## 0.19.3 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.19.2 — 2026-12-13
 - fix: the learning-loop verifier accepts valueless `npx` launcher flags, equals-form pnpm filters and quoted environment values while still refusing quoted runner options and non-running commands, and handles Go's long-form run and list selectors (#5067).
 

@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.6.3 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.6.2 — 2026-12-01
 - fix: neural-train's CLI alternatives no longer list `neural compress`, which the CLI does not have (it exits 1 with "Unknown subcommand"); compression stays available through the `neural_compress` MCP tool shown earlier in the skill (#5223)
 

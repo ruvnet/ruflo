@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.1.5 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.1.4 — 2026-11-30
 - fix: Codex no longer prints `unknown field 'modules'` for this plugin on every start (#3688). A `.codex-plugin/plugin.json` points Codex at `hooks/codex-hooks.json`, an explicit no-op: Project Anatole needs Claude Code's function hooks, so its rules do not run on Codex, as before. Claude Code is unchanged.
 

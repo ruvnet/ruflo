@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.3 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.4.2 — 2026-12-30
 - fix: Pin the federation examples to 1.0.8 and keep the coordinator’s memory and hook commands on `@claude-flow/cli@latest`. Document the commands and status fields available in the pinned runtime (#5422).
 

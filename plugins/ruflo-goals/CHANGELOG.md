@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.9 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
 ## 0.4.8 — 2026-12-31
 - fix: `deep-research` presents the report and asks you to accept it before storing findings or patterns, and the `deep-researcher` agent records the task outcome only after you accept (#5441, thanks @sx4im)
 
