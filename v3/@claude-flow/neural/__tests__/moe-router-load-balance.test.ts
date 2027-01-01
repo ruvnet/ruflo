@@ -25,10 +25,38 @@
  * after any save/load cycle at the default topK=2.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// ESM-compatible mock of the 'fs' specifier moe-router.ts itself imports
+// from. Note: Vitest/Vite resolve 'node:fs' to this SAME mocked module, so
+// a plain `import ... from 'node:fs'` is not a safe "real" escape hatch
+// here (calling it from inside a mock implementation would recursively
+// re-enter this same mock). Instead, the factory below explicitly exports
+// the true originals under `__actual*` names, captured once via
+// importOriginal() before any mocking -- use those, not 'node:fs', when a
+// test needs to call through to the real implementation.
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return {
+    ...actual,
+    writeFileSync: vi.fn(actual.writeFileSync),
+    fsyncSync: vi.fn(actual.fsyncSync),
+    __actualWriteFileSync: actual.writeFileSync,
+    __actualFsyncSync: actual.fsyncSync,
+  };
+});
+
+import {
+  writeFileSync as mockedWriteFileSync,
+  fsyncSync as mockedFsyncSync,
+  // @ts-expect-error -- test-only extra export added by the vi.mock factory above
+  __actualWriteFileSync as actualWriteFileSync,
+  // @ts-expect-error -- test-only extra export added by the vi.mock factory above
+  __actualFsyncSync as actualFsyncSync,
+} from 'fs';
 import { MoERouter, INPUT_DIM, NUM_EXPERTS } from '../src/moe-router.js';
 
 // Fixed, deterministic embedding — small uniform magnitude keeps initial
@@ -193,6 +221,96 @@ describe('MoERouter load-balance gradient wiring', () => {
       // Before the fix: reconstructed totalRoutings=10 (should be 5) halved
       // every fraction, and thus halved this loss, on the very next route().
       expect(afterLoss).toBeCloseTo(beforeLoss, 5);
+    });
+
+    afterEach(() => {
+      vi.mocked(mockedWriteFileSync).mockRestore();
+      vi.mocked(mockedFsyncSync).mockRestore();
+    });
+
+    it('a save that fails mid-write leaves the previously-saved weights file untouched, not torn', async () => {
+      tmpDir = mkdtempSync(join(tmpdir(), 'moe-router-atomic-'));
+      const weightsPath = join(tmpDir, 'weights.json');
+
+      const router = new MoERouter({ enableNoise: false, topK: 2, weightsPath, autoSaveInterval: 0 });
+      router.route(fixedEmbedding());
+      expect(await router.saveWeights()).toBe(true);
+      const { readFileSync } = await import('node:fs');
+      const goodContent = readFileSync(weightsPath, 'utf-8');
+
+      // Change in-memory state so a 2nd save would actually differ on disk.
+      router.route(fixedEmbedding());
+
+      // Simulate a crash/IO failure partway through the *next* write: emit
+      // only half the intended bytes to whatever target saveWeights() wrote
+      // to, then throw. Pre-fix, that target is the live weightsPath itself
+      // (writeFileSync(weightsPath, data)) -- this directly corrupts it.
+      // Post-fix, saveWeights() writes to a same-directory temp file first
+      // (writeFileSync(fd, data) against the temp fd) -- the live file is
+      // never touched by a save that never reaches rename().
+      vi.mocked(mockedWriteFileSync).mockImplementationOnce(((target: unknown, data: unknown) => {
+        const str = typeof data === 'string' ? data : String(data);
+        const half = str.slice(0, Math.floor(str.length / 2));
+        (actualWriteFileSync as (t: unknown, d: unknown) => void)(target, half);
+        throw new Error('simulated crash mid-write');
+      }) as typeof actualWriteFileSync);
+
+      expect(await router.saveWeights()).toBe(false);
+
+      // Discriminating assertion: the live file must be byte-identical to
+      // the last successful save, never a half-written fragment of the
+      // failed 2nd save.
+      expect(readFileSync(weightsPath, 'utf-8')).toBe(goodContent);
+      expect(() => JSON.parse(readFileSync(weightsPath, 'utf-8'))).not.toThrow();
+
+      // A failed save must not leave a stray temp file behind either.
+      const { readdirSync } = await import('node:fs');
+      const leftovers = readdirSync(tmpDir).filter((f) => f.includes('.tmp.'));
+      expect(leftovers).toHaveLength(0);
+    });
+
+    it('control: a save that fails mid-write still reports failure (no silent success)', async () => {
+      tmpDir = mkdtempSync(join(tmpdir(), 'moe-router-atomic-control-'));
+      const weightsPath = join(tmpDir, 'weights.json');
+
+      const router = new MoERouter({ enableNoise: false, topK: 2, weightsPath, autoSaveInterval: 0 });
+      router.route(fixedEmbedding());
+
+      vi.mocked(mockedWriteFileSync).mockImplementationOnce((() => {
+        throw new Error('simulated crash mid-write');
+      }) as typeof actualWriteFileSync);
+
+      expect(await router.saveWeights()).toBe(false);
+      expect(existsSync(weightsPath)).toBe(false);
+    });
+
+    it('a directory-fsync failure after a successful rename still reports success (post-critique fix: no false negative)', async () => {
+      tmpDir = mkdtempSync(join(tmpdir(), 'moe-router-dirfsync-'));
+      const weightsPath = join(tmpDir, 'weights.json');
+
+      const router = new MoERouter({ enableNoise: false, topK: 2, weightsPath, autoSaveInterval: 0 });
+      router.route(fixedEmbedding());
+
+      // fsyncSync is called twice per successful save: once for the temp
+      // file's fd, once for the directory's fd. Let the first call through
+      // (real file fsync succeeds) and fail only the second (directory) --
+      // tracked explicitly by call count rather than chained *Once mocks,
+      // so the assertion doesn't depend on queue-ordering semantics.
+      let fsyncCallCount = 0;
+      vi.mocked(mockedFsyncSync).mockImplementation((fd: number) => {
+        fsyncCallCount++;
+        if (fsyncCallCount === 1) return actualFsyncSync(fd);
+        throw new Error('simulated directory fsync failure');
+      });
+
+      const ok = await router.saveWeights();
+
+      // The rename already landed the new weights -- a directory-fsync
+      // failure afterward must not be reported as a save failure.
+      expect(ok).toBe(true);
+      const { readFileSync } = await import('node:fs');
+      const saved = JSON.parse(readFileSync(weightsPath, 'utf-8'));
+      expect(saved.stats.updateCount).toBeDefined();
     });
   });
 
