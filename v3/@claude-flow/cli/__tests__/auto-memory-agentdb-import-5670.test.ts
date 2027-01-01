@@ -48,10 +48,10 @@ console.log('Result:');
 console.log(JSON.stringify({ success: true, imported: 2, skipped: 0, namespace: 'claude-memories', skippedSecrets: [] }, null, 2));
 `;
 
-function project(source: string, cliExit = 0) {
+function project(source: string, cliExit = 0, name = 'project') {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'ruflo-5670-')));
   tempRoots.push(root);
-  const dir = join(root, 'project');
+  const dir = join(root, name);
   const home = join(root, 'home');
   write(join(dir, 'package.json'), JSON.stringify({ name: 'repro-5670', version: '1.0.0' }));
   const hook = join(dir, '.claude', 'helpers', 'auto-memory-hook.mjs');
@@ -62,8 +62,9 @@ function project(source: string, cliExit = 0) {
   const cli = join(dir, 'node_modules', '@claude-flow', 'cli');
   write(join(cli, 'package.json'), JSON.stringify({ name: '@claude-flow/cli', version: '9.9.9-stub', type: 'module' }));
   write(join(cli, 'bin', 'cli.js'), stubCli(cliExit));
-  // Claude Code keys the notes folder by the project path.
-  const key = dir.split('/').join('/').replace(/[/_:]/g, '-');
+  // Claude Code keys the notes folder by the project path: every character
+  // that is not a letter or digit becomes '-'.
+  const key = dir.replace(/[^a-zA-Z0-9]/g, '-');
   const notes = join(home, '.claude', 'projects', key, 'memory');
   write(join(notes, 'fact.md'), '---\nname: fact\n---\nThe deploy runs on Fridays.\n');
   const log = join(root, 'cli-calls.jsonl');
@@ -159,6 +160,41 @@ describe.each([['package copy', packageHook], ['dogfood copy', dogfoodHook]])('#
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('another import is running');
     expect(calls(p.log)).toHaveLength(0);
+  });
+
+  it('finds the notes of a project whose path holds a dot', () => {
+    const p = project(source, 0, 'first.last');
+    const r = run(p, 'import', { RUFLO_AUTO_MEMORY_AGENTDB: 'sync' });
+    expect(r.stdout).not.toContain('no notes for this project');
+    expect(calls(p.log)).toHaveLength(1);
+  });
+
+  it('re-embeds only the notes that changed since the last successful import', () => {
+    const p = project(source);
+    const other = join(p.notes, 'other.md');
+    fs.writeFileSync(other, '---\nname: other\n---\nReleases are cut on Mondays.\n');
+    run(p, 'import', { RUFLO_AUTO_MEMORY_AGENTDB: 'sync' });
+    expect(JSON.parse(calls(p.log)[0].argv[5]).excludeFiles).toBeUndefined();
+
+    fs.writeFileSync(join(p.notes, 'fact.md'), '---\nname: fact\n---\nThe deploy runs on Thursdays now.\n');
+    run(p, 'import', { RUFLO_AUTO_MEMORY_AGENTDB: 'sync' });
+    expect(JSON.parse(calls(p.log)[1].argv[5])).toEqual({ projectPath: p.dir, excludeFiles: [other] });
+
+    // A forced run imports everything.
+    run(p, 'import-agentdb');
+    expect(JSON.parse(calls(p.log)[2].argv[5])).toEqual({ projectPath: p.dir });
+  });
+
+  it('a marker from an earlier format is not trusted: the notes are imported again', () => {
+    const p = project(source);
+    run(p, 'import', { RUFLO_AUTO_MEMORY_AGENTDB: 'sync' });
+    const marker = JSON.parse(fs.readFileSync(p.marker, 'utf8'));
+    delete marker.v;
+    fs.writeFileSync(p.marker, JSON.stringify(marker));
+    run(p, 'import', { RUFLO_AUTO_MEMORY_AGENTDB: 'sync' });
+    const c = calls(p.log);
+    expect(c).toHaveLength(2);
+    expect(JSON.parse(c[1].argv[5]).excludeFiles).toBeUndefined();
   });
 
   it('import-all passes allProjects to the tool', () => {
