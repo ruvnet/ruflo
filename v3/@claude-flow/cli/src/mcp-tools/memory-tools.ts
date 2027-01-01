@@ -751,6 +751,22 @@ export const memoryTools: MCPTool[] = [
       try {
         const result = await getEntry({ key, namespace, dbPath });
 
+        // #5662: a failed or refused read is not a missing key. Without this,
+        // a store that could not be read safely (e.g. active native WAL
+        // sidecar refusal from #2735) came back as a plain `found: false`
+        // miss with no error, indistinguishable from an absent key.
+        if (result.success === false) {
+          return {
+            success: false,
+            key,
+            namespace,
+            ...scopeInfo,
+            value: null,
+            found: false,
+            error: result.error || 'getEntry reported failure',
+          };
+        }
+
         if (result.found && result.entry) {
           // Try to parse JSON value
           let value: unknown = result.entry.content;
@@ -784,8 +800,10 @@ export const memoryTools: MCPTool[] = [
         };
       } catch (error) {
         return {
+          success: false,
           key,
           namespace,
+          ...scopeInfo,
           value: null,
           found: false,
           error: error instanceof Error ? error.message : 'Unknown error',
