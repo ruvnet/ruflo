@@ -1,0 +1,3218 @@
+{
+  "adr": "ADR-391",
+  "ts": "2026-12-07T14:16:17.935Z",
+  "corpusSha256": "b0c1923b2813b61907304dff56c53d199b709797bfb9600a7c1f496cf0c0bf04",
+  "node": "v24.22.3",
+  "host": "linux-x64",
+  "highConfidence": 0.7,
+  "gate": {
+    "F": {
+      "accuracyDeltaPts": 7.08,
+      "p95LatencyRegressionPct": 1.5,
+      "requiredDependencyAdded": false,
+      "passesAccuracy": true,
+      "passesLatency": true,
+      "passesDependency": true
+    }
+  },
+  "results": {
+    "A": {
+      "dev": {
+        "n": 84,
+        "accuracy": 0.2619,
+        "macroF1": 0.1996,
+        "wrongHighConfRate": 0.0833,
+        "trapAccuracy": 0.303
+      },
+      "test": {
+        "n": 113,
+        "accuracy": 0.2566,
+        "macroF1": 0.1775,
+        "wrongHighConfRate": 0.0796,
+        "trapAccuracy": 0.2903
+      },
+      "latencyMs": {
+        "cold": 33.65,
+        "p50": 1.112,
+        "p95": 1.838
+      },
+      "predictions": [
+        {
+          "id": "r001",
+          "ms": 33.65239299999999,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r002",
+          "ms": 0.7960560000000072,
+          "agent": "coder",
+          "confidence": 0.48,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r003",
+          "ms": 1.5768800000000027,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r004",
+          "ms": 0.9410040000000066,
+          "agent": "tester",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r005",
+          "ms": 0.9855210000000056,
+          "agent": "tester",
+          "confidence": 0.46,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r006",
+          "ms": 0.9714290000000005,
+          "agent": "tester",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r007",
+          "ms": 1.0982309999999984,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r008",
+          "ms": 1.1610749999999967,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r009",
+          "ms": 1.0490570000000048,
+          "agent": "swarm-specialist",
+          "confidence": 0.4,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r010",
+          "ms": 0.9611340000000013,
+          "agent": "tester",
+          "confidence": 0.56,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r011",
+          "ms": 1.0340539999999976,
+          "agent": "security-architect",
+          "confidence": 0.92,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r012",
+          "ms": 0.9278149999999954,
+          "agent": "tester",
+          "confidence": 0.46,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r013",
+          "ms": 0.34260500000000604,
+          "agent": "tester",
+          "confidence": 0.64,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r014",
+          "ms": 0.3123199999999997,
+          "agent": "swarm-specialist",
+          "confidence": 0.69,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r015",
+          "ms": 1.1756469999999979,
+          "agent": "performance-engineer",
+          "confidence": 0.4,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r016",
+          "ms": 1.0237580000000008,
+          "agent": "performance-engineer",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r017",
+          "ms": 0.9546050000000008,
+          "agent": "tester",
+          "confidence": 0.45,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r018",
+          "ms": 1.1686060000000111,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r019",
+          "ms": 0.8135929999999973,
+          "agent": "architect",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r020",
+          "ms": 0.9536830000000123,
+          "agent": "tester",
+          "confidence": 0.49,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r021",
+          "ms": 1.4582910000000027,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r022",
+          "ms": 1.0427169999999961,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r023",
+          "ms": 0.9379899999999992,
+          "agent": "memory-specialist",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r024",
+          "ms": 0.20244399999999985,
+          "agent": "architect",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r025",
+          "ms": 0.5158150000000035,
+          "agent": "memory-specialist",
+          "confidence": 0.57,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r026",
+          "ms": 1.0735340000000093,
+          "agent": "coder",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r027",
+          "ms": 0.9305679999999938,
+          "agent": "performance-engineer",
+          "confidence": 0.46,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r028",
+          "ms": 1.3629590000000036,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r029",
+          "ms": 1.1503190000000103,
+          "agent": "tester",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r030",
+          "ms": 1.1120109999999954,
+          "agent": "tester",
+          "confidence": 0.58,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r031",
+          "ms": 1.2681059999999889,
+          "agent": "coder",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r032",
+          "ms": 1.2342250000000092,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r033",
+          "ms": 1.7502009999999757,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r034",
+          "ms": 0.5081729999999993,
+          "agent": "architect",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r035",
+          "ms": 1.120193999999998,
+          "agent": "coder",
+          "confidence": 0.49,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r036",
+          "ms": 1.1427779999999927,
+          "agent": "security-architect",
+          "confidence": 0.92,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r037",
+          "ms": 1.6739660000000072,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r038",
+          "ms": 1.5973709999999812,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r039",
+          "ms": 2.186786000000012,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r040",
+          "ms": 1.851382000000001,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r041",
+          "ms": 0.9096069999999941,
+          "agent": "architect",
+          "confidence": 0.55,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r042",
+          "ms": 2.487558000000007,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r043",
+          "ms": 1.4010959999999955,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r044",
+          "ms": 1.0919110000000103,
+          "agent": "architect",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r045",
+          "ms": 1.7317819999999813,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r046",
+          "ms": 1.2283960000000036,
+          "agent": "performance-engineer",
+          "confidence": 0.49,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r047",
+          "ms": 1.0557260000000213,
+          "agent": "architect",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r048",
+          "ms": 0.8266520000000241,
+          "agent": "tester",
+          "confidence": 0.57,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r049",
+          "ms": 1.6627890000000036,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r050",
+          "ms": 1.160915000000017,
+          "agent": "tester",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r051",
+          "ms": 1.3639700000000232,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r052",
+          "ms": 1.0019949999999938,
+          "agent": "tester",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r053",
+          "ms": 1.17187100000001,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r054",
+          "ms": 0.5167169999999999,
+          "agent": "tester",
+          "confidence": 0.67,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r055",
+          "ms": 1.4626279999999952,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r056",
+          "ms": 1.2639489999999967,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r057",
+          "ms": 0.6497170000000096,
+          "agent": "architect",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r058",
+          "ms": 1.5183609999999987,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r059",
+          "ms": 0.3437360000000069,
+          "agent": "swarm-specialist",
+          "confidence": 0.47,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r060",
+          "ms": 1.1055510000000197,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r061",
+          "ms": 1.4131040000000041,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r062",
+          "ms": 0.7103170000000034,
+          "agent": "tester",
+          "confidence": 0.6,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r063",
+          "ms": 0.8781789999999887,
+          "agent": "coder",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r064",
+          "ms": 0.5785700000000134,
+          "agent": "architect",
+          "confidence": 0.48,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r065",
+          "ms": 1.1488760000000013,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r066",
+          "ms": 1.3905699999999968,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r067",
+          "ms": 1.0124610000000018,
+          "agent": "tester",
+          "confidence": 0.48,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r068",
+          "ms": 1.021805999999998,
+          "agent": "tester",
+          "confidence": 0.4,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r069",
+          "ms": 1.628388000000001,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r070",
+          "ms": 1.3444709999999986,
+          "agent": "architect",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r071",
+          "ms": 1.5005150000000071,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r072",
+          "ms": 1.4901099999999872,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r073",
+          "ms": 0.6777480000000082,
+          "agent": "tester",
+          "confidence": 0.57,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r074",
+          "ms": 0.9992220000000032,
+          "agent": "memory-specialist",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r075",
+          "ms": 1.7938159999999925,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r076",
+          "ms": 1.3859830000000102,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r077",
+          "ms": 1.5420370000000219,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r078",
+          "ms": 0.8770680000000084,
+          "agent": "tester",
+          "confidence": 0.54,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r079",
+          "ms": 1.376768999999996,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r080",
+          "ms": 1.766715000000005,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r081",
+          "ms": 0.3435670000000073,
+          "agent": "coder",
+          "confidence": 0.56,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r082",
+          "ms": 0.9776699999999892,
+          "agent": "tester",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r083",
+          "ms": 0.5834360000000061,
+          "agent": "tester",
+          "confidence": 0.75,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r084",
+          "ms": 1.2712300000000027,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r085",
+          "ms": 0.8965469999999982,
+          "agent": "tester",
+          "confidence": 0.54,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r086",
+          "ms": 1.4144159999999886,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r087",
+          "ms": 1.838183000000015,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r088",
+          "ms": 0.6489849999999819,
+          "agent": "tester",
+          "confidence": 0.68,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r089",
+          "ms": 1.5983619999999803,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r090",
+          "ms": 0.19242900000000418,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r091",
+          "ms": 0.81126900000001,
+          "agent": "tester",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r092",
+          "ms": 1.055496000000005,
+          "agent": "tester",
+          "confidence": 0.62,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r093",
+          "ms": 1.6106709999999964,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r094",
+          "ms": 1.4567289999999957,
+          "agent": "performance-engineer",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r095",
+          "ms": 0.946944000000002,
+          "agent": "memory-specialist",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r096",
+          "ms": 1.0515000000000043,
+          "agent": "tester",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r097",
+          "ms": 0.3125400000000127,
+          "agent": "memory-specialist",
+          "confidence": 0.65,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r098",
+          "ms": 0.7497970000000009,
+          "agent": "architect",
+          "confidence": 0.62,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r099",
+          "ms": 0.8270930000000192,
+          "agent": "tester",
+          "confidence": 0.49,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r100",
+          "ms": 1.0555370000000153,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r101",
+          "ms": 1.2491569999999967,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r102",
+          "ms": 1.608095999999989,
+          "agent": "security-architect",
+          "confidence": 0.92,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r103",
+          "ms": 1.562517999999983,
+          "agent": "tester",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r104",
+          "ms": 0.5876729999999952,
+          "agent": "tester",
+          "confidence": 0.61,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r105",
+          "ms": 0.5704869999999858,
+          "agent": "architect",
+          "confidence": 0.75,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r106",
+          "ms": 0.2052889999999934,
+          "agent": "devops",
+          "confidence": 0.51,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r107",
+          "ms": 1.7964589999999987,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r108",
+          "ms": 1.0878350000000125,
+          "agent": "performance-engineer",
+          "confidence": 0.42,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r109",
+          "ms": 1.4340950000000134,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r110",
+          "ms": 0.7392210000000148,
+          "agent": "tester",
+          "confidence": 0.67,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r111",
+          "ms": 1.1161769999999933,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r112",
+          "ms": 1.3671939999999836,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r113",
+          "ms": 1.9174320000000193,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r114",
+          "ms": 1.5596840000000043,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r115",
+          "ms": 1.0833179999999913,
+          "agent": "performance-engineer",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r116",
+          "ms": 0.4063199999999938,
+          "agent": "security-architect",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r117",
+          "ms": 1.449639000000019,
+          "agent": "architect",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r118",
+          "ms": 0.8216850000000022,
+          "agent": "architect",
+          "confidence": 0.46,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r119",
+          "ms": 1.832915000000014,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r120",
+          "ms": 2.0979829999999993,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r121",
+          "ms": 1.3538350000000037,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r122",
+          "ms": 1.0890459999999962,
+          "agent": "tester",
+          "confidence": 0.47,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r123",
+          "ms": 1.2954560000000015,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r124",
+          "ms": 0.7465820000000178,
+          "agent": "tester",
+          "confidence": 0.53,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r125",
+          "ms": 1.046211999999997,
+          "agent": "devops",
+          "confidence": 0.54,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r126",
+          "ms": 1.910301000000004,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r127",
+          "ms": 0.7865819999999815,
+          "agent": "architect",
+          "confidence": 0.45,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r128",
+          "ms": 1.181385000000006,
+          "agent": "devops",
+          "confidence": 0.48,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r129",
+          "ms": 1.3145560000000103,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r130",
+          "ms": 0.4716380000000129,
+          "agent": "performance-engineer",
+          "confidence": 0.79,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r131",
+          "ms": 2.050511,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r132",
+          "ms": 1.3754260000000045,
+          "agent": "tester",
+          "confidence": 0.48,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r133",
+          "ms": 0.8204029999999989,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r134",
+          "ms": 1.5768699999999853,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r135",
+          "ms": 1.4030380000000093,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r136",
+          "ms": 1.1082150000000013,
+          "agent": "devops",
+          "confidence": 0.42,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r137",
+          "ms": 1.4376699999999971,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r138",
+          "ms": 1.2851820000000203,
+          "agent": "swarm-specialist",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r139",
+          "ms": 0.7961169999999811,
+          "agent": "tester",
+          "confidence": 0.65,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r140",
+          "ms": 1.5425879999999665,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r141",
+          "ms": 0.8177689999999984,
+          "agent": "tester",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r142",
+          "ms": 1.645733000000007,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r143",
+          "ms": 0.5314690000000155,
+          "agent": "architect",
+          "confidence": 0.64,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r144",
+          "ms": 0.9510290000000055,
+          "agent": "tester",
+          "confidence": 0.55,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r145",
+          "ms": 0.8604530000000068,
+          "agent": "architect",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r146",
+          "ms": 1.4445709999999963,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r147",
+          "ms": 1.3353070000000002,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r148",
+          "ms": 0.20258400000000165,
+          "agent": "devops",
+          "confidence": 0.6,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r149",
+          "ms": 1.2169480000000021,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r150",
+          "ms": 1.7314419999999586,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r151",
+          "ms": 1.2710700000000088,
+          "agent": "tester",
+          "confidence": 0.4,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r152",
+          "ms": 0.9707080000000019,
+          "agent": "tester",
+          "confidence": 0.48,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r153",
+          "ms": 1.2960879999999975,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r154",
+          "ms": 1.0711399999999571,
+          "agent": "architect",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r155",
+          "ms": 1.7776819999999702,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r156",
+          "ms": 1.9417480000000182,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r157",
+          "ms": 2.6948399999999992,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r158",
+          "ms": 1.3894490000000133,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r159",
+          "ms": 1.2992820000000052,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r160",
+          "ms": 0.9925110000000359,
+          "agent": "swarm-specialist",
+          "confidence": 0.45,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r161",
+          "ms": 1.411991999999998,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r162",
+          "ms": 0.9770879999999806,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r163",
+          "ms": 0.3835960000000114,
+          "agent": "tester",
+          "confidence": 0.77,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r164",
+          "ms": 0.9358059999999568,
+          "agent": "performance-engineer",
+          "confidence": 0.47,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r165",
+          "ms": 0.8536129999999957,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r166",
+          "ms": 1.188256000000024,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r167",
+          "ms": 0.9370680000000107,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r168",
+          "ms": 0.824408999999946,
+          "agent": "tester",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r169",
+          "ms": 0.6524110000000292,
+          "agent": "tester",
+          "confidence": 0.62,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r170",
+          "ms": 0.856506999999965,
+          "agent": "tester",
+          "confidence": 0.61,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r171",
+          "ms": 0.7507380000000126,
+          "agent": "architect",
+          "confidence": 0.65,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r172",
+          "ms": 1.246103000000005,
+          "agent": "tester",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r173",
+          "ms": 1.558161000000041,
+          "agent": "devops",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r174",
+          "ms": 1.1224569999999972,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r175",
+          "ms": 1.5488379999999893,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r176",
+          "ms": 0.845880999999963,
+          "agent": "memory-specialist",
+          "confidence": 0.54,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r177",
+          "ms": 0.9042789999999741,
+          "agent": "devops",
+          "confidence": 0.44,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r178",
+          "ms": 0.9528119999999944,
+          "agent": "memory-specialist",
+          "confidence": 0.51,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r179",
+          "ms": 1.7082580000000007,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r180",
+          "ms": 0.696467000000041,
+          "agent": "memory-specialist",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r181",
+          "ms": 1.422918999999979,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r182",
+          "ms": 0.6251290000000154,
+          "agent": "tester",
+          "confidence": 0.65,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r183",
+          "ms": 1.286373000000026,
+          "agent": "devops",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r184",
+          "ms": 1.0419650000000047,
+          "agent": "memory-specialist",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r185",
+          "ms": 1.1820260000000076,
+          "agent": "security-architect",
+          "confidence": 0.4,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r186",
+          "ms": 1.494355999999982,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r187",
+          "ms": 1.1206740000000082,
+          "agent": "architect",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r188",
+          "ms": 0.5815330000000358,
+          "agent": "memory-specialist",
+          "confidence": 0.55,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r189",
+          "ms": 0.7935429999999997,
+          "agent": "performance-engineer",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r190",
+          "ms": 1.3569689999999923,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r191",
+          "ms": 0.8186300000000415,
+          "agent": "tester",
+          "confidence": 0.45,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r192",
+          "ms": 0.9597830000000158,
+          "agent": "architect",
+          "confidence": 0.42,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r193",
+          "ms": 0.15337099999999282,
+          "agent": "devops",
+          "confidence": 0.56,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r194",
+          "ms": 0.814454000000012,
+          "agent": "tester",
+          "confidence": 0.59,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r195",
+          "ms": 1.6033600000000092,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r196",
+          "ms": 1.381797000000006,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r197",
+          "ms": 1.5153080000000045,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        }
+      ]
+    },
+    "F": {
+      "dev": {
+        "n": 84,
+        "accuracy": 0.3095,
+        "macroF1": 0.2648,
+        "wrongHighConfRate": 0.0952,
+        "trapAccuracy": 0.3636
+      },
+      "test": {
+        "n": 113,
+        "accuracy": 0.3274,
+        "macroF1": 0.2759,
+        "wrongHighConfRate": 0.115,
+        "trapAccuracy": 0.2903
+      },
+      "latencyMs": {
+        "cold": 31.55,
+        "p50": 1.113,
+        "p95": 1.866
+      },
+      "predictions": [
+        {
+          "id": "r001",
+          "ms": 31.553979999999996,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r002",
+          "ms": 2.6320359999999994,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r003",
+          "ms": 1.32570299999999,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r004",
+          "ms": 1.218311,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r005",
+          "ms": 1.035585999999995,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r006",
+          "ms": 1.1391519999999957,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r007",
+          "ms": 1.0050400000000081,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r008",
+          "ms": 1.1628979999999984,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r009",
+          "ms": 1.3431489999999968,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r010",
+          "ms": 1.8662040000000104,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r011",
+          "ms": 1.141085000000004,
+          "agent": "security-architect",
+          "confidence": 0.92,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r012",
+          "ms": 1.0242900000000077,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r013",
+          "ms": 0.3820040000000091,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r014",
+          "ms": 0.6002019999999959,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r015",
+          "ms": 1.1248199999999997,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r016",
+          "ms": 1.0711399999999998,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r017",
+          "ms": 0.9253000000000071,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r018",
+          "ms": 1.1078949999999992,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r019",
+          "ms": 1.7377209999999934,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r020",
+          "ms": 1.0971689999999938,
+          "agent": "performance-engineer",
+          "confidence": 0.42,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r021",
+          "ms": 1.1126019999999954,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r022",
+          "ms": 1.0547049999999984,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r023",
+          "ms": 0.8555459999999897,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r024",
+          "ms": 0.5641880000000015,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r025",
+          "ms": 0.6494460000000117,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r026",
+          "ms": 1.0181199999999961,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r027",
+          "ms": 0.9516810000000078,
+          "agent": "architect",
+          "confidence": 0.45,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r028",
+          "ms": 1.1505689999999902,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r029",
+          "ms": 1.048074999999983,
+          "agent": "architect",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r030",
+          "ms": 0.8818150000000173,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r031",
+          "ms": 1.3751869999999826,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r032",
+          "ms": 1.2865429999999947,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r033",
+          "ms": 1.7645510000000115,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r034",
+          "ms": 1.0135239999999897,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r035",
+          "ms": 1.0208940000000268,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r036",
+          "ms": 1.2227969999999857,
+          "agent": "security-architect",
+          "confidence": 0.92,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r037",
+          "ms": 1.7726940000000013,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r038",
+          "ms": 1.7507910000000209,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r039",
+          "ms": 2.0458050000000014,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r040",
+          "ms": 1.9733250000000169,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r041",
+          "ms": 0.7845790000000079,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r042",
+          "ms": 2.0780520000000138,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r043",
+          "ms": 1.7526440000000036,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r044",
+          "ms": 1.4982519999999795,
+          "agent": "architect",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r045",
+          "ms": 4.586082000000005,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r046",
+          "ms": 1.0701380000000142,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r047",
+          "ms": 3.1023329999999874,
+          "agent": "architect",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r048",
+          "ms": 0.8969979999999964,
+          "agent": "memory-specialist",
+          "confidence": 0.55,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r049",
+          "ms": 1.1651209999999992,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r050",
+          "ms": 1.0563680000000204,
+          "agent": "tester",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r051",
+          "ms": 1.2709900000000118,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r052",
+          "ms": 0.9905590000000188,
+          "agent": "tester",
+          "confidence": 0.52,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r053",
+          "ms": 1.1449200000000133,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r054",
+          "ms": 0.5463809999999967,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r055",
+          "ms": 1.461777000000012,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r056",
+          "ms": 1.4298290000000122,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r057",
+          "ms": 0.8524209999999925,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r058",
+          "ms": 1.5063140000000033,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r059",
+          "ms": 0.6490349999999978,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r060",
+          "ms": 1.1165280000000166,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r061",
+          "ms": 1.393034,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r062",
+          "ms": 0.7461810000000071,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r063",
+          "ms": 0.966101999999978,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r064",
+          "ms": 0.6064709999999991,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r065",
+          "ms": 1.1706590000000006,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r066",
+          "ms": 1.385643000000016,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r067",
+          "ms": 1.093763999999993,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r068",
+          "ms": 1.0589009999999917,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r069",
+          "ms": 1.5188619999999844,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r070",
+          "ms": 1.2114699999999914,
+          "agent": "architect",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r071",
+          "ms": 1.5121929999999963,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r072",
+          "ms": 1.970089999999999,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r073",
+          "ms": 0.8261319999999728,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r074",
+          "ms": 1.5457629999999938,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r075",
+          "ms": 1.6744270000000085,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r076",
+          "ms": 1.412903,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r077",
+          "ms": 1.5167590000000075,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r078",
+          "ms": 0.8380499999999813,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r079",
+          "ms": 1.1437689999999918,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r080",
+          "ms": 1.8006770000000074,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r081",
+          "ms": 0.42043200000000525,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r082",
+          "ms": 0.9017750000000149,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r083",
+          "ms": 0.531659000000019,
+          "agent": "tester",
+          "confidence": 0.75,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r084",
+          "ms": 1.3476249999999936,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r085",
+          "ms": 0.8500980000000027,
+          "agent": "security-architect",
+          "confidence": 0.47,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r086",
+          "ms": 1.3685669999999845,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r087",
+          "ms": 1.4899890000000084,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r088",
+          "ms": 0.6656700000000058,
+          "agent": "tester",
+          "confidence": 0.68,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r089",
+          "ms": 1.3762380000000007,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r090",
+          "ms": 0.17225899999999683,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r091",
+          "ms": 0.6555150000000083,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r092",
+          "ms": 1.0297879999999964,
+          "agent": "memory-specialist",
+          "confidence": 0.53,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r093",
+          "ms": 1.6169299999999964,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r094",
+          "ms": 1.5420469999999966,
+          "agent": "performance-engineer",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r095",
+          "ms": 0.8481339999999875,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r096",
+          "ms": 1.086703,
+          "agent": "tester",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r097",
+          "ms": 0.3439070000000015,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r098",
+          "ms": 0.646300999999994,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r099",
+          "ms": 0.9178090000000054,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r100",
+          "ms": 1.0782900000000097,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r101",
+          "ms": 1.377440000000007,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r102",
+          "ms": 1.5880459999999914,
+          "agent": "security-architect",
+          "confidence": 0.92,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r103",
+          "ms": 1.145682000000022,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r104",
+          "ms": 0.7300970000000007,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r105",
+          "ms": 0.4976779999999792,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r106",
+          "ms": 0.20925399999998717,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r107",
+          "ms": 1.6468050000000005,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r108",
+          "ms": 0.8432669999999973,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r109",
+          "ms": 1.4727129999999988,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r110",
+          "ms": 0.7515700000000152,
+          "agent": "tester",
+          "confidence": 0.67,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r111",
+          "ms": 1.1038389999999936,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r112",
+          "ms": 1.363398999999987,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r113",
+          "ms": 1.7363790000000279,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r114",
+          "ms": 1.5115410000000224,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r115",
+          "ms": 1.1337039999999945,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r116",
+          "ms": 0.2747929999999883,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r117",
+          "ms": 1.280684000000008,
+          "agent": "architect",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r118",
+          "ms": 0.7758660000000077,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r119",
+          "ms": 1.3653920000000141,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r120",
+          "ms": 2.0610580000000027,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r121",
+          "ms": 1.246294000000006,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r122",
+          "ms": 1.0749459999999829,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r123",
+          "ms": 1.2375399999999956,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r124",
+          "ms": 0.6574279999999817,
+          "agent": "tester",
+          "confidence": 0.53,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r125",
+          "ms": 1.090769999999992,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r126",
+          "ms": 1.6992139999999836,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r127",
+          "ms": 0.7394309999999962,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r128",
+          "ms": 1.0308189999999797,
+          "agent": "performance-engineer",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r129",
+          "ms": 1.2962379999999882,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r130",
+          "ms": 0.41811799999999266,
+          "agent": "performance-engineer",
+          "confidence": 0.79,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r131",
+          "ms": 1.6394339999999943,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r132",
+          "ms": 1.0770980000000066,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r133",
+          "ms": 0.8815050000000042,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r134",
+          "ms": 1.4903699999999844,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r135",
+          "ms": 1.0618959999999902,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r136",
+          "ms": 1.1696079999999824,
+          "agent": "tester",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r137",
+          "ms": 1.4091680000000224,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r138",
+          "ms": 1.1106690000000299,
+          "agent": "swarm-specialist",
+          "confidence": 0.5,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r139",
+          "ms": 1.1985109999999963,
+          "agent": "tester",
+          "confidence": 0.65,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r140",
+          "ms": 1.2978499999999826,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r141",
+          "ms": 0.7608339999999885,
+          "agent": "architect",
+          "confidence": 0.43,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r142",
+          "ms": 1.6125630000000228,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r143",
+          "ms": 0.5713890000000106,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r144",
+          "ms": 1.2375599999999736,
+          "agent": "tester",
+          "confidence": 0.55,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r145",
+          "ms": 0.9235879999999952,
+          "agent": "coder",
+          "confidence": 0.41,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r146",
+          "ms": 1.3594040000000405,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r147",
+          "ms": 1.318871999999999,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r148",
+          "ms": 0.2109879999999862,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r149",
+          "ms": 1.068916999999999,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r150",
+          "ms": 1.6871360000000095,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r151",
+          "ms": 1.2208739999999807,
+          "agent": "tester",
+          "confidence": 0.4,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r152",
+          "ms": 0.9612149999999815,
+          "agent": "performance-engineer",
+          "confidence": 0.45,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r153",
+          "ms": 1.2974489999999719,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r154",
+          "ms": 1.0659519999999816,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r155",
+          "ms": 1.4052619999999933,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r156",
+          "ms": 1.7927940000000149,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r157",
+          "ms": 2.352735999999993,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r158",
+          "ms": 1.2590920000000096,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r159",
+          "ms": 1.490319999999997,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r160",
+          "ms": 1.0116409999999973,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r161",
+          "ms": 1.3486970000000156,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r162",
+          "ms": 0.977628999999979,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r163",
+          "ms": 0.3614329999999768,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r164",
+          "ms": 0.9221860000000106,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r165",
+          "ms": 0.7178789999999822,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r166",
+          "ms": 1.0483659999999873,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r167",
+          "ms": 0.9391720000000419,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r168",
+          "ms": 0.8238980000000424,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r169",
+          "ms": 0.6377989999999727,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r170",
+          "ms": 0.6982489999999757,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r171",
+          "ms": 0.6926510000000121,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r172",
+          "ms": 1.1926920000000223,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r173",
+          "ms": 1.3304790000000253,
+          "agent": "devops",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r174",
+          "ms": 1.086202999999955,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r175",
+          "ms": 1.589557999999954,
+          "agent": "coder",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r176",
+          "ms": 0.7238679999999817,
+          "agent": "coder",
+          "confidence": 0.49,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r177",
+          "ms": 0.8682850000000144,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r178",
+          "ms": 0.9268220000000156,
+          "agent": "memory-specialist",
+          "confidence": 0.51,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r179",
+          "ms": 1.6441510000000221,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r180",
+          "ms": 0.7173179999999775,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r181",
+          "ms": 1.3532839999999737,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r182",
+          "ms": 0.6531209999999987,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r183",
+          "ms": 1.2818759999999543,
+          "agent": "devops",
+          "confidence": 0.85,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r184",
+          "ms": 1.0423769999999877,
+          "agent": "swarm-specialist",
+          "confidence": 0.9,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r185",
+          "ms": 1.3137540000000172,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r186",
+          "ms": 1.4268339999999853,
+          "agent": "tester",
+          "confidence": 0.95,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r187",
+          "ms": 1.0849309999999832,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r188",
+          "ms": 0.6019550000000322,
+          "agent": "memory-specialist",
+          "confidence": 0.55,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r189",
+          "ms": 0.7521899999999846,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r190",
+          "ms": 1.1458920000000035,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r191",
+          "ms": 0.7897259999999733,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r192",
+          "ms": 0.9628070000000548,
+          "agent": "coder",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r193",
+          "ms": 0.1788689999999633,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r194",
+          "ms": 0.7556060000000002,
+          "agent": "tester",
+          "confidence": 0.59,
+          "embedder": "hash",
+          "method": "semantic-native"
+        },
+        {
+          "id": "r195",
+          "ms": 1.3994430000000193,
+          "agent": "memory-specialist",
+          "confidence": 0.88,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r196",
+          "ms": 1.287806000000046,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        },
+        {
+          "id": "r197",
+          "ms": 1.3616660000000138,
+          "agent": "coder",
+          "confidence": 0.3,
+          "embedder": "hash",
+          "method": "keyword"
+        }
+      ]
+    }
+  }
+}
