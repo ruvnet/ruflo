@@ -57,6 +57,19 @@ describe('sync-mod-screen', () => {
     expect(run('--check').status).toBe(0);
   });
 
+  it('checks and repairs the CLI copy outside plugins/ (#5671)', () => {
+    const cli = join(root, 'v3', '@claude-flow', 'cli', 'src', 'mcp-tools', 'secret-screen.ts');
+    mkdirSync(join(cli, '..'), { recursive: true });
+    const src = readFileSync(join(repo, 'v3', '@claude-flow', 'cli', 'src', 'mcp-tools', 'secret-screen.ts'), 'utf8');
+    writeFileSync(cli, src.replace("['jwt',", "['jwt2',"));
+    const bad = run('--check');
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('@claude-flow/cli');
+    expect(run().status).toBe(0);
+    expect(readFileSync(cli, 'utf8')).toBe(src);
+    expect(run('--check').stdout).toContain('screen.ts: 3 copies match');
+  });
+
   it('keeps per-plugin additions outside the markers when it rewrites', () => {
     const src = readFileSync(copy('ruflo-music'), 'utf8');
     writeFileSync(copy('ruflo-music'), src.replace("['jwt',", "['jwt2',"));
