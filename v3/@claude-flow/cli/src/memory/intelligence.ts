@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { resolveTrainingBackend } from '../ruvector/lora-adapter.js';
 import { getProjectCwd } from '../mcp-tools/types.js';
+import { isRufloProject } from '../services/project-root.js';
 import { withStatsFileLock } from './stats-file-lock.js';
 
 // ============================================================================
@@ -37,8 +38,11 @@ function getDataDir(): string {
   const localDir = join(cwd, '.claude-flow', 'neural');
   const homeDir = join(homedir(), '.claude-flow', 'neural');
 
-  // Prefer local directory if .claude-flow exists
-  if (existsSync(join(cwd, '.claude-flow'))) {
+  // Prefer local directory if .claude-flow exists, or if the resolved root is
+  // a Ruflo project that has not created .claude-flow yet (e.g. a fresh clone
+  // with .claude/settings.json committed). Otherwise unrelated projects share
+  // ~/.claude-flow/neural.
+  if (existsSync(join(cwd, '.claude-flow')) || isRufloProject(cwd)) {
     return localDir;
   }
 
