@@ -183,6 +183,11 @@ console.log(similar.map(p => p.type));
 
 An existing `AgentDB` instance also works: `createAIDefence({ enableLearning: true, vectorStore: new AgentDB({ dbPath: './security.db' }) })` wraps it with the same adapter. Pattern values are held in process; AgentDB indexes their vectors.
 
+### Enforcement Mode & Detection Scope
+
+- **Advisory by default**: `detect()`, `quickScan()`, `isSafe()`, and `checkThreats()` classify inputs and return `{ safe, threats }` (or a boolean) without automatically throwing or blocking execution. Callers decide how to enforce detections; when using AgentDB's injection guard integration, set `AGENTDB_INJECTION_GUARD=block` to enforce blocking rather than advisory logging.
+- **Layered defense**: Built-in regexes and AIMDS pattern packs provide fast, sub-millisecond first-pass screening (English plus Western European instruction-override packs). They do not catch every paraphrase, uncovered language, or multi-turn split attack on public prompt-injection corpora, so combine `@claude-flow/aidefence` with downstream authorization, tool-use, and output guardrails rather than relying on it as a sole defense.
+
 ---
 
 ## API Reference
