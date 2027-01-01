@@ -228,12 +228,13 @@ export function _resetMemoryRootCache(): void {
  *                                  config / default cwd/.swarm
  */
 export function resolveDbPath(cliFlag?: string): string {
-  if (cliFlag && cliFlag.trim().length > 0) {
-    return path.resolve(cliFlag);
+  const trimmedFlag = cliFlag?.trim();
+  if (trimmedFlag) {
+    return trimmedFlag === ':memory:' ? ':memory:' : path.resolve(trimmedFlag);
   }
-  const envDb = process.env.CLAUDE_FLOW_DB_PATH;
-  if (envDb && envDb.trim().length > 0) {
-    return path.resolve(envDb);
+  const trimmedEnv = process.env.CLAUDE_FLOW_DB_PATH?.trim();
+  if (trimmedEnv) {
+    return trimmedEnv === ':memory:' ? ':memory:' : path.resolve(trimmedEnv);
   }
   return path.join(getMemoryRoot(), 'memory.db');
 }
@@ -2227,8 +2228,7 @@ export async function checkMemoryInitialization(dbPath?: string): Promise<{
   };
   tables?: string[];
 }> {
-  const swarmDir = getMemoryRoot();
-  const path_ = dbPath || path.join(swarmDir, 'memory.db');
+  const path_ = resolveDbPath(dbPath);
 
   if (!fs.existsSync(path_)) {
     return { initialized: false };
@@ -3314,10 +3314,9 @@ export async function storeEntry(options: {
       if (bridgeResult.rawEmbedding && bridgeResult.success) {
         const ns = options.namespace || 'default';
         if (options.dbPath === undefined) {
-          // Upsert/resurrection may allocate a new row id. Invalidate any
-          // stale vector in the default in-process HNSW cache without replaying
-          // the primary SQL write into the default AgentDB store.
-          removeHNSWEntriesByKey(options.key, ns);
+          if (isDefaultMemoryDbPath(resolveDbPath())) {
+            removeHNSWEntriesByKey(options.key, ns);
+          }
         } else if (isDefaultMemoryDbPath(options.dbPath)) {
           removeHNSWEntriesByKey(options.key, ns);
           const mirrorDbPath = typeof bridge.siblingAgentDbPath === 'function'
@@ -3353,8 +3352,7 @@ export async function storeEntry(options: {
   } = options;
   const upsert = requestedUpsert && !options.appendOnly;
 
-  const swarmDir = getMemoryRoot();
-  const dbPath = customPath ? path.resolve(customPath) : path.join(swarmDir, 'memory.db');
+  const dbPath = resolveDbPath(customPath);
 
   try {
     if (!fs.existsSync(dbPath)) {
@@ -3490,7 +3488,7 @@ export async function storeEntry(options: {
     // Add to HNSW index for faster future searches (only when targeting the
     // default CLI memory store; explicit non-default paths must not mutate
     // the default HNSW index or default AgentDB store, #5536).
-    if (embeddingJson && (!customPath || isDefaultMemoryDbPath(customPath))) {
+    if (embeddingJson && isDefaultMemoryDbPath(dbPath)) {
       const embResult = JSON.parse(embeddingJson) as number[];
       if (upsert) removeHNSWEntriesByKey(key, namespace);
       await addToHNSWIndex(id, embResult, {
@@ -3585,8 +3583,7 @@ export async function searchEntries(options: {
   } = options;
   const effectiveNamespace = namespace || 'all';
 
-  const swarmDir = getMemoryRoot();
-  const dbPath = customPath ? path.resolve(customPath) : path.join(swarmDir, 'memory.db');
+  const dbPath = resolveDbPath(customPath);
   const startTime = Date.now();
 
   try {
@@ -3940,8 +3937,7 @@ export async function listEntries(options: {
     tags: requiredTags,
   } = options;
 
-  const swarmDir = getMemoryRoot();
-  const dbPath = customPath || path.join(swarmDir, 'memory.db');
+  const dbPath = resolveDbPath(customPath);
 
   try {
     if (!fs.existsSync(dbPath)) {
@@ -4168,8 +4164,7 @@ export async function getEntry(options: {
     dbPath: customPath
   } = options;
 
-  const swarmDir = getMemoryRoot();
-  const dbPath = customPath || path.join(swarmDir, 'memory.db');
+  const dbPath = resolveDbPath(customPath);
 
   try {
     if (!fs.existsSync(dbPath)) {
@@ -4310,8 +4305,7 @@ export async function deleteEntry(options: {
     dbPath: customPath
   } = options;
 
-  const swarmDir = getMemoryRoot();
-  const dbPath = customPath || path.join(swarmDir, 'memory.db');
+  const dbPath = resolveDbPath(customPath);
 
   try {
     if (!fs.existsSync(dbPath)) {
@@ -4734,8 +4728,7 @@ export async function purgeNamespace(options: {
     return { success: false, deletedCount: 0, remainingEntries: 0, error: `Invalid namespace: ${vNs.error}` };
   }
 
-  const swarmDir = getMemoryRoot();
-  const dbPath = customPath ? path.resolve(customPath) : path.join(swarmDir, 'memory.db');
+  const dbPath = resolveDbPath(customPath);
 
   return withMemoryDbLock(dbPath, async () => {
     // ADR-053: try the AgentDB v3 bridge first — a real SQLite handle, so

@@ -246,10 +246,16 @@ function getDbPath(customPath?: string): string {
  *
  * Give AgentDB a distinct filename in the same directory so both writers
  * coexist: sql.js keeps `memory.db` (possibly encrypted); AgentDB owns
- * `agentdb-memory.db`. Preserves the traversal protection in `getDbPath()`
- * because we derive from its already-validated return value.
+ * `agentdb-memory.db`. When `CLAUDE_FLOW_DB_PATH` is set (non-blank), honor
+ * that explicit single-store override directly to match `resolveDbPath()`.
+ * Otherwise, derives from `getDbPath()`'s validated return value.
  */
 function getAgentDbPath(): string {
+  const envDb = process.env.CLAUDE_FLOW_DB_PATH;
+  if (envDb && envDb.trim().length > 0) {
+    const trimmed = envDb.trim();
+    return trimmed === ':memory:' ? ':memory:' : path.resolve(trimmed);
+  }
   const dbPath = getDbPath();
   if (dbPath === ':memory:') return ':memory:';
   return path.join(path.dirname(dbPath), 'agentdb-memory.db');
