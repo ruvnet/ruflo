@@ -12,8 +12,8 @@
 //   VERIFY_STRICT=1 node scripts/verify.mjs     # exit 1 on ANY issue (default: only on cycles)
 //   ADR_ROOT=/path/to/repo node scripts/verify.mjs   # same root import.mjs was run with
 
-import { CLI_PKG, parseEdgeKey, unknownStatusIds } from './lib/index-records.mjs';
-import { spawnCliSync } from './lib/ruflo-cli.mjs';
+import { parseEdgeKey, unknownStatusIds } from './lib/index-records.mjs';
+import { listNamespace } from './lib/list-namespace.mjs';
 
 // Import/reindex always use the default CLI's SQLite store (#2781). Reading
 // cli-core's separate JSON store would verify a different graph. #3558: the
@@ -27,50 +27,9 @@ if (process.env.CLI_CORE === '1') {
 // run with — the CLI resolves `.swarm/memory.db` relative to this
 // subprocess's cwd, so a mismatched root silently reads the wrong db.
 const ROOT = process.env.ADR_ROOT || process.cwd();
-// The CLI has no cursor/offset flag. Request one more than our maximum and
-// refuse a full response, since its default --limit=20 cannot prove a graph.
-const MAX_ROWS = 10_000;
-const READ_LIMIT = MAX_ROWS + 1;
 const READ_TIMEOUT_MS = Math.min(120_000, Math.max(100,
   Number(process.env.ADR_VERIFY_TIMEOUT_MS) || 60_000));
-const MAX_BUFFER = 32 * 1024 * 1024;
-
-function memoryListJson(namespace) {
-  const r = spawnCliSync([
-    CLI_PKG, 'memory', 'list',
-    `--namespace=${namespace}`, '--format=json', `--limit=${READ_LIMIT}`,
-  ], {
-    stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', cwd: ROOT,
-    timeout: READ_TIMEOUT_MS, maxBuffer: MAX_BUFFER,
-  });
-  const fail = (error) => ({ ok: false, namespace, error });
-  if (r.error) return fail(`memory list failed: ${r.error.message}`);
-  if (r.signal) return fail(`memory list terminated by ${r.signal}`);
-  if (r.status !== 0) {
-    const detail = (r.stderr || r.stdout || '').trim().slice(0, 300);
-    return fail(`memory list exited ${r.status}${detail ? `: ${detail}` : ''}`);
-  }
-  let entries;
-  try {
-    entries = JSON.parse((r.stdout || '').trim());
-  } catch (error) {
-    return fail(`memory list returned invalid JSON: ${error.message}`);
-  }
-  if (!Array.isArray(entries)) return fail('memory list returned JSON other than an array');
-  if (entries.length >= READ_LIMIT) {
-    return fail(`memory list reached ${READ_LIMIT} rows; completeness cannot be proven`);
-  }
-  for (const [index, entry] of entries.entries()) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
-        typeof entry.key !== 'string' || !entry.key.trim()) {
-      return fail(`memory list row ${index} has no valid key`);
-    }
-    if (entry.namespace !== undefined && entry.namespace !== namespace) {
-      return fail(`memory list row ${index} belongs to ${entry.namespace}, not ${namespace}`);
-    }
-  }
-  return { ok: true, entries };
-}
+const memoryListJson = (namespace) => listNamespace(namespace, { root: ROOT, timeoutMs: READ_TIMEOUT_MS });
 
 const patternRead = memoryListJson('adr-patterns');
 const edgeRead = memoryListJson('adr-edges');
