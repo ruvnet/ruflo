@@ -22,7 +22,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { hostname } from 'node:os';
-import { readFileMaybeEncrypted, writeDbImagePreservingFormat, writeFileAtomic, writeFileRestricted } from '../fs-secure.js';
+import { readFileMaybeEncrypted, resolveDbWriteTarget, writeDbImagePreservingFormat, writeFileAtomic, writeFileRestricted } from '../fs-secure.js';
 import {
   _resetEmbeddingConfigCache,
   DEFAULT_EMBEDDING_DIMENSION,
@@ -2098,7 +2098,7 @@ export async function initializeMemoryDatabase(options: {
       // Save to file
       const data = db.export();
       const buffer = Buffer.from(data);
-      writeFileRestricted(dbPath, buffer, { encrypt: true });
+      writeFileRestricted(resolveDbWriteTarget(dbPath), buffer, { encrypt: true });
 
       // Close database
       db.close();
@@ -2169,7 +2169,7 @@ export async function initializeMemoryDatabase(options: {
       sqliteHeader[26] = 0x20; // min embedded payload
       sqliteHeader[27] = 0x20; // leaf payload
 
-      writeFileRestricted(dbPath, sqliteHeader, { encrypt: true });
+      writeFileRestricted(resolveDbWriteTarget(dbPath), sqliteHeader, { encrypt: true });
 
       // ADR-053: Activate ControllerRegistry even on fallback path
       const controllerResult = await activateControllerRegistry(verbose);
@@ -4670,9 +4670,10 @@ const heldMemoryDbLocks = new AsyncLocalStorage<ReadonlySet<string>>();
  */
 export async function withMemoryDbLock<T>(dbPath: string, fn: () => Promise<T> | T): Promise<T> {
   // Callers spell the same file both ways (`storeEntry` resolves, `getEntry`
-  // does not). Normalise, or two spellings would take two different locks and
+  // does not), and a symlink is a second spelling of its target (#5664).
+  // Canonicalise, or two spellings would take two different locks and
   // serialize against nothing.
-  const resolved = path.resolve(dbPath);
+  const resolved = canonicalizePath(dbPath);
   const held = heldMemoryDbLocks.getStore();
   if (held?.has(resolved)) return await fn();
 
