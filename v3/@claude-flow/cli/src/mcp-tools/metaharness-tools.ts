@@ -50,12 +50,14 @@
 import type { MCPTool, getProjectCwd as _ } from './types.js';
 import { getProjectCwd } from './types.js';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ownPluginDirs } from '../plugins/own-install.js';
+import { containedReadPath, containedWritePath, isLocalCliCall } from './path-containment.js';
 import { runFlywheelWorker } from '../services/harness-flywheel-runtime.js';
+import { benchVerify, gepaOp } from '../metaharness/darwin-lib.js';
 import { evaluatePolicyRequest } from '../services/policy-runtime.js';
 import {
   listFlywheelReceipts,
@@ -66,6 +68,62 @@ import {
 } from '../services/flywheel-transaction.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * A file path from MCP input that the plugin script reads or writes. Over MCP it
+ * must stay inside the project (see path-containment.ts): the scripts echo a
+ * report they read back, so an outside path would read or overwrite any file.
+ * The local CLI passes its own operator paths through unchanged.
+ */
+function toolFileArg(
+  value: unknown, mode: 'read' | 'write', context: unknown, extensions?: readonly string[],
+): { path?: string; error?: string } {
+  if (value === undefined || value === null || value === '') return {};
+  const raw = String(value);
+  if (isLocalCliCall(context)) return { path: raw };
+  const path = mode === 'write' ? containedWritePath(raw, extensions) : containedReadPath(raw);
+  if (path) return { path };
+  return { error: mode === 'write'
+    ? `output path must be a ${(extensions ?? []).join(' or ')} file inside the project directory (not a symlink, not in .git)`
+    : 'input path must be an existing regular file inside the project directory (not a symlink)' };
+}
+
+/**
+ * The flywheel's project root. Over MCP it is always the active project: the
+ * root also selects the policy store that judges promote and evidence-reset,
+ * so a caller-chosen root would let an agent pick the policy that rules on
+ * its own destructive action. `projectRoot` is accepted over MCP only when it
+ * names the active project itself. The local CLI passes its own operator
+ * path through unchanged.
+ */
+function flywheelProjectRoot(value: unknown, context: unknown): { root?: string; error?: string } {
+  const cwd = resolve(getProjectCwd());
+  if (value === undefined || value === null || value === '') return { root: cwd };
+  const requested = resolve(cwd, String(value));
+  if (isLocalCliCall(context)) return { root: requested };
+  const real = (p: string): string | null => {
+    try { return realpathSync.native(p); } catch { return null; }
+  };
+  const requestedReal = real(requested);
+  if (requestedReal !== null && requestedReal === real(cwd)) return { root: cwd };
+  return { error: 'projectRoot must be the active project directory when called over MCP' };
+}
+
+/**
+ * A numeric flywheel option. Absent → the default; otherwise it must be a
+ * finite number of at least `min` (numeric strings are accepted, as before),
+ * so NaN or Infinity never reaches the worker, whose clamps pass NaN through.
+ */
+function flywheelNumberArg(
+  value: unknown, name: string, fallback: number, min: number, integer: boolean,
+): { value?: number; error?: string } {
+  if (value === undefined || value === null || value === '') return { value: fallback };
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n) || n < min || (integer && !Number.isInteger(n))) {
+    return { error: `${name} must be ${integer ? 'an integer' : 'a number'} of at least ${min}` };
+  }
+  return { value: n };
+}
 
 /**
  * Walk up from this module to find plugins/ruflo-metaharness/scripts/.
@@ -312,10 +370,14 @@ export const metaharnessTools: MCPTool[] = [
         alertBelow: { type: 'number', description: 'Set tool.alert.triggered when overall < N (used by ADR-151 §3.3 Drift Detection)' },
       },
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      const aFile = toolFileArg(input.aFile, 'read', context);
+      const bFile = toolFileArg(input.bFile, 'read', context);
+      const bad = aFile.error ?? bFile.error;
+      if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
       const args: string[] = [];
-      if (input.aFile) args.push('--a', String(input.aFile));
-      if (input.bFile) args.push('--b', String(input.bFile));
+      if (aFile.path) args.push('--a', aFile.path);
+      if (bFile.path) args.push('--b', bFile.path);
       if (input.aKey) args.push('--a-key', String(input.aKey));
       if (input.bKey) args.push('--b-key', String(input.bKey));
       if (input.perDimension === true) args.push('--per-dimension');
@@ -340,12 +402,14 @@ export const metaharnessTools: MCPTool[] = [
         dryRun: { type: 'boolean', description: 'Skip persisting the fresh audit to memory', default: false },
       },
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      const baselineFile = toolFileArg(input.baselineFile, 'read', context);
+      if (baselineFile.error) return { success: false, data: null, error: baselineFile.error, degraded: false, exitCode: 2 };
       const args: string[] = [];
       args.push('--path', String(input.path ?? '.'));
       if (input.baselineSince) args.push('--baseline-since', String(input.baselineSince));
       if (input.baselineKey) args.push('--baseline-key', String(input.baselineKey));
-      if (input.baselineFile) args.push('--baseline-file', String(input.baselineFile));
+      if (baselineFile.path) args.push('--baseline-file', baselineFile.path);
       if (input.threshold !== undefined) args.push('--threshold', String(input.threshold));
       if (input.alertOnNewSeverity) args.push('--alert-on-new-severity', String(input.alertOnNewSeverity));
       if (input.dryRun === true) args.push('--dry-run');
@@ -370,12 +434,16 @@ export const metaharnessTools: MCPTool[] = [
       // No required[] — caller picks key OR file inputs. The script
       // emits a graceful degraded payload if neither is supplied.
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      const baselineFile = toolFileArg(input.baselineFile, 'read', context);
+      const currentFile = toolFileArg(input.currentFile, 'read', context);
+      const bad = baselineFile.error ?? currentFile.error;
+      if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
       const args: string[] = [];
       if (input.baselineKey) args.push('--baseline-key', String(input.baselineKey));
       if (input.currentKey) args.push('--current-key', String(input.currentKey));
-      if (input.baselineFile) args.push('--baseline', String(input.baselineFile));
-      if (input.currentFile) args.push('--current', String(input.currentFile));
+      if (baselineFile.path) args.push('--baseline', baselineFile.path);
+      if (currentFile.path) args.push('--current', currentFile.path);
       if (input.alertOnWorsening === true) args.push('--alert-on-worsening');
       if (input.alertOnDistanceBelow !== undefined) args.push('--alert-on-distance-below', String(input.alertOnDistanceBelow));
       const r = await runScript('audit-trend.mjs', args);
@@ -384,7 +452,7 @@ export const metaharnessTools: MCPTool[] = [
   },
   // ───────────────────────────────────────────────────────────────────────
   // ADR-153 — @metaharness/darwin integration (3 tools).
-  // Backed by the separate `@metaharness/darwin@~0.12.0` npm package, NOT
+  // Backed by the separate `@metaharness/darwin@~0.14.0` npm package, NOT
   // the umbrella `metaharness`. Plugin scripts shell out via _darwin.mjs.
   // Same {success, data, degraded, exitCode} contract.
   // ───────────────────────────────────────────────────────────────────────
@@ -482,11 +550,21 @@ export const metaharnessTools: MCPTool[] = [
       },
       required: ['op'],
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      const suite = toolFileArg(input.suite, 'read', context);
+      const out = toolFileArg(input.out, 'write', context, ['.json']);
+      const bad = suite.error ?? out.error;
+      if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
+      // ADR-526: verify runs in-process (darwin is a regular dependency);
+      // create still goes through the darwin CLI, which owns the scaffold task.
+      if (input.op === 'verify') {
+        const inProc = await benchVerify(suite.path ?? '');
+        if (inProc) return { success: inProc.exitCode === 0, data: inProc.json, degraded: false, exitCode: inProc.exitCode };
+      }
       const args: string[] = ['--op', String(input.op)];
       if (input.repo) args.push('--repo', String(input.repo));
-      if (input.suite) args.push('--suite', String(input.suite));
-      if (input.out) args.push('--out', String(input.out));
+      if (suite.path) args.push('--suite', suite.path);
+      if (out.path) args.push('--out', out.path);
       const r = await runScript('bench.mjs', args);
       return { success: r.success, data: r.json, degraded: r.degraded, exitCode: r.exitCode };
     },
@@ -528,13 +606,19 @@ export const metaharnessTools: MCPTool[] = [
         timeoutMs: { type: 'number', description: 'Subprocess hard timeout (default 120000; mock-judge runs complete in seconds)' },
       },
     },
-    handler: async (input) => {
-      const args: string[] = [String(input.subcommand ?? 'run')];
+    handler: async (input, context) => {
+      const sub = String(input.subcommand ?? 'run');
+      const config = toolFileArg(input.config, 'read', context);
+      const out = toolFileArg(input.out, 'write', context, sub === 'init' ? ['.yaml', '.yml'] : ['.json']);
+      const inPath = toolFileArg(input.in, 'read', context);
+      const bad = config.error ?? out.error ?? inPath.error;
+      if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
+      const args: string[] = [sub];
       // attack family is positional
       if (input.subcommand === 'attack' && input.family) args.push(String(input.family));
-      if (input.config) args.push('--config', String(input.config));
-      if (input.out) args.push('--out', String(input.out));
-      if (input.in) args.push('--in', String(input.in));
+      if (config.path) args.push('--config', config.path);
+      if (out.path) args.push('--out', out.path);
+      if (inPath.path) args.push('--in', inPath.path);
       if (input.tests !== undefined) args.push('--tests', String(input.tests));
       if (input.patch === true) args.push('--patch');
       if (input.mockJudge === true) args.push('--mock-judge');
@@ -604,10 +688,24 @@ export const metaharnessTools: MCPTool[] = [
       },
       required: ['op'],
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
+      const genomePath = toolFileArg(input.path, 'read', context);
+      const transcript = toolFileArg(input.transcript, 'read', context);
+      const bad = genomePath.error ?? transcript.error;
+      if (bad) return { success: false, data: null, error: bad, degraded: false, exitCode: 2 };
+      // ADR-526: GEPA genome ops run in-process; the plugin script is the fallback.
+      const inProc = await gepaOp({
+        op: String(input.op),
+        path: genomePath.path,
+        transcript: transcript.path,
+        ext: input.ext ? String(input.ext) : undefined,
+        glob: input.glob ? String(input.glob) : undefined,
+        alertOnInvalid: input.alertOnInvalid === true,
+      });
+      if (inProc) return { success: inProc.exitCode === 0, data: inProc.json, degraded: false, exitCode: inProc.exitCode };
       const args: string[] = ['--op', String(input.op)];
-      if (input.path) args.push('--path', String(input.path));
-      if (input.transcript) args.push('--transcript', String(input.transcript));
+      if (genomePath.path) args.push('--path', genomePath.path);
+      if (transcript.path) args.push('--transcript', transcript.path);
       if (input.ext) args.push('--ext', String(input.ext));
       if (input.glob) args.push('--glob', String(input.glob));
       if (input.alertOnInvalid === true) args.push('--alert-on-invalid');
@@ -641,9 +739,13 @@ export const metaharnessTools: MCPTool[] = [
       },
       required: ['operation'],
     },
-    handler: async (input) => {
+    handler: async (input, context) => {
       const operation = String(input.operation ?? 'status');
-      const projectRoot = resolve(String(input.projectRoot ?? getProjectCwd()));
+      const rootArg = flywheelProjectRoot(input.projectRoot, context);
+      if (!rootArg.root) {
+        return { success: false, data: { reason: rootArg.error }, degraded: false, exitCode: 2 };
+      }
+      const projectRoot = rootArg.root;
       if (operation === 'status') {
         return {
           success: true,
@@ -673,19 +775,32 @@ export const metaharnessTools: MCPTool[] = [
         return { success: true, data: { ledgerHead: state.ledgerHead, commits: state.commits }, degraded: false, exitCode: 0 };
       }
       if (operation === 'run') {
-        const privateKeyPath = input.privateKeyPath ? resolve(String(input.privateKeyPath)) : undefined;
-        const publicKeyPath = input.publicKeyPath ? resolve(String(input.publicKeyPath)) : undefined;
-        if (!!privateKeyPath !== !!publicKeyPath) {
+        if (!!input.privateKeyPath !== !!input.publicKeyPath) {
           return { success: false, data: { reason: 'privateKeyPath and publicKeyPath must be supplied together' }, degraded: false, exitCode: 2 };
+        }
+        // Key files are read like every other file argument of these tools:
+        // over MCP they must be regular files inside the project.
+        const privateKeyArg = toolFileArg(input.privateKeyPath, 'read', context);
+        const publicKeyArg = toolFileArg(input.publicKeyPath, 'read', context);
+        const keyError = privateKeyArg.error ?? publicKeyArg.error;
+        if (keyError) {
+          return { success: false, data: { reason: `key file: ${keyError}` }, degraded: false, exitCode: 2 };
+        }
+        const sample = flywheelNumberArg(input.sample, 'sample', 40, 1, true);
+        const maxConcurrency = flywheelNumberArg(input.maxConcurrency, 'maxConcurrency', 2, 1, true);
+        const timeoutMs = flywheelNumberArg(input.timeoutMs, 'timeoutMs', 120_000, 1, false);
+        const numberError = sample.error ?? maxConcurrency.error ?? timeoutMs.error;
+        if (numberError) {
+          return { success: false, data: { reason: numberError }, degraded: false, exitCode: 2 };
         }
         const data = await runFlywheelWorker(projectRoot, {
           optInOverride: true,
-          sample: Number(input.sample ?? 40),
+          sample: sample.value,
           proposer: String(input.proposer ?? 'auto') as 'local' | 'auto' | 'darwin',
-          receiptPrivateKeyPem: privateKeyPath ? readFileSync(privateKeyPath, 'utf8') : undefined,
-          receiptPublicKeyPem: publicKeyPath ? readFileSync(publicKeyPath, 'utf8') : undefined,
-          maxConcurrency: Number(input.maxConcurrency ?? 2),
-          evaluationTimeoutMs: Number(input.timeoutMs ?? 120_000),
+          receiptPrivateKeyPem: privateKeyArg.path ? readFileSync(privateKeyArg.path, 'utf8') : undefined,
+          receiptPublicKeyPem: publicKeyArg.path ? readFileSync(publicKeyArg.path, 'utf8') : undefined,
+          maxConcurrency: maxConcurrency.value,
+          evaluationTimeoutMs: timeoutMs.value,
           anchorPath: input.anchorPath ? String(input.anchorPath) : undefined,
           anchorHash: input.anchorHash ? String(input.anchorHash) : undefined,
           anchorManifestPath: input.anchorManifestPath ? String(input.anchorManifestPath) : undefined,
@@ -726,6 +841,10 @@ export const metaharnessTools: MCPTool[] = [
         if (!input.receiptId || !input.publicKeyPath) {
           return { success: false, data: { reason: 'receiptId and publicKeyPath are required' }, degraded: false, exitCode: 2 };
         }
+        const publicKeyArg = toolFileArg(input.publicKeyPath, 'read', context);
+        if (!publicKeyArg.path) {
+          return { success: false, data: { reason: `publicKeyPath: ${publicKeyArg.error}` }, degraded: false, exitCode: 2 };
+        }
         const policy = await evaluatePolicyRequest({
           identity: { id: 'metaharness-mcp', type: 'agent', roles: ['optimizer'] },
           action: {
@@ -746,7 +865,7 @@ export const metaharnessTools: MCPTool[] = [
             exitCode: 1,
           };
         }
-        const publicKey = readFileSync(resolve(String(input.publicKeyPath)), 'utf8');
+        const publicKey = readFileSync(publicKeyArg.path, 'utf8');
         const data = await promoteFlywheelCandidate(projectRoot, String(input.receiptId), {
           confirm: input.confirm === true,
           trustedPublicKeys: new Set([publicKey]),

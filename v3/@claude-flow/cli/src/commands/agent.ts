@@ -11,14 +11,16 @@ import { wasmSubcommands } from './agent-wasm.js';
 import { agentPublishCommand } from './agntcy/publish.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getProjectRoot } from '../services/project-root.js';
+import { noteFirstAgentRun } from '../funnel/activation.js';
 
 /**
  * Update swarm-activity.json metrics after agent count changes.
  * The statusline reads this file to display the swarm agent count.
  */
-function updateSwarmActivityMetrics(agentCountDelta: number): void {
+export function updateSwarmActivityMetrics(change: number | { total: number }): void {
   try {
-    const metricsDir = path.join(process.cwd(), '.claude-flow', 'metrics');
+    const metricsDir = path.join(getProjectRoot(), '.claude-flow', 'metrics');
     const activityPath = path.join(metricsDir, 'swarm-activity.json');
 
     let data: Record<string, unknown> = {
@@ -34,7 +36,7 @@ function updateSwarmActivityMetrics(agentCountDelta: number): void {
 
     const swarm = (data.swarm as Record<string, unknown>) ?? {};
     const currentCount = Math.max(0, (swarm.agent_count as number) || 0);
-    const newCount = Math.max(0, currentCount + agentCountDelta);
+    const newCount = typeof change === 'number' ? Math.max(0, currentCount + change) : change.total;
 
     swarm.agent_count = newCount;
     swarm.active = newCount > 0;
@@ -151,9 +153,12 @@ const spawnCommand: Command = {
         agentType: string;
         status: string;
         createdAt: string;
+        success?: boolean;
+        error?: string;
       }>('agent_spawn', {
         agentType,
         id: agentName,
+        name: agentName,
         config: {
           provider: ctx.flags.provider || 'anthropic',
           model: ctx.flags.model,
@@ -167,6 +172,14 @@ const spawnCommand: Command = {
           capabilities: getAgentCapabilities(agentType),
         },
       });
+
+      if (result.success === false) {
+        output.printError(`Failed to spawn agent: ${result.error ?? 'unknown error'}`);
+        if (ctx.flags.format === 'json') {
+          output.printJson(result);
+        }
+        return { success: false, exitCode: 1 };
+      }
 
       output.writeln();
       output.printTable({
@@ -194,6 +207,7 @@ const spawnCommand: Command = {
         output.printJson(result);
       }
 
+      noteFirstAgentRun('cli'); // activation funnel (opt-in; no-op without telemetry consent)
       return { success: true, data: result };
     } catch (error) {
       if (error instanceof MCPClientError) {
@@ -245,7 +259,9 @@ const listCommand: Command = {
         }>;
         total: number;
       }>('agent_list', {
-        status: ctx.flags.all ? 'all' : ctx.flags.status || undefined,
+        // agent_list has no 'all' status: --all means "don't hide terminated agents".
+        status: ctx.flags.status || undefined,
+        includeTerminated: ctx.flags.all ? true : undefined,
         agentType: ctx.flags.type || undefined,
         limit: 100,
       });
@@ -459,11 +475,21 @@ const stopCommand: Command = {
         agentId: string;
         terminated: boolean;
         terminatedAt: string;
+        success?: boolean;
+        error?: string;
       }>('agent_terminate', {
         agentId,
         graceful: !force,
         reason: 'Stopped by user via CLI',
       });
+
+      if (result.success === false) {
+        output.printError(`Failed to stop agent: ${result.error ?? 'unknown error'}`);
+        if (ctx.flags.format === 'json') {
+          output.printJson(result);
+        }
+        return { success: false, exitCode: 1 };
+      }
 
       if (!force) {
         output.writeln(output.dim('  Completing current task...'));

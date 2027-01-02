@@ -232,12 +232,22 @@ const runCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const cwd = ctx.cwd || process.cwd();
-    const dryRun = ctx.flags['dry-run'] === true;
+    const dryRun = ctx.flags.dryRun === true || ctx.flags['dry-run'] === true;
     const skipBackup = ctx.flags.backup === false;
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const v3Dir = path.join(cwd, '.claude-flow');
     const backupDir = path.join(v3Dir, 'backup', `v2-${timestamp}`);
     const migrationStatePath = path.join(v3Dir, 'migration-state.json');
+
+    const target = (ctx.flags.target as string | undefined) ?? 'all';
+    if (!['all', 'config', 'memory'].includes(target)) {
+      output.printError(
+        `migrate run cannot migrate "${target}" on its own.`,
+        'Use --target config, memory or all. Nothing was changed.'
+      );
+      return { success: false, exitCode: 1 };
+    }
+    const wants = (component: string) => target === 'all' || target === component;
 
     const migrated: string[] = [];
     const skipped: string[] = [];
@@ -263,7 +273,9 @@ const runCommand: Command = {
     // --- Config migration ---
     const v2ConfigPath = path.join(cwd, 'claude-flow.config.json');
     try {
-      if (fs.existsSync(v2ConfigPath)) {
+      if (!wants('config')) {
+        skipped.push('config');
+      } else if (fs.existsSync(v2ConfigPath)) {
         const raw = fs.readFileSync(v2ConfigPath, 'utf-8');
         const parsed = JSON.parse(raw);
         if (parsed.version === '2' || parsed.version === 2 || !parsed.version) {
@@ -313,7 +325,9 @@ const runCommand: Command = {
     // --- Memory migration ---
     const v2MemoryDir = path.join(cwd, 'data', 'memory');
     try {
-      if (fs.existsSync(v2MemoryDir)) {
+      if (!wants('memory')) {
+        skipped.push('memory');
+      } else if (fs.existsSync(v2MemoryDir)) {
         const files = fs.readdirSync(v2MemoryDir);
         const jsonFiles = files.filter(f => f.endsWith('.json'));
         const hasDb = files.includes('memory.db');
@@ -353,7 +367,9 @@ const runCommand: Command = {
     // --- Session migration ---
     const v2SessionsDir = path.join(cwd, 'data', 'sessions');
     try {
-      if (fs.existsSync(v2SessionsDir)) {
+      if (target !== 'all') {
+        skipped.push('sessions');
+      } else if (fs.existsSync(v2SessionsDir)) {
         const files = fs.readdirSync(v2SessionsDir);
         if (files.length > 0) {
           if (dryRun) {
@@ -605,7 +621,18 @@ const rollbackCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    const backupPath = migrationState.backupPath as string | null;
+    // --backup-id names one of the v2-<timestamp> folders under .claude-flow/backup.
+    // Without it, restore the backup the last migration recorded.
+    const backupId = (ctx.flags.backupId ?? ctx.flags['backup-id']) as string | undefined;
+    let backupPath = migrationState.backupPath as string | null;
+    if (backupId !== undefined) {
+      const backupRoot = path.join(v3Dir, 'backup');
+      if (typeof backupId !== 'string' || !backupId || backupId !== path.basename(backupId) || backupId === '.' || backupId === '..') {
+        output.printError(`Invalid backup ID: ${String(backupId)}`, `Use a folder name from ${backupRoot}.`);
+        return { success: false, exitCode: 1 };
+      }
+      backupPath = path.join(backupRoot, backupId);
+    }
     if (!backupPath) {
       output.printError('No backup path in migration state.', 'Migration was run with --no-backup. Cannot rollback.');
       return { success: false, exitCode: 1 };
@@ -794,7 +821,7 @@ const fixCommand: Command = {
       return { success: true, data: { results: [] } };
     }
 
-    const dryRun = Boolean(ctx.flags['dry-run']);
+    const dryRun = ctx.flags.dryRun === true || ctx.flags['dry-run'] === true;
     const results = await restoreRemovedAgents(cwd, gaps, { dryRun });
 
     if (ctx.flags.format === 'json') {

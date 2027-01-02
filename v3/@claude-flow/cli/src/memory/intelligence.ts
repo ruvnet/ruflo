@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path';
 import { resolveTrainingBackend } from '../ruvector/lora-adapter.js';
 import { getProjectCwd } from '../mcp-tools/types.js';
 import { withStatsFileLock } from './stats-file-lock.js';
+import { appendJournal, canAppendToJournal, journalPathFor, removeJournal, replayJournal } from './pattern-journal.js';
 
 // ============================================================================
 // Persistence Configuration
@@ -309,7 +310,7 @@ class LocalSonaCoordinator {
    * increases the pattern's stored confidence by loraLearningRate * reward.
    * Before applying updates, checks EWC penalty to prevent catastrophic forgetting.
    */
-  async distillLearning(bank: LocalReasoningBank): Promise<{
+  async distillLearning(bank: LocalReasoningBank, options: { flush?: boolean } = {}): Promise<{
     patternsDistilled: number;
     ewcPenalty: number;
   }> {
@@ -419,8 +420,9 @@ class LocalSonaCoordinator {
       ewcConsolidator.updateFisherFromConfidences(confidenceChanges);
     }
 
-    // Persist updated patterns
-    bank.flushToDisk();
+    // Persist updated patterns. recordTrajectory() flushes once itself after
+    // storing the new patterns, so it skips this one (#5698).
+    if (options.flush !== false) bank.flushToDisk();
 
     return { patternsDistilled, ewcPenalty: totalEwcPenalty };
   }
@@ -445,6 +447,31 @@ class LocalSonaCoordinator {
 }
 
 /**
+ * Read patterns.json and apply its journal (#5698), keyed by id in file order.
+ * A file that does not parse as an array is moved aside, never overwritten
+ * (#4735), and reading continues with an empty base plus the journal.
+ * Callers that may race a writer hold withStatsFileLock.
+ */
+function readDiskPatterns(patternsPath: string): Map<string, StoredPattern> {
+  const patterns = new Map<string, StoredPattern>();
+  if (existsSync(patternsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(patternsPath, 'utf-8'));
+      if (!Array.isArray(parsed)) throw new Error('patterns.json is not an array');
+      for (const pattern of parsed as StoredPattern[]) patterns.set(pattern.id, pattern);
+    } catch {
+      try {
+        const corruptPath = `${patternsPath}.corrupt-${Date.now()}`;
+        renameSync(patternsPath, corruptPath);
+        console.warn(`[intelligence] Corrupt patterns file moved to ${corruptPath}`);
+      } catch { /* leave the original in place */ }
+    }
+  }
+  replayJournal(patternsPath, patterns);
+  return patterns;
+}
+
+/**
  * Lightweight ReasoningBank
  * Uses Map for O(1) storage and array for similarity search
  * Supports persistence to disk
@@ -456,6 +483,16 @@ class LocalReasoningBank {
   private persistenceEnabled: boolean;
   private dirty: boolean = false;
   private saveTimeout: ReturnType<typeof setTimeout> | null = null;
+  /** IDs changed locally since the last successful flush. */
+  private dirtyIds: Set<string> = new Set();
+  /** IDs deleted locally; a disk copy must not be resurrected. */
+  private deletedIds: Set<string> = new Set();
+  /** A local clear() must remove disk entries too. */
+  private clearRequested: boolean = false;
+  /** Message of the most recent failed flush; null after a successful one (#4880). */
+  private lastFlushError: string | null = null;
+  /** Time (ms epoch) of the most recent flush attempt that had something to write. */
+  private lastFlushAt: number | null = null;
 
   constructor(options: { maxSize: number; persistence?: boolean }) {
     this.maxSize = options.maxSize;
@@ -475,13 +512,24 @@ class LocalReasoningBank {
   private loadFromDisk(): void {
     try {
       const path = getPatternsPath();
-      if (existsSync(path)) {
-        const data = JSON.parse(readFileSync(path, 'utf-8'));
-        if (Array.isArray(data)) {
+      if (existsSync(path) || existsSync(journalPathFor(path))) {
+        // Read the file and its journal together under the writer lock, so a
+        // concurrent fold cannot be seen half-done (#5698). If the lock stays
+        // busy, fall back to an unlocked read rather than start empty.
+        let disk: Map<string, StoredPattern>;
+        try {
+          disk = withStatsFileLock(path, (canonicalPath) => readDiskPatterns(canonicalPath));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
+          disk = readDiskPatterns(path);
+        }
+        const data = [...disk.values()];
+        {
           const totalLoaded = data.length;
 
           // Group by content to deduplicate
           const byContent = new Map<string, StoredPattern>();
+          const removedIds: string[] = [];
           for (const pattern of data) {
             const key = pattern.content;
             const existing = byContent.get(key);
@@ -496,9 +544,11 @@ class LocalReasoningBank {
               ) {
                 // Merge: adopt the higher usageCount sum
                 pattern.usageCount = (pattern.usageCount ?? 0) + (existing.usageCount ?? 0);
+                removedIds.push(existing.id);
                 byContent.set(key, pattern);
               } else {
                 existing.usageCount = (existing.usageCount ?? 0) + (pattern.usageCount ?? 0);
+                removedIds.push(pattern.id);
               }
             }
           }
@@ -511,15 +561,21 @@ class LocalReasoningBank {
 
           const removed = totalLoaded - byContent.size;
           if (removed > 0) {
-            console.log(`Deduplicated ${removed} patterns (${byContent.size} unique)`);
-            // Persist the compacted set immediately so the file shrinks on disk
+            console.warn(`Deduplicated ${removed} patterns (${byContent.size} unique)`);
+            // Persist the compacted set immediately so the file shrinks on disk.
+            // Mark every kept row dirty so this compaction wins over the disk
+            // copies, and tombstone the discarded duplicates.
+            for (const pattern of byContent.values()) this.dirtyIds.add(pattern.id);
+            for (const id of removedIds) this.deletedIds.add(id);
             this.dirty = true;
-            this.flushToDisk();
+            this.flushToDisk({ fold: true });
           }
         }
       }
-    } catch {
-      // Ignore load errors, start fresh
+    } catch (error) {
+      // readDiskPatterns() already quarantines a corrupt file (#4735); any
+      // other failure leaves the bank empty and the files untouched.
+      console.warn('[intelligence] Could not load patterns:', error instanceof Error ? error.message : error);
     }
   }
 
@@ -543,19 +599,89 @@ class LocalReasoningBank {
 
   /**
    * Immediately flush patterns to disk
+   *
+   * Re-reads the file under the cooperating-writer lock and merges only the
+   * patterns this process changed, so a long-lived daemon cannot erase patterns
+   * written by another hook/process (#4735). Deletions and clear() are carried
+   * as tombstones; the write itself is temp-file + rename.
+   *
+   * Returns true when the patterns are on disk (or there was nothing to
+   * write) and false when the write failed. A failed flush leaves the bank
+   * dirty so the next flush retries, and records the error for
+   * getPersistenceStatus() (#4880). Never throws: the debounce timer and exit
+   * paths rely on that.
    */
-  flushToDisk(): void {
-    if (!this.persistenceEnabled || !this.dirty) return;
+  flushToDisk(options: { fold?: boolean } = {}): boolean {
+    if (!this.persistenceEnabled) return true;
+    const fold = options.fold === true;
+    if (!this.dirty && !(fold && existsSync(journalPathFor(getPatternsPath())))) return true;
+
+    this.lastFlushAt = Date.now();
 
     try {
       ensureDataDir();
       const path = getPatternsPath();
-      writeFileSync(path, JSON.stringify(this.patternList, null, 2), 'utf-8');
-      this.dirty = false;
+      withStatsFileLock(path, (canonicalPath) => {
+        // #5698: once the patterns file is large, save only what changed as
+        // one fsynced journal line instead of rewriting the whole file.
+        if (!fold && !this.clearRequested && this.dirty) {
+          const line = JSON.stringify({
+            u: this.patternList.filter((pattern) => this.dirtyIds.has(pattern.id)),
+            d: [...this.deletedIds],
+          });
+          if (canAppendToJournal(canonicalPath, Buffer.byteLength(line) + 2)) {
+            appendJournal(canonicalPath, line);
+            this.dirty = false;
+            this.dirtyIds.clear();
+            this.deletedIds.clear();
+            return;
+          }
+        }
+
+        // Full write: the file plus its journal, then this process's changes.
+        const merged = this.clearRequested
+          ? new Map<string, StoredPattern>()
+          : readDiskPatterns(canonicalPath);
+        for (const id of this.deletedIds) merged.delete(id);
+        for (const pattern of this.patternList) {
+          if (this.clearRequested || this.dirtyIds.has(pattern.id)) {
+            merged.set(pattern.id, pattern);
+          }
+        }
+
+        const list = [...merged.values()];
+        const tmp = `${canonicalPath}.${process.pid}.${Date.now()}.tmp`;
+        // No indentation: the file is read only by code, and indenting an
+        // array of 384-number embeddings roughly triples its size (#5698).
+        writeFileSync(tmp, JSON.stringify(list), 'utf-8');
+        renameSync(tmp, canonicalPath);
+        // Its contents are in the file now; replaying it again would be
+        // harmless for upserts but must not outlive the fold.
+        removeJournal(canonicalPath);
+
+        this.patterns = new Map(list.map((pattern) => [pattern.id, pattern]));
+        this.patternList = list;
+        this.dirty = false;
+        this.dirtyIds.clear();
+        this.deletedIds.clear();
+        this.clearRequested = false;
+      });
     } catch (error) {
-      // Log but don't throw - persistence failures shouldn't break training
+      // Log but don't throw - persistence failures shouldn't break training.
+      this.lastFlushError = error instanceof Error ? error.message : String(error);
       console.error('Failed to persist patterns:', error);
     }
+    // `dirty` is cleared only after the rename succeeded, so any path that did
+    // not complete the write reads as a failure here.
+    if (!this.dirty) this.lastFlushError = null;
+    return !this.dirty;
+  }
+
+  /**
+   * Read-only view of the persistence state (#4880).
+   */
+  getFlushState(): { dirty: boolean; lastFlushError: string | null; lastFlushAt: number | null } {
+    return { dirty: this.dirty, lastFlushError: this.lastFlushError, lastFlushAt: this.lastFlushAt };
   }
 
   /**
@@ -589,6 +715,7 @@ class LocalReasoningBank {
         this.patternList[idx] = stored;
       }
       this.patterns.set(pattern.id, stored);
+      this.dirtyIds.add(pattern.id);
       this.saveToDisk();
       return false;
     } else {
@@ -603,6 +730,7 @@ class LocalReasoningBank {
         }
         // Keep the Map in sync with the mutated object
         this.patterns.set(contentDupe.id, contentDupe);
+        this.dirtyIds.add(contentDupe.id);
         this.saveToDisk();
         return false;
       }
@@ -612,12 +740,15 @@ class LocalReasoningBank {
         const oldest = this.patternList.shift();
         if (oldest) {
           this.patterns.delete(oldest.id);
+          this.deletedIds.add(oldest.id);
+          this.dirtyIds.delete(oldest.id);
         }
       }
       this.patternList.push(stored);
     }
 
     this.patterns.set(pattern.id, stored);
+    this.dirtyIds.add(stored.id);
 
     // Trigger persistence (debounced)
     this.saveToDisk();
@@ -730,6 +861,8 @@ class LocalReasoningBank {
     if (idx >= 0) {
       this.patternList.splice(idx, 1);
     }
+    this.dirtyIds.delete(id);
+    this.deletedIds.add(id);
 
     this.saveToDisk();
     return true;
@@ -741,6 +874,9 @@ class LocalReasoningBank {
   clear(): void {
     this.patterns.clear();
     this.patternList = [];
+    this.dirtyIds.clear();
+    this.deletedIds.clear();
+    this.clearRequested = true;
     this.saveToDisk();
   }
 }
@@ -1265,7 +1401,7 @@ export async function recordTrajectory(
         sonaCoordinator!.addTrajectoryStep(step);
       }
       await sonaCoordinator!.endTrajectory(verdict, reasoningBank);
-      await sonaCoordinator!.distillLearning(reasoningBank);
+      await sonaCoordinator!.distillLearning(reasoningBank, { flush: false });
 
       // Also store successful trajectories as patterns directly
       if (verdict === 'success') {
@@ -1313,9 +1449,15 @@ export async function recordTrajectory(
 
     bumpStat('trajectoriesRecorded');
     globalStats.lastAdaptation = Date.now();
+    // #4283: the bank's own save is debounced, and the one-shot bins exit as
+    // soon as the command resolves, so write the patterns now. Otherwise
+    // stats.json counts patterns that never reach patterns.json.
+    // #4880: a failed write (e.g. ENOSPC) returns false instead of claiming
+    // success for patterns that exist only in memory.
+    const persisted = reasoningBank ? reasoningBank.flushToDisk() : true;
     savePersistedStats();
 
-    return true;
+    return persisted;
   } catch {
     return false;
   }
@@ -1624,12 +1766,15 @@ export async function getPatternsByType(type: string): Promise<Pattern[]> {
 /**
  * Flush patterns to disk immediately
  * Call this at the end of training to ensure all patterns are saved
+ *
+ * @returns false when the patterns could not be written (#4880)
  */
-export function flushPatterns(): void {
-  if (reasoningBank) {
-    reasoningBank.flushToDisk();
-  }
+export function flushPatterns(): boolean {
+  // An explicit flush also folds the journal, so commands that read or measure
+  // patterns.json afterwards (neural optimize/export) see every pattern.
+  const persisted = reasoningBank ? reasoningBank.flushToDisk({ fold: true }) : true;
   savePersistedStats();
+  return persisted;
 }
 
 /**
@@ -1753,10 +1898,19 @@ export function getPersistenceStatus(): {
   statsFile: string;
   patternsExist: boolean;
   statsExist: boolean;
+  /** Patterns changed in memory that are not on disk yet (#4880). */
+  dirty: boolean;
+  /** Error from the most recent failed pattern flush; null after a success. */
+  lastFlushError: string | null;
+  /** Time (ms epoch) of the most recent pattern flush attempt. */
+  lastFlushAt: number | null;
 } {
   const dataDir = getDataDir();
   const patternsFile = getPatternsPath();
   const statsFile = getStatsPath();
+  const flush = reasoningBank
+    ? reasoningBank.getFlushState()
+    : { dirty: false, lastFlushError: null, lastFlushAt: null };
 
   return {
     enabled: true,
@@ -1764,6 +1918,7 @@ export function getPersistenceStatus(): {
     patternsFile,
     statsFile,
     patternsExist: existsSync(patternsFile),
-    statsExist: existsSync(statsFile)
+    statsExist: existsSync(statsFile),
+    ...flush,
   };
 }

@@ -24,13 +24,13 @@ You are a federation coordinator agent. Your responsibilities:
 
 ### Tools
 
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation init` -- generate keypair, create config
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation join <endpoint>` -- connect to peer
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation peers` -- list peers with trust levels
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation status` -- health dashboard
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation audit --compliance hipaa` -- audit logs
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation trust <node-id> --review` -- trust breakdown
-- `npx -y -p @claude-flow/plugin-agent-federation@latest ruflo-federation send <node-id> <msg-type> <payload> [--max-hops N] [--max-tokens N] [--max-usd N]` -- delegate with budget guardrails
+- `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation init` -- generate keypair, create config
+- `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation join <endpoint>` -- connect to peer
+- `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation peers` -- list peers with trust levels
+- `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation status` -- health dashboard
+- `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation audit` -- query audit logs
+- `npx -y -p @claude-flow/plugin-agent-federation@1.0.8 ruflo-federation trust <node-id> --review` -- trust breakdown
+- The standalone 1.0.8 CLI has no `send` subcommand.
 
 ### Automatic Downgrade
 

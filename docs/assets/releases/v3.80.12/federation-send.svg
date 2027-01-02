@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="250" viewBox="0 0 720 250" role="img" aria-labelledby="t d">
+<title id="t">Federated nodes can now send real work, not just heartbeats</title>
+<desc id="d">Before 3.80.12, every federation message except heartbeat and status-broadcast failed to sign under jcs-v1, so a correctly configured federation could not hand over a task or answer a memory query. Now those messages sign and arrive.</desc>
+<style>
+text{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
+.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.bg{fill:#0d1117}.card{fill:#161b22;stroke:#30363d}
+.t1{font-size:15px;font-weight:600;fill:#e6edf3}
+.lb{font-size:11px;font-weight:700;fill:#8b949e;letter-spacing:.08em}
+.tx{font-size:13px;fill:#c9d1d9}
+.mu{fill:#8b949e}.r{fill:#f85149}.g{fill:#3fb950}.b{fill:#58a6ff}
+.old{animation:old 8s infinite both}.now{animation:now 8s infinite both}
+@keyframes old{0%,46%{opacity:1}50%,96%{opacity:0}100%{opacity:1}}
+@keyframes now{0%,46%{opacity:0}50%,96%{opacity:1}100%{opacity:0}}
+.rv{animation:rv 4s infinite both}
+@keyframes rv{0%{opacity:0}8%,100%{opacity:1}}
+.flow{stroke-dasharray:6 6;animation:dash 1s linear infinite}
+@keyframes dash{to{stroke-dashoffset:-12}}
+
+@media (prefers-reduced-motion:reduce){.old{animation:none;opacity:0}.now,.rv,.flow,.fly,.beam,.dot{animation:none;opacity:1}}
+</style>
+<rect class="bg" width="720" height="250" rx="12"/>
+<g class="old"><rect x="568" y="14" width="128" height="24" rx="12" fill="#f8514922" stroke="#f85149"/><text x="632" y="30" text-anchor="middle" class="lb r">BEFORE</text></g>
+<g class="now"><rect x="568" y="14" width="128" height="24" rx="12" fill="#3fb95022" stroke="#3fb950"/><text x="632" y="30" text-anchor="middle" class="lb g">NOW · 3.80.12</text></g>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b949e"/></marker><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f85149"/></marker><marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3fb950"/></marker></defs>
+<text x="24" y="34" class="t1">Two pinned, trusted nodes send messages (jcs-v1 signing)</text>
+<rect class="card" x="24" y="60" width="130" height="140" rx="8"/><text x="89" y="84" text-anchor="middle" class="lb">NODE A</text>
+<rect class="card" x="566" y="60" width="130" height="140" rx="8"/><text x="631" y="84" text-anchor="middle" class="lb">NODE B</text>
+<g class="old"><g class="rv" style="animation-delay:0.3s"><line x1="160" y1="100" x2="560" y2="100" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/><text x="360" y="95" text-anchor="middle" class="m tx">heartbeat ✓</text></g><g class="rv" style="animation-delay:0.7s"><line x1="160" y1="126" x2="300" y2="126" stroke="#f85149" stroke-width="1.5" stroke-dasharray="5 4"/><text x="310" y="130" class="m tx r">task-assignment ✗ not sent</text></g><g class="rv" style="animation-delay:1.1s"><line x1="160" y1="152" x2="300" y2="152" stroke="#f85149" stroke-width="1.5" stroke-dasharray="5 4"/><text x="310" y="156" class="m tx r">memory-query ✗ not sent</text></g><g class="rv" style="animation-delay:1.5000000000000002s"><line x1="160" y1="178" x2="300" y2="178" stroke="#f85149" stroke-width="1.5" stroke-dasharray="5 4"/><text x="310" y="182" class="m tx r">context-share ✗ not sent</text></g>
+<text x="24" y="234" class="tx r">Before: signing threw "accepts only plain objects", so only heartbeats got through.</text></g>
+<g class="now"><g class="rv" style="animation-delay:0.3s"><line x1="160" y1="100" x2="560" y2="100" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/><text x="360" y="95" text-anchor="middle" class="m tx">heartbeat ✓</text></g><g class="rv" style="animation-delay:0.7s"><line x1="160" y1="126" x2="560" y2="126" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/><text x="360" y="121" text-anchor="middle" class="m tx">task-assignment ✓</text></g><g class="rv" style="animation-delay:1.1s"><line x1="160" y1="152" x2="560" y2="152" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/><text x="360" y="147" text-anchor="middle" class="m tx">memory-query ✓</text></g><g class="rv" style="animation-delay:1.5000000000000002s"><line x1="160" y1="178" x2="560" y2="178" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/><text x="360" y="173" text-anchor="middle" class="m tx">context-share ✓</text></g>
+<text x="24" y="234" class="tx g">Now: the message is signed as the plain JSON the other node receives, so every type arrives.</text></g>
+</svg>

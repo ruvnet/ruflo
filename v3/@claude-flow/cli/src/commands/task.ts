@@ -160,7 +160,8 @@ const createCommand: Command = {
       ? (ctx.flags.dependencies as string).split(',').map(d => d.trim())
       : [];
 
-    output.writeln();
+    const json = ctx.flags.format === 'json';
+    if (!json) output.writeln();
     output.printInfo(`Creating ${taskType} task...`);
 
     try {
@@ -173,6 +174,8 @@ const createCommand: Command = {
         createdAt: string;
         assignedTo?: string[];
         tags: string[];
+        success?: boolean;
+        error?: string;
       }>('task_create', {
         type: taskType,
         description,
@@ -187,6 +190,22 @@ const createCommand: Command = {
           createdBy: 'user'
         }
       });
+
+      // task_create answers an unknown agent (#5631) or an invalid value with
+      // success: false instead of throwing.
+      if (result.success === false) {
+        if (json) {
+          output.printJson(result);
+        } else {
+          output.printError(`Failed to create task: ${result.error || 'unknown error'}`);
+        }
+        return { success: false, exitCode: 1, data: result };
+      }
+
+      if (json) {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
 
       output.writeln();
       output.printSuccess(`Task created: ${result.taskId}`);
@@ -208,10 +227,6 @@ const createCommand: Command = {
           { property: 'Created', value: new Date(result.createdAt).toLocaleString() }
         ]
       });
-
-      if (ctx.flags.format === 'json') {
-        output.printJson(result);
-      }
 
       return { success: true, data: result };
     } catch (error) {
@@ -296,6 +311,13 @@ const listCommand: Command = {
         limit,
         offset: 0
       });
+
+      // task_list refuses a bad limit (#5632) with no tasks array.
+      const refused = result as unknown as { success?: boolean; error?: string };
+      if (refused.success === false) {
+        output.printError(refused.error || 'task list failed');
+        return { success: false, exitCode: 1 };
+      }
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
@@ -382,7 +404,7 @@ const statusCommand: Command = {
 
     try {
       const result = await callMCPTool<{
-        id: string;
+        taskId: string;
         type: string;
         description: string;
         priority: string;
@@ -422,6 +444,17 @@ const statusCommand: Command = {
         return { success: false, exitCode: 1 };
       }
 
+      // An invalid id is answered with success: false.
+      const refused = result as unknown as { success?: boolean; error?: string };
+      if (refused.success === false) {
+        if (ctx.flags.format === 'json') {
+          output.printJson(result);
+        } else {
+          output.printError(`Failed to get task status: ${refused.error || 'unknown error'}`);
+        }
+        return { success: false, exitCode: 1 };
+      }
+
       if (ctx.flags.format === 'json') {
         output.printJson(result);
         return { success: true, data: result };
@@ -437,7 +470,7 @@ const statusCommand: Command = {
           '',
           `Description: ${result.description}`
         ].join('\n'),
-        `Task: ${result.id}`
+        `Task: ${result.taskId}`
       );
 
       // Assignment info
@@ -568,22 +601,37 @@ const cancelCommand: Command = {
 
     try {
       const result = await callMCPTool<{
+        success: boolean;
         taskId: string;
-        cancelled: boolean;
-        previousStatus: string;
-        cancelledAt: string;
+        status?: string;
+        previousStatus?: string;
+        cancelledAt?: string;
+        error?: string;
       }>('task_cancel', {
         taskId,
         reason: reason || 'Cancelled by user via CLI'
       });
 
-      output.writeln();
-      output.printSuccess(`Task ${taskId} cancelled`);
-      output.printInfo(`Previous status: ${result.previousStatus}`);
+      // task_cancel answers an unknown or already-finished task with
+      // success: false instead of throwing; report it instead of printing
+      // "Task ... cancelled" and exiting 0.
+      if (result.success === false) {
+        if (ctx.flags.format === 'json') {
+          output.printJson(result);
+        } else {
+          output.printError(`Failed to cancel task ${taskId}: ${result.error || 'unknown error'}`);
+        }
+        return { success: false, exitCode: 1, data: result };
+      }
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
+        return { success: true, data: result };
       }
+
+      output.writeln();
+      output.printSuccess(`Task ${taskId} cancelled`);
+      output.printInfo(`Previous status: ${result.previousStatus}`);
 
       return { success: true, data: result };
     } catch (error) {
@@ -658,10 +706,19 @@ const assignCommand: Command = {
             taskId: string;
             assignedTo: string[];
             previouslyAssigned: string[];
+            success?: boolean;
+            error?: string;
           }>('task_assign', {
             taskId,
             agentIds: selectedAgents
           });
+
+          // task_assign answers a finished task or an unknown agent with
+          // success: false instead of throwing (#4725).
+          if (result.success === false) {
+            output.printError(`Failed to assign task ${taskId}: ${result.error || 'unknown error'}`);
+            return { success: false, exitCode: 1, data: result };
+          }
 
           output.writeln();
           output.printSuccess(`Task ${taskId} assigned to ${result.assignedTo.join(', ')}`);
@@ -685,21 +742,35 @@ const assignCommand: Command = {
         taskId: string;
         assignedTo: string[];
         previouslyAssigned: string[];
+        success?: boolean;
+        error?: string;
       }>('task_assign', {
         taskId,
         agentIds: unassign ? [] : agentIds.split(',').map(id => id.trim()),
         unassign
       });
 
+      // task_assign answers an unknown or finished task or an unknown agent
+      // with success: false instead of throwing (#4725).
+      if (result.success === false) {
+        if (ctx.flags.format === 'json') {
+          output.printJson(result);
+        } else {
+          output.printError(`Failed to assign task ${taskId}: ${result.error || 'unknown error'}`);
+        }
+        return { success: false, exitCode: 1, data: result };
+      }
+
+      if (ctx.flags.format === 'json') {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
+
       output.writeln();
       if (unassign) {
         output.printSuccess(`Task ${taskId} unassigned`);
       } else {
         output.printSuccess(`Task ${taskId} assigned to ${result.assignedTo.join(', ')}`);
-      }
-
-      if (ctx.flags.format === 'json') {
-        output.printJson(result);
       }
 
       return { success: true, data: result };
@@ -729,7 +800,7 @@ const retryCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const taskId = ctx.args[0];
-    const resetState = ctx.flags['reset-state'] as boolean;
+    const resetState = (ctx.flags.resetState ?? ctx.flags['reset-state']) as boolean | undefined;
 
     if (!taskId) {
       output.printError('Task ID is required');
@@ -742,19 +813,32 @@ const retryCommand: Command = {
         newTaskId: string;
         previousStatus: string;
         status: string;
+        success?: boolean;
+        error?: string;
       }>('task_retry', {
         taskId,
         resetState
       });
 
+      // task_retry answers an unknown task with success: false instead of throwing.
+      if (result.success === false) {
+        if (ctx.flags.format === 'json') {
+          output.printJson(result);
+        } else {
+          output.printError(`Failed to retry task ${taskId}: ${result.error || 'unknown error'}`);
+        }
+        return { success: false, exitCode: 1, data: result };
+      }
+
+      if (ctx.flags.format === 'json') {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
+
       output.writeln();
       output.printSuccess(`Task ${taskId} retried`);
       output.printInfo(`New task ID: ${result.newTaskId}`);
       output.printInfo(`Status: ${formatStatus(result.status)}`);
-
-      if (ctx.flags.format === 'json') {
-        output.printJson(result);
-      }
 
       return { success: true, data: result };
     } catch (error) {

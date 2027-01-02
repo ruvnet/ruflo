@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-type Feedback = { success: boolean; controller: string; updated: number } | null;
+type Feedback = { success: boolean; controller: string; updated: number; stored: boolean } | null;
 
 const bridgeRecordFeedback = vi.fn(async (): Promise<Feedback> => null);
 const recordTrajectory = vi.fn(async (): Promise<boolean> => true);
@@ -23,7 +23,7 @@ vi.mock('../src/memory/memory-bridge.js', () => ({
 vi.mock('../src/memory/intelligence.js', () => ({ recordTrajectory }));
 vi.mock('../src/memory/graph-edge-writer.js', () => ({ insertGraphEdge: vi.fn(async () => undefined) }));
 
-const { hooksPostTask } = await import('../src/mcp-tools/hooks-tools.js');
+const { hooksPostTask, hooksPostEdit } = await import('../src/mcp-tools/hooks-tools.js');
 
 type PostTaskResult = {
   success: boolean;
@@ -37,7 +37,7 @@ type PostTaskResult = {
     reason?: string;
   };
   trajectory: { recorded: boolean };
-  feedback: { recorded: boolean; controller: string; updates: number };
+  feedback: { recorded: boolean; stored: boolean; controller: string; updates: number };
 };
 
 const run = (success = true) =>
@@ -62,11 +62,11 @@ describe('#3353 hooks_post-task reports observed learning counts', () => {
     expect(r.learningUpdates.reason).toMatch(/feedback/i);
     expect(r.learningUpdates.controller).toBe('none');
     expect(r.trajectory.recorded).toBe(true);
-    expect(r.feedback).toEqual({ recorded: false, controller: 'unavailable', updates: 0 });
+    expect(r.feedback).toEqual({ recorded: false, stored: false, controller: 'unavailable', updates: 0 });
   });
 
   it('observed updated:0 is not replaced by a || fallback', async () => {
-    bridgeRecordFeedback.mockResolvedValue({ success: false, controller: 'learningSystem', updated: 0 });
+    bridgeRecordFeedback.mockResolvedValue({ success: false, controller: 'none', updated: 0, stored: false });
     recordTrajectory.mockResolvedValue(true);
 
     const r = await run(true);
@@ -90,7 +90,7 @@ describe('#3353 hooks_post-task reports observed learning counts', () => {
   });
 
   it('a working controller reports its own observed count', async () => {
-    bridgeRecordFeedback.mockResolvedValue({ success: true, controller: 'learningSystem', updated: 3 });
+    bridgeRecordFeedback.mockResolvedValue({ success: true, controller: 'learningSystem', updated: 3, stored: true });
     recordTrajectory.mockResolvedValue(true);
 
     const r = await run(true);
@@ -99,6 +99,35 @@ describe('#3353 hooks_post-task reports observed learning counts', () => {
     expect(r.learningUpdates.controller).toBe('learningSystem');
     expect(r.learningUpdates.available).toBe(true);
     expect(r.learningUpdates.reason).toBeUndefined();
-    expect(r.feedback).toEqual({ recorded: true, controller: 'learningSystem', updates: 3 });
+    expect(r.feedback).toEqual({ recorded: true, stored: true, controller: 'learningSystem', updates: 3 });
+  });
+
+  it('trajectory-only recording is recorded but not stored (#5474)', async () => {
+    bridgeRecordFeedback.mockResolvedValue({ success: true, controller: 'intelligence', updated: 1, stored: false });
+    recordTrajectory.mockResolvedValue(true);
+
+    const r = await run(true);
+
+    expect(r.feedback).toEqual({ recorded: true, stored: false, controller: 'intelligence', updates: 1 });
+  });
+
+  it('post-edit maps a refused store to recorded:false, stored:false (#5474)', async () => {
+    bridgeRecordFeedback.mockResolvedValue({ success: false, controller: 'none', updated: 0, stored: false });
+
+    const r = (await hooksPostEdit.handler({ filePath: 'src/example.ts', success: true })) as {
+      feedback: { recorded: boolean; stored: boolean; controller: string; updates: number };
+    };
+
+    expect(r.feedback).toEqual({ recorded: false, stored: false, controller: 'none', updates: 0 });
+  });
+
+  it('post-edit keeps trajectory-only distinct from stored (#5474)', async () => {
+    bridgeRecordFeedback.mockResolvedValue({ success: true, controller: 'intelligence', updated: 1, stored: false });
+
+    const r = (await hooksPostEdit.handler({ filePath: 'src/example.ts', success: true })) as {
+      feedback: { recorded: boolean; stored: boolean; controller: string; updates: number };
+    };
+
+    expect(r.feedback).toEqual({ recorded: true, stored: false, controller: 'intelligence', updates: 1 });
   });
 });

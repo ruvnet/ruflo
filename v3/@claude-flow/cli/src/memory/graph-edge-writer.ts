@@ -33,8 +33,8 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
-import { execFileSync } from 'child_process';
-import { getMemoryRoot } from './memory-initializer.js';
+import { execFile, execFileSync } from 'child_process';
+import { resolveDbPath } from './memory-initializer.js';
 import { encodeEmbedding } from './embedding-quantization.js';
 import { loadBetterSqlite3 } from './shared-sqlite.js';
 import { isEncryptedBlob } from '../encryption/vault.js';
@@ -111,6 +111,33 @@ function isRfe1EncryptedAtRest(filePath: string): boolean {
   }
 }
 
+/** Async form of `readHeaderBytes`, for paths that are already async. The
+ * same isolated child does the read (#4040), but the caller's event loop keeps
+ * running while it starts: spawning node synchronously held it for 100-250 ms,
+ * which stalled unrelated tool responses behind a fire-and-forget edge write. */
+function readHeaderBytesAsync(filePath: string, len: number): Promise<Buffer> {
+  if (process.platform === 'win32') return Promise.resolve(readHeaderBytes(filePath, len));
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', HEADER_READER, filePath, String(len)], {
+      env: {},
+      timeout: HEADER_READ_TIMEOUT_MS,
+      maxBuffer: len * 2 + 64,
+      encoding: 'utf8',
+    }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(Buffer.from(stdout, 'hex'));
+    }).stdin?.end();
+  });
+}
+
+async function isRfe1EncryptedAtRestAsync(filePath: string): Promise<boolean> {
+  try {
+    return isEncryptedBlob(await readHeaderBytesAsync(filePath, ENCRYPTION_SNIFF_LEN));
+  } catch {
+    return false;
+  }
+}
+
 // Keyed by resolved path (not a single process-wide boolean) — a process
 // that touches more than one RFE1-encrypted dbPath (a custom `dbPath` passed
 // to insertGraphEdge/queryEdgesBySource/countGraphEdges, or any multi-store
@@ -134,13 +161,15 @@ function warnRfe1EncryptedOnce(dbPath: string): void {
 }
 
 /**
- * True iff the memory.db bridge at `customDbPath` (or the default location)
- * is currently RFE1-encrypted-at-rest. Callers that receive `null` from
- * getBridgeDb()/insertGraphEdge() can use this to avoid recommending the
- * destructive `memory init` command for this specific, non-corrupt case.
+ * True iff the memory.db bridge at `customDbPath` — or, when omitted, the
+ * path `resolveDbPath()` resolves from the `CLAUDE_FLOW_DB_PATH` env binding
+ * / memory root default (#4291) — is currently RFE1-encrypted-at-rest.
+ * Callers that receive `null` from getBridgeDb()/insertGraphEdge() can use
+ * this to avoid recommending the destructive `memory init` command for this
+ * specific, non-corrupt case.
  */
 export function isBridgeDbEncryptedAtRest(customDbPath?: string): boolean {
-  const dbPath = customDbPath ?? path.join(getMemoryRoot(), 'memory.db');
+  const dbPath = resolveDbPath(customDbPath);
   return fs.existsSync(dbPath) && isRfe1EncryptedAtRest(dbPath);
 }
 
@@ -224,9 +253,19 @@ export function releaseBridgeDb(dbPath?: string): boolean {
  * #2431 fix: better-sqlite3 + WAL mode replaces sql.js + whole-file
  * writeFileSync. Eliminates the dual-write race that corrupted memory.db
  * when called alongside the memory bridge's better-sqlite3 writer.
+ *
+ * #4291 fix: the file is resolved via `resolveDbPath()` — the project's one
+ * documented path-priority rule (explicit `customDbPath` argument wins, then
+ * the `CLAUDE_FLOW_DB_PATH` env binding, then the plain `memory.db` default
+ * under the memory root) — instead of a local `customDbPath ?? <default>`
+ * expression that silently ignored `CLAUDE_FLOW_DB_PATH`. A caller that
+ * explicitly selected a store via that env var no longer gets answers read
+ * from a different, unselected database file. When the resolved file is
+ * missing (and `createIfMissing` is false) or encrypted at rest, this
+ * refuses (returns null) rather than falling back to any other store.
  */
 export async function getBridgeDb(customDbPath?: string, opts?: { createIfMissing?: boolean }): Promise<any | null> {
-  const dbPath = customDbPath ?? path.join(getMemoryRoot(), 'memory.db');
+  const dbPath = resolveDbPath(customDbPath);
   const createIfMissing = opts?.createIfMissing === true;
 
   if (_db && _dbPath === dbPath) { armIdleRelease(); return _db; }
@@ -242,7 +281,7 @@ export async function getBridgeDb(customDbPath?: string, opts?: { createIfMissin
     // only throw SQLITE_NOTADB, caught by the generic catch below with no
     // way to tell it apart from genuine corruption. Skip straight to a
     // clear, actionable warning instead.
-    if (dbExists && isRfe1EncryptedAtRest(dbPath)) {
+    if (dbExists && await isRfe1EncryptedAtRestAsync(dbPath)) {
       warnRfe1EncryptedOnce(dbPath);
       return null;
     }
@@ -415,6 +454,46 @@ export async function queryEdgesBySource(
     }>;
   } catch {
     return [];
+  }
+}
+
+/**
+ * Delete graph_edges rows between two endpoints, optionally filtered by
+ * relation (#5287). Returns the number of rows removed, or -1 when the
+ * database could not be opened, so callers can tell "nothing matched"
+ * apart from "could not look".
+ */
+export async function deleteGraphEdgesByEndpoints(
+  sourceId: string,
+  targetId: string,
+  relation?: string,
+  dbPath?: string,
+): Promise<number> {
+  try {
+    const db = await getBridgeDb(dbPath);
+    if (!db) return -1;
+    const sql = relation
+      ? `DELETE FROM graph_edges WHERE source_id = ? AND target_id = ? AND relation = ?`
+      : `DELETE FROM graph_edges WHERE source_id = ? AND target_id = ?`;
+    const args = relation ? [sourceId, targetId, relation] : [sourceId, targetId];
+    return db.prepare(sql).run(...args)?.changes ?? 0;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Delete every graph_edges row touching a node on either side (#5287).
+ * Same return contract as deleteGraphEdgesByEndpoints.
+ */
+export async function deleteGraphEdgesForNode(nodeId: string, dbPath?: string): Promise<number> {
+  try {
+    const db = await getBridgeDb(dbPath);
+    if (!db) return -1;
+    return db.prepare(`DELETE FROM graph_edges WHERE source_id = ? OR target_id = ?`)
+      .run(nodeId, nodeId)?.changes ?? 0;
+  } catch {
+    return -1;
   }
 }
 

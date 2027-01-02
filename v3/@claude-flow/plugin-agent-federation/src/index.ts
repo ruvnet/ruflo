@@ -69,10 +69,12 @@ export {
 } from './domain/services/discovery-service.js';
 export {
   HandshakeService,
+  HANDSHAKE_SIGNATURE_CONTEXT,
   type HandshakeChallenge,
   type HandshakeChallengeResponse,
   type HandshakeResult,
   type HandshakeServiceDeps,
+  type HandshakeKem,
   type HandshakeConfig,
 } from './domain/services/handshake-service.js';
 export {

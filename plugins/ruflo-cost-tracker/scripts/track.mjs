@@ -4,6 +4,7 @@
 //
 // Resolution: by default reads the most-recently-modified session jsonl in
 // ~/.claude/projects/<encoded-cwd>/. Override with TRACK_CWD or TRACK_SESSION.
+// The transcripts of the session's sub-agents (<session>/subagents/) count too.
 //
 // Optional env:
 //   TRACK_CWD=<path>          override which project's sessions to scan
@@ -23,18 +24,11 @@ import { homedir } from 'node:os';
 import { spawnNpxSync } from './_npx.mjs';
 import { logFailure } from './_diagnostic-log.cjs';
 // iter 68 — shared PRICING table (was duplicated in counterfactual.mjs too).
-import { modelTier, costForUsage } from './_prices.mjs';
+import { modelTier, costForModel } from './_prices.mjs';
+import { mergeCall, sessionFiles } from './_claude-calls.mjs';
+import { encodeProjectPath } from './_encode-project-path.mjs';
 
 const PROJECTS_DIR = join(homedir(), '.claude', 'projects');
-
-function encodeProjectPath(cwd) {
-  // #1927: Claude Code encodes an absolute path by replacing path separators
-  // AND the Windows drive colon with `-`. So:
-  //   POSIX:   /home/user/proj      -> -home-user-proj
-  //   Windows: D:\project\Subcloudy -> D--project-Subcloudy   (`:` -> `-`, `\` -> `-`)
-  // The old code only replaced `/`, a no-op on Windows paths.
-  return cwd.replace(/[/\\:]/g, '-');
-}
 
 function findProjectDir(cwd) {
   const candidate = join(PROJECTS_DIR, encodeProjectPath(cwd));
@@ -50,14 +44,19 @@ function findActiveSession(projectDir) {
 }
 
 function summarizeSession(jsonlPath) {
-  const text = readFileSync(jsonlPath, 'utf-8');
-  const lines = text.split('\n').filter(Boolean);
+  const lines = sessionFiles(jsonlPath).flatMap((f) => readFileSync(f, 'utf-8').split('\n').filter(Boolean));
   const byModel = {};
-  const byTier = { haiku: 0, sonnet: 0, opus: 0, unknown: 0 };
+  const byTier = { haiku: 0, sonnet: 0, opus: 0, fable: 0, unknown: 0 };
   let messageCount = 0, totalCost = 0;
   let firstTs = null, lastTs = null;
   let sessionId = null, cwd = null;
 
+  // Claude Code logs one assistant line per content block and repeats the whole
+  // response's usage on each, so count each response once, keyed by
+  // message.id + requestId as _ledger.mjs does. Taking the largest value of each
+  // field across a response's lines keeps the total right if a line was written
+  // before the final count.
+  const calls = new Map();
   for (const line of lines) {
     let m;
     try { m = JSON.parse(line); } catch { continue; }
@@ -68,11 +67,13 @@ function summarizeSession(jsonlPath) {
       if (!lastTs || m.timestamp > lastTs) lastTs = m.timestamp;
     }
     if (m.type !== 'assistant' || !m.message?.usage) continue;
+    mergeCall(calls, m);
+  }
+
+  for (const { model, usage: u } of calls.values()) {
     messageCount++;
-    const model = m.message.model || 'unknown';
     const tier = modelTier(model);
-    const u = m.message.usage;
-    const cost = costForUsage(tier, u);
+    const cost = costForModel(model, u);
     const slot = byModel[model] || {
       tier,
       input_tokens: 0, output_tokens: 0,
@@ -114,7 +115,12 @@ function persistToMemory(summary) {
     '--namespace', ns,
     '--key', key,
     '--value', JSON.stringify(summary),
-  ], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32' });
+  ], {
+    // #4397: land the row in the store the MCP server uses (CLAUDE_FLOW_CWD),
+    // not in whatever project dir the Stop hook happened to fire from.
+    cwd: process.env.CLAUDE_FLOW_CWD || process.cwd(),
+    stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', shell: process.platform === 'win32',
+  });
   if (r.status !== 0) {
     return { ok: false, reason: r.stderr?.slice(0, 300) || `exit ${r.status}` };
   }
@@ -124,14 +130,14 @@ function persistToMemory(summary) {
 function main() {
   const targetCwd = process.env.TRACK_CWD || process.cwd();
   const projectDir = findProjectDir(targetCwd);
-  if (!projectDir) {
+  if (!projectDir && !process.env.TRACK_SESSION) {
     console.error(`cost-track: no Claude Code project dir for cwd=${targetCwd}`);
     console.error(`looked under ${PROJECTS_DIR}/${encodeProjectPath(targetCwd)}`);
     process.exit(2);
   }
   const sessionPath = process.env.TRACK_SESSION || findActiveSession(projectDir);
   if (!sessionPath || !existsSync(sessionPath)) {
-    console.error(`cost-track: no session jsonl in ${projectDir}`);
+    console.error(`cost-track: no session jsonl at ${sessionPath || projectDir}`);
     process.exit(2);
   }
 

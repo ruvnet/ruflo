@@ -1,7 +1,8 @@
 import { config } from "$lib/server/config";
+import { mergeMcpServers } from "./mergeServers";
 import { MessageUpdateType, type MessageUpdate } from "$lib/types/MessageUpdate";
 import { getMcpServers } from "$lib/server/mcp/registry";
-import { isValidUrl } from "$lib/server/urlSafety";
+import { isAllowedMcpUrl } from "$lib/server/mcp/serverTrust";
 import { resetMcpToolsCache } from "$lib/server/mcp/tools";
 import { getOpenAiToolsForMcp } from "$lib/server/mcp/tools";
 import type {
@@ -98,13 +99,7 @@ export async function* runMcpFlow({
 			// Invalidate cached tool list when the set of servers changes at request-time
 			resetMcpToolsCache();
 			// Deduplicate by server name (request takes precedence)
-			const byName = new Map<
-				string,
-				{ name: string; url: string; headers?: Record<string, string> }
-			>();
-			for (const s of servers) byName.set(s.name, s);
-			for (const s of custom) byName.set(s.name, s);
-			servers = [...byName.values()];
+			servers = mergeMcpServers(servers, custom);
 			try {
 				logger.debug(
 					{
@@ -149,7 +144,7 @@ export async function* runMcpFlow({
 		const before = servers.slice();
 		servers = servers.filter((s) => {
 			try {
-				return isValidUrl(s.url);
+				return isAllowedMcpUrl(s.url);
 			} catch {
 				return false;
 			}
@@ -508,7 +503,10 @@ export async function* runMcpFlow({
 				logger.debug({ provider: providerHeader }, "[mcp] provider metadata emitted");
 			}
 
-			const toolCallState: Record<number, { id?: string; name?: string; arguments: string }> = {};
+			const toolCallState: Record<
+				number,
+				{ id?: string; name?: string; arguments: string; extraContent?: Record<string, unknown> }
+			> = {};
 			let firstToolDeltaLogged = false;
 			let sawToolCall = false;
 			let tokenCount = 0;
@@ -525,12 +523,14 @@ export async function* runMcpFlow({
 							index?: number;
 							id?: string;
 							function?: { name?: string; arguments?: string };
+							extra_content?: Record<string, unknown>;
 						};
 						const index = toolCall.index ?? 0;
 						const current = toolCallState[index] ?? { arguments: "" };
 						if (toolCall.id) current.id = toolCall.id;
 						if (toolCall.function?.name) current.name = toolCall.function.name;
 						if (toolCall.function?.arguments) current.arguments += toolCall.function.arguments;
+						if (toolCall.extra_content) current.extraContent = toolCall.extra_content;
 						toolCallState[index] = current;
 					}
 					if (!firstToolDeltaLogged) {
@@ -656,11 +656,15 @@ export async function* runMcpFlow({
 						}
 					);
 					const tc = nonStream.choices?.[0]?.message?.tool_calls ?? [];
-					calls = tc.map((t) => ({
-						id: t.id,
-						name: t.function?.name ?? "",
-						arguments: t.function?.arguments ?? "",
-					}));
+					calls = tc.map((t) => {
+						const extra = (t as { extra_content?: Record<string, unknown> }).extra_content;
+						return {
+							id: t.id,
+							name: t.function?.name ?? "",
+							arguments: t.function?.arguments ?? "",
+							...(extra ? { extraContent: extra } : {}),
+						};
+					});
 				} else {
 					calls = Object.values(toolCallState)
 						.map((c) => (c?.id && c?.name ? c : undefined))
@@ -669,16 +673,20 @@ export async function* runMcpFlow({
 							id: c?.id ?? "",
 							name: c?.name ?? "",
 							arguments: c?.arguments ?? "",
+							...(c?.extraContent ? { extraContent: c.extraContent } : {}),
 						})) as NormalizedToolCall[];
 				}
 
 				// Include the assistant message with tool_calls so the next round
 				// sees both the calls and their outputs, matching MCP branch behavior.
-				const toolCalls: ChatCompletionMessageToolCall[] = calls.map((call) => ({
+				// Echo provider extras (Gemini thought_signature) or the provider
+				// rejects the follow-up request.
+				const toolCalls = calls.map((call) => ({
 					id: call.id,
-					type: "function",
+					type: "function" as const,
 					function: { name: call.name, arguments: call.arguments },
-				}));
+					...(call.extraContent ? { extra_content: call.extraContent } : {}),
+				})) as ChatCompletionMessageToolCall[];
 
 				// Avoid sending <think> content back to the model alongside tool_calls
 				// to prevent confusing follow-up reasoning. Strip any think blocks.

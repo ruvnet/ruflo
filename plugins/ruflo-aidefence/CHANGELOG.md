@@ -2,6 +2,15 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.3.6 — 2027-01-01
+- fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
+
+## 0.3.5 — 2026-11-30
+- fix: Codex hook manifests, so this plugin's function hooks load under Codex as well as Claude Code (#5206).
+
+## 0.3.4 — 2026-11-05
+- feat: README documents the two new places aidefence's detector runs: AgentDB 3.4's opt-in `AGENTDB_INJECTION_GUARD=warn|block` on memory writes, and agentic-flow 3.2's `prompt_injection_scan` MCP tool (with `ecosystem_status` for the active engine and policy). Links the `injection-defense` skill from `ruflo init` instead of duplicating it
+
 ## 0.3.3 — 2026-10-12
 - fix: the shared text screen now catches `.env` and e-mailed credentials, no longer flags a model's token talk (`--max-tokens`, `/oauth/token`, "token usage"), and no longer flags values that only name where a secret lives (`./service-account.json`, `--set-secrets=NAME=NAME:latest`); every rule stays linear (#4094, thanks @proffesor-for-testing)
 

@@ -30,7 +30,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       const eq = a.indexOf('=');
       if (eq !== -1) {
         flags[a.slice(2, eq)] = a.slice(eq + 1);
-      } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+      } else if (a !== '--upsert' && i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
         flags[a.slice(2)] = argv[++i];
       } else {
         flags[a.slice(2)] = true;

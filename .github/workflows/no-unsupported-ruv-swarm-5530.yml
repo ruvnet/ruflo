@@ -1,0 +1,44 @@
+# Regression guard for issue #5530.
+#
+# Bug: Bundled init templates and mirrored repo templates invoked unsupported
+# `ruv-swarm` CLI subcommands (`github`, `actions`, `swarm`, `swarm-status`),
+# which print generic help and exit 0 instead of running the documented task.
+#
+# Rule enforced:
+#   No file under the bundled CLI `.claude/` tree or mirrored repo template
+#   trees (`.claude/`, `.agents/skills/`, `v3/@claude-flow/mcp/.claude/`)
+#   may contain `ruv-swarm(@<ver>)? (github|actions|swarm|swarm-status)( |$)`.
+name: no-unsupported-ruv-swarm-5530
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'v3/@claude-flow/cli/.claude/**'
+      - '.claude/**'
+      - '.agents/skills/**'
+      - 'v3/@claude-flow/mcp/.claude/**'
+      - 'scripts/audit-no-unsupported-ruv-swarm.mjs'
+      - '.github/workflows/no-unsupported-ruv-swarm-5530.yml'
+  pull_request:
+    paths:
+      - 'v3/@claude-flow/cli/.claude/**'
+      - '.claude/**'
+      - '.agents/skills/**'
+      - 'v3/@claude-flow/mcp/.claude/**'
+      - 'scripts/audit-no-unsupported-ruv-swarm.mjs'
+      - '.github/workflows/no-unsupported-ruv-swarm-5530.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify zero unsupported ruv-swarm commands in templates (#5530)
+        run: node scripts/audit-no-unsupported-ruv-swarm.mjs

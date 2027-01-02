@@ -11,6 +11,32 @@ import type { Command } from './types.js';
 
 const matches = (sc: Command, name: string): boolean => sc.name === name || !!sc.aliases?.includes(name);
 
+// These top-level parents intentionally consume free positional arguments in their actions.
+const POSITIONAL_PARENT_COMMANDS = new Set(['route']);
+
+export function findUnknownSubcommand(
+  target: Command,
+  args: string[],
+  pairLegacyStart = false,
+): { word: string; target: Command; path: string[] } | undefined {
+  let current = target;
+  let remaining = args;
+  const path: string[] = [];
+
+  while (current.subcommands?.length && remaining[0]) {
+    if (POSITIONAL_PARENT_COMMANDS.has(current.name) || (current.name === 'pair' && pairLegacyStart)) {
+      return undefined;
+    }
+    // A flag can interrupt parser path folding, leaving real children in positional args.
+    const next = current.subcommands.find((subcommand) => matches(subcommand, remaining[0]));
+    if (!next) return { word: remaining[0], target: current, path };
+    path.push(remaining[0]);
+    current = next;
+    remaining = remaining.slice(1);
+  }
+  return undefined;
+}
+
 export function resolveTargetCommand(
   command: Command,
   commandPath: string[],

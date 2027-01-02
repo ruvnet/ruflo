@@ -241,8 +241,7 @@ export async function transferKnowledge(
     if (
       categories &&
       categories.length > 0 &&
-      entryCategory &&
-      !categories.includes(entryCategory)
+      (!entryCategory || !categories.includes(entryCategory))
     ) {
       skipped++;
       continue;

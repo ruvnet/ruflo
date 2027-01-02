@@ -1,0 +1,279 @@
+name: Leaf npm Release
+
+# Publishes ONE @claude-flow/* leaf package from merged main with npm trusted
+# publishing (GitHub OIDC) and SLSA provenance. No npm token is used: the package
+# must have a trusted publisher on npmjs.com naming ruvnet/ruflo and this file
+# (leaf-npm-release.yml). The public train (@claude-flow/cli, claude-flow, ruflo)
+# is released by stable-npm-release.yml, not here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Leaf package directory under v3/@claude-flow
+        required: true
+        type: choice
+        options:
+          - security
+          - mcp
+          - codex
+          - plugin-agent-federation
+          - cli-core
+          - shared
+          - memory
+          - neural
+          - swarm
+          - providers
+          - aidefence
+          - guidance
+          - hooks
+      ref:
+        description: Commit or branch to build; must already be on main
+        required: false
+        type: string
+        default: main
+      allow_unmerged:
+        description: Build a pushed commit that is not on main yet (a leaf must be on npm before the CLI can pin it)
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: Build, verify and pack only; publish nothing
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leaf-npm-release-${{ inputs.package }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish @claude-flow/${{ inputs.package }}
+    if: github.actor == 'ruvnet'
+    runs-on: ubuntu-latest
+    # The npm trusted publishers name this environment, which only main may deploy
+    # to, so a workflow edited on another branch cannot obtain a publish token.
+    environment: npm-release
+    # id-token lets npm authenticate over OIDC and mint the provenance attestation.
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 45
+    env:
+      PKG_DIR: v3/@claude-flow/${{ inputs.package }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Require a commit that is on main
+        shell: bash
+        env:
+          ALLOW_UNMERGED: ${{ inputs.allow_unmerged }}
+        run: |
+          git fetch --no-tags --quiet origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            if [[ "$ALLOW_UNMERGED" != true ]]; then
+              echo "::error::$(git rev-parse HEAD) is not on main; leaf packages publish only merged code unless allow_unmerged is set"
+              exit 1
+            fi
+            echo "::warning::building $(git rev-parse HEAD), which is not on main (allow_unmerged)"
+          fi
+          echo "Building $(git rev-parse HEAD)"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 8
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+          cache-dependency-path: v3/pnpm-lock.yaml
+
+      - name: Validate package manifest
+        id: manifest
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const dir = process.env.PKG_DIR;
+          const pkg = JSON.parse(fs.readFileSync(`${dir}/package.json`, 'utf8'));
+          const fail = (msg) => { console.error(`::error::${pkg.name ?? dir}: ${msg}`); process.exit(1); };
+          if (pkg.name !== `@claude-flow/${dir.split('/').pop()}`) fail(`package name ${pkg.name} does not match its directory`);
+          if (pkg.private) fail('package is private');
+          if (!/^\d+\.\d+\.\d+$/.test(pkg.version)) fail(`version ${pkg.version} is not a stable release (no pre-releases from this workflow)`);
+          // Without a files allowlist npm ships whatever sits in the directory.
+          if (!Array.isArray(pkg.files) || pkg.files.length === 0) fail('package.json has no files allowlist');
+          if (pkg.publishConfig?.tag && pkg.publishConfig.tag !== 'latest') fail(`publishConfig.tag is ${pkg.publishConfig.tag}`);
+          // npm rejects --provenance when repository.url names another repository.
+          const repo = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+          const normalized = String(repo).replace(/^git\+/, '').replace(/\.git$/, '');
+          if (normalized !== 'https://github.com/ruvnet/ruflo') fail(`repository.url must point at github.com/ruvnet/ruflo for provenance, got ${repo}`);
+          const deps = { ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies };
+          for (const [name, spec] of Object.entries(deps)) {
+            if (String(spec).startsWith('workspace:')) fail(`dependency ${name} uses ${spec}, which npm cannot resolve`);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `name=${pkg.name}\nversion=${pkg.version}\n`);
+          console.log(`${pkg.name}@${pkg.version}`);
+          NODE
+
+      - name: Refuse a version that is already published
+        shell: bash
+        env:
+          PACKAGE: ${{ steps.manifest.outputs.name }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -H 'Cache-Control: no-cache' \
+            "https://registry.npmjs.org/${PACKAGE/\//%2f}/${VERSION}")"
+          if [[ "$status" == 200 ]]; then
+            echo "::error::${PACKAGE}@${VERSION} is already on npm; bump the version first"
+            exit 1
+          fi
+          if [[ "$status" != 404 ]]; then
+            echo "::error::registry answered ${status} for ${PACKAGE}@${VERSION}"
+            exit 1
+          fi
+
+      - name: Install and build
+        working-directory: v3
+        env:
+          PACKAGE: ${{ steps.manifest.outputs.name }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter "${PACKAGE}..." run --if-present build
+
+      - name: Run the package's own prepublish checks
+        # Packing below uses --ignore-scripts, so run prepublishOnly here
+        # (security: OAuth surface tests; memory: required and forbidden exports).
+        working-directory: ${{ env.PKG_DIR }}
+        run: npm run --if-present prepublishOnly
+
+      - name: Pack and inspect the archive
+        id: pack
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/pack"
+          mkdir -p "$out"
+          # Read the archive from disk, not npm's stdout: package tooling can print
+          # lines there ahead of the JSON.
+          (cd "$PKG_DIR" && npm pack --ignore-scripts --pack-destination "$out") >"$out/pack.log"
+          shopt -s nullglob
+          archives=("$out"/*.tgz)
+          if [[ "${#archives[@]}" -ne 1 ]]; then
+            echo "::error::expected one archive in $out, found ${#archives[@]}"
+            cat "$out/pack.log"
+            exit 1
+          fi
+          archive="${archives[0]}"
+          test -s "$archive"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | base64 -w0)"
+          tar -tzf "$archive" >"$out/files.txt"
+          echo "$(wc -l <"$out/files.txt") files in $(basename "$archive")"
+          # Local state that has leaked into published tarballs before.
+          if grep -E '(^|/)(\.claude-flow|\.swarm|\.claude|node_modules)/|(^|/)(settings(\.local)?\.json|\.env[^/]*|\.npmrc)$|\.(db|sqlite|pid|log)$' "$out/files.txt"; then
+            echo "::error::the archive contains local state or secrets-shaped files (listed above)"
+            exit 1
+          fi
+          echo "archive=$archive" >>"$GITHUB_OUTPUT"
+          echo "integrity=$integrity" >>"$GITHUB_OUTPUT"
+
+      - name: Smoke-test the archive
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+          PACKAGE: ${{ steps.manifest.outputs.name }}
+        run: |
+          smoke="$(mktemp -d)"
+          cd "$smoke"
+          npm init -y >/dev/null
+          npm install "$ARCHIVE" --omit=optional --no-audit --no-fund
+          PACKAGE="$PACKAGE" node --input-type=module -e '
+            const mod = await import(process.env.PACKAGE);
+            const names = Object.keys(mod);
+            if (names.length === 0) throw new Error(`${process.env.PACKAGE} exports nothing`);
+            console.log(`${process.env.PACKAGE} imports with ${names.length} exports`);'
+
+      - name: Upload the verified archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.package }}-${{ steps.manifest.outputs.version }}
+          path: ${{ steps.pack.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish with provenance and promote
+        # Real publishes only from main; a dry run stops after the archive is verified.
+        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+          INTEGRITY: ${{ steps.pack.outputs.integrity }}
+          PACKAGE: ${{ steps.manifest.outputs.name }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          # Node 22 ships npm 10, which cannot publish or move dist-tags over OIDC.
+          npm install -g npm@11.21.0
+          npm --version
+          # Publishers created with `npm trust` allow publish only, not dist-tag
+          # changes, so publish straight to latest; npm attaches provenance to every
+          # OIDC publish, and the checks below confirm it for this exact archive.
+          npm publish "$ARCHIVE" --provenance --ignore-scripts --access public --tag latest
+
+          # The upload is acknowledged before the version is readable. Wait for the
+          # registry to serve exactly the verified archive.
+          deadline=$((SECONDS + 1800))
+          delay=5
+          found=false
+          while (( SECONDS < deadline )); do
+            registry_integrity="$(curl -fsS --max-time 30 -H 'Cache-Control: no-cache' \
+              "https://registry.npmjs.org/${PACKAGE/\//%2f}/${VERSION}" 2>/dev/null |
+              node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).dist.integrity||"")}catch{}})' || true)"
+            if [[ "$registry_integrity" == "$INTEGRITY" ]]; then found=true; break; fi
+            if [[ -n "$registry_integrity" ]]; then
+              echo "::error::registry integrity ${registry_integrity} differs from the verified ${INTEGRITY}"
+              exit 1
+            fi
+            echo "${PACKAGE}@${VERSION} not readable yet (${SECONDS}s)"
+            sleep "$delay"
+            delay=$(( delay < 30 ? delay * 2 : 30 ))
+          done
+          test "$found" = true
+
+          attested=false
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 30 -H 'Cache-Control: no-cache' \
+              "https://registry.npmjs.org/-/npm/v1/attestations/${PACKAGE/\//%2f}@${VERSION}" 2>/dev/null |
+              node scripts/verify-npm-provenance.mjs; then
+              attested=true
+              break
+            fi
+            sleep 10
+          done
+          if [[ "$attested" != true ]]; then
+            echo "::error::${PACKAGE}@${VERSION} is published but has no matching SLSA provenance; deprecate it and investigate"
+            exit 1
+          fi
+
+          for attempt in {1..60}; do
+            latest="$(curl -fsS --max-time 30 -H 'Cache-Control: no-cache' \
+              "https://registry.npmjs.org/-/package/${PACKAGE/\//%2f}/dist-tags" 2>/dev/null |
+              node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).latest||"")}catch{}})' || true)"
+            if [[ "$latest" == "$VERSION" ]]; then
+              echo "${PACKAGE} latest=${VERSION}"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::${PACKAGE} latest did not move to ${VERSION}"
+          exit 1

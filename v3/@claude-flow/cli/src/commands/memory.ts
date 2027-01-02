@@ -9,15 +9,22 @@ import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { select, confirm, input } from '../prompt.js';
 import { callMCPTool, MCPClientError } from '../mcp-client.js';
+import { localCliContext } from '../mcp-tools/path-containment.js';
 import { distillCommand } from './memory-distill.js';
 import { backupCommand } from './memory-backup.js';
 import { countSiblingStoreRows } from '../memory/sibling-store.js';
 import { resolveDbPath } from '../memory/memory-initializer.js';
+import {
+  DEFAULT_MEMORY_BACKEND,
+  memoryBackendNotAppliedMessage,
+  resolveConfiguredMemoryBackend,
+} from '../memory/memory-root.js';
 import { MAX_LIST_EMBEDDINGS } from '../memory/embedding-q8.js';
 import { existsSync } from 'node:fs';
 import { siblingAgentDbPath } from '../memory/memory-bridge.js';
 import { validateIdentifier } from '../mcp-tools/validate-input.js';
-import { memoryKeyError } from '../mcp-tools/memory-tools.js';
+import { memoryKeyError, MEMORY_SCOPES, resolveScopedNamespace } from '../mcp-tools/memory-tools.js';
+import { memoryPeek } from '../memory/memory-peek.js';
 
 /**
  * #3228: a miss in one store is not a miss in the memory.
@@ -78,6 +85,33 @@ const DB_PATH_OPTION = {
     'Precedence: --path > CLAUDE_FLOW_DB_PATH > CLAUDE_FLOW_MEMORY_PATH/memory.db > cwd/.swarm/memory.db',
   type: 'string' as const,
 };
+
+// #1227: AgentMemoryScope flags, shared by store / retrieve / search. Same
+// resolution as the MCP tools: --scope + --agent prefix the namespace as
+// agent-memory:<scope>:<agent>:<namespace>; neither flag → unchanged.
+const SCOPE_OPTIONS = [
+  {
+    name: 'scope',
+    description: 'AgentMemoryScope: project | local | user (requires --agent; #1227)',
+    type: 'string' as const,
+    choices: [...MEMORY_SCOPES],
+  },
+  {
+    name: 'agent',
+    description: 'Agent id whose scoped memory to use (letters, digits, _ and -; requires --scope)',
+    type: 'string' as const,
+  },
+];
+
+/** Resolve --scope/--agent onto a namespace, printing the error on failure. */
+function scopedNamespaceFromFlags(ctx: CommandContext, namespace: string): string | null {
+  const scoped = resolveScopedNamespace({ scope: ctx.flags.scope, agentId: ctx.flags.agent, namespace });
+  if (!scoped.ok) {
+    output.printError(scoped.error);
+    return null;
+  }
+  return scoped.namespace;
+}
 
 // Store command
 const storeCommand: Command = {
@@ -157,20 +191,24 @@ const storeCommand: Command = {
       type: 'string',
       choices: ['user_claim', 'agent_output', 'system_observation', 'tool_result', 'unknown'],
     },
+    ...SCOPE_OPTIONS,
     DB_PATH_OPTION
   ],
   examples: [
-    { command: 'claude-flow memory store -k "api/auth" -v "JWT implementation"', description: 'Store text' },
+    { command: 'claude-flow memory store -k "api/auth" --value "JWT implementation"', description: 'Store text' },
+    { command: 'claude-flow memory store -k "style" --value "tabs" --scope local --agent coder', description: 'Store in the local scope of agent "coder" (#1227)' },
     { command: 'claude-flow memory store -k "pattern/singleton" --vector', description: 'Store vector' },
-    { command: 'claude-flow memory store -k "pattern" -v "new" --no-upsert', description: 'Strict insert (fail if key exists)' },
-    { command: 'claude-flow memory store -k "user/goal" -v "ship by Friday" --provenance user_claim', description: 'Store with typed provenance (ADR-323)' }
+    { command: 'claude-flow memory store -k "pattern" --value "new" --no-upsert', description: 'Strict insert (fail if key exists)' },
+    { command: 'claude-flow memory store -k "user/goal" --value "ship by Friday" --provenance user_claim', description: 'Store with typed provenance (ADR-323)' }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const key = ctx.flags.key as string;
     let value = ctx.flags.value as string || ctx.args[0];
     // #2461: without `|| 'default'`, omitting -n stores under the literal
     // string namespace "undefined" — silent data loss for first-time users.
-    const namespace = (ctx.flags.namespace as string) || 'default';
+    // #1227: --scope/--agent move the write into that scope's partition.
+    const namespace = scopedNamespaceFromFlags(ctx, (ctx.flags.namespace as string) || 'default');
+    if (namespace === null) return { success: false, exitCode: 1 };
     const ttl = ctx.flags.ttl as number;
     const tags = ctx.flags.tags ? (ctx.flags.tags as string).split(',') : [];
     const asVector = ctx.flags.vector as boolean;
@@ -353,13 +391,16 @@ const retrieveCommand: Command = {
       type: 'boolean',
       default: false
     },
+    ...SCOPE_OPTIONS,
     DB_PATH_OPTION
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const key = ctx.flags.key as string || ctx.args[0];
     // #2461: mirror the store-side default so `memory retrieve -k k` (no -n)
     // looks under "default" rather than the literal namespace "undefined".
-    const namespace = (ctx.flags.namespace as string) || 'default';
+    // #1227: --scope/--agent read only that scope's partition.
+    const namespace = scopedNamespaceFromFlags(ctx, (ctx.flags.namespace as string) || 'default');
+    if (namespace === null) return { success: false, exitCode: 1 };
 
     if (!key) {
       output.printError('Key is required');
@@ -507,6 +548,7 @@ const searchCommand: Command = {
       description: 'Comma-separated provenance types to restrict results to: user_claim,agent_output,system_observation,tool_result,unknown — ADR-323',
       type: 'string',
     },
+    ...SCOPE_OPTIONS,
     DB_PATH_OPTION
   ],
   examples: [
@@ -543,6 +585,15 @@ const searchCommand: Command = {
     if (!query) {
       output.printError('Query is required. Use --query or -q');
       return { success: false, exitCode: 1 };
+    }
+
+    // #1227: with --scope/--agent the search stays inside that scope; an
+    // omitted --namespace there means the scope's "default", matching store
+    // and retrieve. Without them nothing changes (omitted → every namespace).
+    if (ctx.flags.scope !== undefined || ctx.flags.agent !== undefined) {
+      const scopedNs = scopedNamespaceFromFlags(ctx, (ctx.flags.namespace as string) || 'default');
+      if (scopedNs === null) return { success: false, exitCode: 1 };
+      namespace = scopedNs;
     }
 
     // #2760 SCM routed memory (v1 MVP) — classify query intent and
@@ -661,6 +712,8 @@ const searchCommand: Command = {
 
       let results: { key: string; score: number; namespace: string; preview: string; provenanceType?: string }[];
       let searchTimeMs: number;
+      // #5349: backend behind the semantic search, for the mock warning below.
+      let embeddingBackend: 'onnx' | 'mock' | undefined;
       let smartStats: Record<string, unknown> | undefined;
       let backendLabel = 'HNSW + sql.js';
 
@@ -697,9 +750,12 @@ const searchCommand: Command = {
             dbPath: dbPathSearch,
             provenanceFilter,
           });
+          if (r.embeddingBackend) embeddingBackend = r.embeddingBackend;
           return {
             results: r.results.map(e => ({
-              id: e.id,
+              // #2271: searchEntries() ids are truncated to 12 chars and collide
+              // for entries written within ~2.8h; SmartRetrieval dedupes on id.
+              id: JSON.stringify([e.namespace, e.key]),
               key: e.key,
               content: e.content,
               score: e.score,
@@ -753,6 +809,11 @@ const searchCommand: Command = {
           provenanceType: r.provenanceType,
         }));
         searchTimeMs = searchResult.searchTime;
+        if (searchResult.skippedMismatchedEmbeddings) {
+          // stderr, so --format json stays parseable.
+          console.error(`[WARN] ${searchResult.skippedMismatchedEmbeddings} entries were embedded by a different model (vector length differs) and were matched by keyword only. Re-embed them, e.g. after a hash fallback.`);
+        }
+        embeddingBackend = searchResult.embeddingBackend;
       }
 
       // #2790 fix (hybrid mode): union keyword results with semantic
@@ -773,9 +834,15 @@ const searchCommand: Command = {
       }
 
       if (ctx.flags.format === 'json') {
-        output.printJson({ query, searchType, results, searchTime: `${searchTimeMs}ms`, ...(smartStats ? { stats: smartStats } : {}) });
+        output.printJson({ query, searchType, results, searchTime: `${searchTimeMs}ms`, ...(embeddingBackend ? { embeddingBackend } : {}), ...(smartStats ? { stats: smartStats } : {}) });
         await warnIfSiblingHasRows(ctx.flags.path, results.length);
         return { success: true, data: results };
+      }
+
+      // #5349: the CLI path most users hit was still silent on the mock
+      // embedder. One line, human output only — JSON carries the field above.
+      if (embeddingBackend === 'mock') {
+        output.printWarning('Memory is running on the mock embedder: similarity scores are not semantically meaningful. Run `claude-flow doctor --component memory` for details.');
       }
 
       // Performance stats
@@ -851,7 +918,7 @@ const listCommand: Command = {
     },
     {
       name: 'embeddings',
-      description: `ADR-472: with --format json, add each entry's stored embedding as int8+scale (embeddingQ8: {dims, scale, b64}); read-only, at most ${MAX_LIST_EMBEDDINGS} entries per call`,
+      description: `ADR-472: with --format json, add each entry's stored embedding as int8+scale (embeddingQ8: {dims, scale, b64}) and its content; read-only, at most ${MAX_LIST_EMBEDDINGS} entries per call`,
       type: 'boolean',
       default: false
     },
@@ -861,12 +928,17 @@ const listCommand: Command = {
     const namespace = ctx.flags.namespace as string;
     const limit = ctx.flags.limit as number;
     const includeEmbedding = ctx.flags.embeddings === true && ctx.flags.format === 'json';
+    // Mirrors memory_list's MCP tool handling: comma-separated flag →
+    // non-empty string array, require entries to carry every tag (AND).
+    const tags = ctx.flags.tags
+      ? (ctx.flags.tags as string).split(',').map(t => t.trim()).filter((t): t is string => t.length > 0)
+      : undefined;
 
     // Use sql.js directly for consistent data access
     try {
       const { listEntries, resolveDbPath: _rdbList } = await import('../memory/memory-initializer.js');
       const dbPathList = _rdbList(ctx.flags.path as string | undefined);
-      const listResult = await listEntries({ namespace, limit, offset: 0, dbPath: dbPathList, ...(includeEmbedding && { includeEmbedding: true }) });
+      const listResult = await listEntries({ namespace, limit, offset: 0, dbPath: dbPathList, tags, ...(includeEmbedding && { includeEmbedding: true, includeContent: true }) });
 
       if (!listResult.success) {
         output.printError(`Failed to list: ${listResult.error}`);
@@ -1147,7 +1219,7 @@ const statsCommand: Command = {
     // Call MCP memory/stats tool for real statistics
     try {
       const dbPath = resolveDbPath(ctx.flags.path as string | undefined);
-      const statsResult = await callMCPTool('memory_stats', { dbPath }) as {
+      const statsResult = await callMCPTool('memory_stats', { dbPath }, localCliContext()) as {
         available?: boolean;
         error?: string;
         truncated?: boolean;
@@ -1166,14 +1238,19 @@ const statsCommand: Command = {
         return { success: false, exitCode: 1 };
       }
       const unreadStore = await countSiblingStoreRows(dbPath);
+      // #5157: show a configured memory.backend beside the effective one —
+      // the runtime has no backend selector, so it is never applied.
+      const configured = resolveConfiguredMemoryBackend(ctx.cwd);
+      const vectors = statsResult.entriesWithEmbeddings ?? 0;
       const stats = {
         ...(unreadStore ? { unreadStore } : {}),
         ...(statsResult.truncated ? { truncated: true } : {}),
         backend: statsResult.backend,
+        ...(configured ? { configuredBackend: { ...configured, applied: false } } : {}),
         entries: {
           total: statsResult.totalEntries,
-          vectors: 0, // Would need vector backend support
-          text: statsResult.totalEntries
+          vectors,
+          text: statsResult.totalEntries - vectors
         },
         storage: {
           total: statsResult.totalSize ?? 'unknown',
@@ -1191,6 +1268,9 @@ const statsCommand: Command = {
 
       if (unreadStore) {
         output.printWarning(`${unreadStore.rows} entries are in ${unreadStore.path} and were not read here. Read them with --path ${unreadStore.path}.`);
+      }
+      if (configured && configured.value !== DEFAULT_MEMORY_BACKEND) {
+        output.printWarning(`${memoryBackendNotAppliedMessage(configured.value)} (set by ${configured.source})`);
       }
       output.writeln();
       output.writeln(output.bold('Memory Statistics'));
@@ -1303,6 +1383,57 @@ const statsCommand: Command = {
       return { success: true, data: stats };
     } catch (error) {
       output.printError(`Failed to get stats: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      return { success: false, exitCode: 1 };
+    }
+  }
+};
+
+// #3508: read-only route/peek — which store files this cwd resolves to,
+// their row counts and last write, without creating or initializing
+// anything. Unlike `stats`, this never calls into the MCP tool layer (no
+// `authorizeMcpTool` receipt, no `ensureInitialized()`): it reads both
+// files directly, in-process, read-only.
+const peekCommand: Command = {
+  name: 'peek',
+  description: 'Report which memory store files this cwd resolves to, their row counts and last write — read-only, creates nothing',
+  options: [DB_PATH_OPTION],
+  action: async (ctx: CommandContext): Promise<CommandResult> => {
+    try {
+      const result = await memoryPeek({ path: ctx.flags.path as string | undefined });
+
+      if (ctx.flags.format === 'json') {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
+
+      output.writeln();
+      output.writeln(output.bold('Memory Peek'));
+      output.writeln();
+      output.writeln(`cwd: ${result.cwd}`);
+      output.writeln(`root: ${result.root.path} (source: ${result.root.source})`);
+      output.writeln();
+      output.printTable({
+        columns: [
+          { key: 'role', header: 'Role', width: 6 },
+          { key: 'path', header: 'Path', width: 40 },
+          { key: 'exists', header: 'Exists', width: 8 },
+          { key: 'rows', header: 'Rows', width: 8, align: 'right' },
+          { key: 'lastWrite', header: 'Last Write', width: 24 },
+        ],
+        data: result.stores.map((store) => ({
+          role: store.role,
+          path: store.path,
+          exists: store.exists ? 'yes' : 'no',
+          rows: store.encrypted ? 'encrypted' : (store.rows === null ? 'unknown' : String(store.rows)),
+          lastWrite: store.lastWrite ?? 'N/A',
+        })),
+      });
+      output.writeln();
+      output.writeln(`Shared keys (same namespace+key in both stores): ${result.sharedKeys === null ? 'unknown' : result.sharedKeys}`);
+
+      return { success: true, data: result };
+    } catch (error) {
+      output.printError(`Failed to peek: ${error instanceof Error ? error.message : 'Unknown error'}`);
       return { success: false, exitCode: 1 };
     }
   }
@@ -1500,7 +1631,7 @@ const cleanupCommand: Command = {
         ],
         data: [
           { category: 'Expired (TTL)', count: result.candidates.expired },
-          { category: 'Stale (unused)', count: result.candidates.stale },
+          { category: 'Stale (age)', count: result.candidates.stale },
           { category: 'Low Quality', count: result.candidates.lowQuality },
           { category: output.bold('Total'), count: output.bold(String(result.candidates.total)) }
         ]
@@ -1715,7 +1846,7 @@ const exportCommand: Command = {
     {
       name: 'format',
       short: 'f',
-      description: 'Export format (json, csv, binary)',
+      description: 'Export format (json; csv and binary fall back to JSON today)',
       type: 'string',
       choices: ['json', 'csv', 'binary'],
       default: 'json'
@@ -1728,14 +1859,15 @@ const exportCommand: Command = {
     },
     {
       name: 'include-vectors',
-      description: 'Include vector embeddings',
-      type: 'boolean',
-      default: true
-    }
+      description: 'Include vector embeddings (advisory — vectors are not exported yet)',
+      type: 'boolean'
+    },
+    DB_PATH_OPTION
   ],
   examples: [
     { command: 'claude-flow memory export -o ./backup.json', description: 'Export all to JSON' },
-    { command: 'claude-flow memory export -o ./data.csv -f csv', description: 'Export to CSV' }
+    { command: 'claude-flow memory export -o ./agentdb.json --path .swarm/agentdb-memory.db', description: 'Export one specific store' },
+    { command: 'claude-flow memory export -o ./data.csv -f csv', description: 'CSV (falls back to JSON today)' }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const outputPath = ctx.flags.output as string;
@@ -1758,17 +1890,30 @@ const exportCommand: Command = {
           patterns: number;
         };
         fileSize: string;
+        note?: string;
+        warnings?: string[];
       }>('memory_export', {
         outputPath,
         format,
         namespace: ctx.flags.namespace,
         includeVectors: ctx.flags.includeVectors ?? true,
-      });
+        dbPath: resolveDbPath(ctx.flags.path as string | undefined),
+      }, localCliContext());
+
+      // memory_export reports failure as { error } rather than throwing; without
+      // this check the command printed "Exported to undefined" and then crashed
+      // reading result.exported.entries (#4204).
+      if (!result || (result as { error?: string }).error || !result.exported) {
+        output.printError(`Export error: ${(result as { error?: string } | undefined)?.error ?? 'memory_export returned no export summary'}`);
+        return { success: false, exitCode: 1 };
+      }
 
       output.printSuccess(`Exported to ${result.outputPath}`);
+      if (result.note) output.printWarning(result.note);
+      result.warnings?.forEach(warning => output.printWarning(warning));
       output.printList([
         `Entries: ${result.exported.entries}`,
-        `Vectors: ${result.exported.vectors}`,
+        `Entries with embeddings: ${result.exported.vectors} (vectors are not written to the file yet)`,
         `Patterns: ${result.exported.patterns}`,
         `File size: ${result.fileSize}`
       ]);
@@ -1828,6 +1973,9 @@ const importCommand: Command = {
 
     try {
       const result = await callMCPTool<{
+        success?: boolean;
+        error?: string;
+        failed?: number;
         inputPath: string;
         imported: {
           entries: number;
@@ -1841,7 +1989,23 @@ const importCommand: Command = {
         merge: ctx.flags.merge ?? true,
         namespace: ctx.flags.namespace,
         dbPath: resolveDbPath(ctx.flags.path as string | undefined),
-      });
+      }, localCliContext());
+
+      // memory_import reports a bad file as { error } rather than throwing, and
+      // a partial write as { success: false, error, imported }. Without this the
+      // command printed "Imported from undefined" and crashed on result.imported,
+      // or reported success for an import that dropped entries.
+      const failure = (result as { error?: string } | undefined)?.error;
+      if (!result || failure || result.success === false || !result.imported) {
+        output.printError(`Import error: ${failure ?? 'memory_import returned no import summary'}`);
+        if (result?.imported) {
+          output.printList([
+            `Entries imported: ${result.imported.entries}`,
+            `Failed: ${result.failed ?? 'unknown'}`,
+          ]);
+        }
+        return { success: false, exitCode: 1 };
+      }
 
       output.printSuccess(`Imported from ${result.inputPath}`);
       output.printList([
@@ -2257,12 +2421,13 @@ const classifyCommand: Command = {
 export const memoryCommand: Command = {
   name: 'memory',
   description: 'Memory management commands',
-  subcommands: [initMemoryCommand, storeCommand, retrieveCommand, searchCommand, listCommand, deleteCommand, purgeCommand, statsCommand, configureCommand, cleanupCommand, compressCommand, exportCommand, importCommand, distillCommand, backupCommand, classifyCommand, selectOperatorCommand],
+  subcommands: [initMemoryCommand, storeCommand, retrieveCommand, searchCommand, listCommand, deleteCommand, purgeCommand, statsCommand, peekCommand, configureCommand, cleanupCommand, compressCommand, exportCommand, importCommand, distillCommand, backupCommand, classifyCommand, selectOperatorCommand],
   options: [],
   examples: [
-    { command: 'claude-flow memory store -k "key" -v "value"', description: 'Store data' },
+    { command: 'claude-flow memory store -k "key" --value "value"', description: 'Store data' },
     { command: 'claude-flow memory search -q "auth patterns"', description: 'Search memory' },
-    { command: 'claude-flow memory stats', description: 'Show statistics' }
+    { command: 'claude-flow memory stats', description: 'Show statistics' },
+    { command: 'claude-flow memory peek', description: 'Read-only: which store files this cwd resolves to, rows, last write' }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     output.writeln();
@@ -2279,6 +2444,7 @@ export const memoryCommand: Command = {
       `${output.highlight('list')}       - List memory entries`,
       `${output.highlight('delete')}     - Delete memory entry`,
       `${output.highlight('stats')}      - Show statistics`,
+      `${output.highlight('peek')}       - Read-only: resolved store files, rows, last write (creates nothing)`,
       `${output.highlight('configure')}  - Configure backend`,
       `${output.highlight('cleanup')}    - Clean expired entries`,
       `${output.highlight('compress')}   - Compress database`,

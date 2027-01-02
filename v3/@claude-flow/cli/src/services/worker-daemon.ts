@@ -13,8 +13,8 @@
 
 import { ConfigFileManager } from './config-file-manager.js';
 import { EventEmitter } from 'events';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync, renameSync } from 'fs';
-import { cpus } from 'os';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync, renameSync, statSync } from 'fs';
+import { cpus, homedir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'node:module';
 import { writeFileAtomic } from '../fs-secure.js';
@@ -31,15 +31,24 @@ import {
 // service itself is owned/frozen elsewhere (memory-distillation.ts) — it is
 // incremental (rowid cursor), non-destructive, transactional, and
 // quick_check-gated, so it's safe to call unconditionally on every tick.
-import { runDistillation, defaultMemoryDbPath, type DistillReport } from './memory-distillation.js';
+import {
+  runDistillationForStores,
+  projectMemoryDbPaths,
+  type DistillReport,
+  type StoreDistillResult,
+} from './memory-distillation.js';
 import { backupProjectMemoryDbs } from './memory-backup.js';
+import { dispatchQueueDir } from './dispatch-queue.js';
 import { resolveGitWorkspaceIdentity, type GitWorkspaceIdentity } from './git-workspace-identity.js';
 import { getWorkspaceLeaseRegistry } from './workspace-lease.js';
 import { getRepoSupervisorRegistry, type SupervisorRecord } from './repo-supervisor.js';
+import { createAvailableMemoryReader, type AvailableMemoryReader } from './available-memory.js';
 
 // Daemon config is read synchronously from the constructor. In an ESM build,
 // bare `require` is undefined, so use a module-relative require for YAML.
 const requireYaml = createRequire(import.meta.url);
+const DAEMON_LOG_MAX_BYTES = 5 * 1024 * 1024;
+const DAEMON_LOG_BACKUPS = 3;
 
 // Worker types matching hooks-tools.ts
 export type WorkerType =
@@ -230,6 +239,19 @@ function readEnvSecsAsMs(name: string, defaultMs: number): number {
 /**
  * Worker Daemon - Manages background workers with Node.js
  */
+/** `daemon.aiWorkers.enabled` from the USER-level config only (never the project's). */
+function readUserAiWorkersOptIn(): boolean | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(homedir(), '.claude-flow', 'config.json'), 'utf-8'));
+    const nested = raw?.daemon?.aiWorkers?.enabled;
+    const dotted = raw?.['daemon.aiWorkers.enabled'];
+    const v = nested ?? dotted;
+    return typeof v === 'boolean' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class WorkerDaemon extends EventEmitter {
   private config: DaemonConfig;
   private workers: Map<WorkerType, WorkerState> = new Map();
@@ -255,6 +277,7 @@ export class WorkerDaemon extends EventEmitter {
   // path, `ruflo daemon trigger -w <worker>` runs before headlessAvailable
   // is set and falls through to the local stub in ~2ms.
   private headlessInitPromise: Promise<void> = Promise.resolve();
+  private processingDispatchQueue = false;
 
   // Preserve the original constructor config so we can detect explicit overrides
   // during state restoration (R1: constructor config takes priority over stale state)
@@ -268,6 +291,9 @@ export class WorkerDaemon extends EventEmitter {
   // originalConfig — so a config.json override kept losing to whatever
   // .claude-flow/daemon-state.json had persisted from a previous run.
   private fileConfigResourceThresholds?: { maxCpuLoad?: number; minFreeMemoryPercent?: number };
+
+  // #4462 — the same record for maxConcurrent / workerTimeoutMs.
+  private fileConfigScalars?: { maxConcurrent?: number; workerTimeoutMs?: number };
 
   // #2661 root-fix — resolved once (git identity doesn't change at runtime)
   // and reused for lease heartbeats + supervisor election, both gated on
@@ -290,6 +316,7 @@ export class WorkerDaemon extends EventEmitter {
       maxCpuLoad: fileConfig.maxCpuLoad,
       minFreeMemoryPercent: fileConfig.minFreeMemoryPercent,
     };
+    this.fileConfigScalars = { maxConcurrent: fileConfig.maxConcurrent, workerTimeoutMs: fileConfig.workerTimeoutMs };
 
     // CPU-proportional smart default instead of hardcoded 2.0
     const cpuCount = WorkerDaemon.getEffectiveCpuCount();
@@ -333,9 +360,15 @@ export class WorkerDaemon extends EventEmitter {
       // #2661 — AI workers are opt-in: flag > config.json > env > OFF.
       // Deliberately NOT restored from daemon-state.json (initializeWorkerStates
       // whitelist) so a stale state file can never resurrect consent.
+      // SECURITY: the project's own config file is repo content and may come
+      // from a clone, so it can never switch AI workers on. Only the flag, the
+      // env var, or the user-level ~/.claude-flow/config.json can.
+      // A project file may still say `false` (it can only make this safer).
       aiWorkersEnabled: config?.aiWorkersEnabled
-        ?? fileConfig.aiWorkersEnabled
-        ?? (process.env.RUFLO_DAEMON_AI_WORKERS === '1'),
+        ?? (fileConfig.aiWorkersEnabled === false ? false : undefined)
+        ?? (process.env.RUFLO_DAEMON_AI_WORKERS === '1' ? true : undefined)
+        ?? readUserAiWorkersOptIn()
+        ?? false,
       workers: (config?.workers ?? DEFAULT_WORKERS).map(worker => ({ ...worker })),
       enabledWorkers: config?.enabledWorkers,
     };
@@ -389,7 +422,7 @@ export class WorkerDaemon extends EventEmitter {
     if (!this.config.aiWorkersEnabled) {
       this.log(
         'info',
-        'AI workers disabled (default) - all workers run local-only. Enable with `daemon start --headless`, daemon.aiWorkers.enabled=true, or RUFLO_DAEMON_AI_WORKERS=1 (#2661)'
+        'AI workers disabled (default) - all workers run local-only. Enable with `daemon start --headless`, daemon.aiWorkers.enabled=true in ~/.claude-flow/config.json (a project config cannot enable it), or RUFLO_DAEMON_AI_WORKERS=1 (#2661)'
       );
       return;
     }
@@ -563,14 +596,22 @@ export class WorkerDaemon extends EventEmitter {
     }
 
     try {
-      // The CLI writes nested objects; legacy files use dotted keys. Scoped
+      // The CLI writes nested objects; legacy files use dotted keys. Each
+      // key resolves independently through scopes.project -> values -> root
+      // — `values` is the envelope config_set writes for its default scope
+      // (#3192 — without this, config_set daemon.idleSecs 0 has no effect
+      // on the running daemon even though it succeeds and updates
+      // config.json) — rather than picking one whole object as "cfg", since
+      // a config.json can legitimately have some keys written under
+      // scopes.project (project-scoped config_set calls) and others under
+      // values (default-scope config_set calls) at the same time. Scoped
       // values retain precedence, including explicit false and zero.
       const read = (obj: Record<string, any> | undefined, key: string): unknown => {
         if (!obj) return undefined;
         return obj[key] ?? key.split('.').reduce((value, part) =>
           value && typeof value === 'object' && Object.hasOwn(value, part) ? value[part] : undefined, obj as any);
       };
-      const get = (key: string) => read(raw?.scopes?.project, key) ?? read(raw, key);
+      const get = (key: string) => read(raw?.scopes?.project, key) ?? read(raw?.values, key) ?? read(raw, key);
       const rawAutoStart = get('daemon.autoStart');
       const rawCpuLoad = get('daemon.resourceThresholds.maxCpuLoad');
       const rawMinMem = get('daemon.resourceThresholds.minFreeMemoryPercent');
@@ -757,21 +798,39 @@ export class WorkerDaemon extends EventEmitter {
     try { unlinkSync(file); } catch { /* ignore */ }
   }
 
+  // #2935 — on Darwin, os.freemem() leaves out reclaimable inactive pages, so
+  // the memory gate measures available memory from vm_stat instead (see
+  // available-memory.ts). One reader per daemon keeps its short cache local.
+  private memoryReader: AvailableMemoryReader = createAvailableMemoryReader();
+  private memoryFallbackLogged = false;
+  private memoryDiagnosticLogged = false;
+
   /**
    * Check if system resources allow worker execution
    */
   private async canRunWorker(): Promise<{ allowed: boolean; reason?: string }> {
     const os = await import('os');
     const cpuLoad = os.loadavg()[0];
-    const totalMem = os.totalmem();
-    const freeMem = os.freemem();
-    const freePercent = (freeMem / totalMem) * 100;
+    const memory = await this.memoryReader.read();
+
+    // Report a degraded measurement once per daemon lifetime, whatever the verdict.
+    if (memory.fallbackReason && !this.memoryFallbackLogged) {
+      this.memoryFallbackLogged = true;
+      this.log('warn', `Memory gate falling back to os.freemem(): ${memory.fallbackReason}`);
+    }
+    if (memory.diagnostic && !this.memoryDiagnosticLogged) {
+      this.memoryDiagnosticLogged = true;
+      this.log('warn', `Memory gate measurement unavailable (${memory.diagnostic}); memory check not enforced`);
+    }
 
     if (cpuLoad > this.config.resourceThresholds.maxCpuLoad) {
       return { allowed: false, reason: `CPU load too high: ${cpuLoad.toFixed(2)}` };
     }
-    if (freePercent < this.config.resourceThresholds.minFreeMemoryPercent) {
-      return { allowed: false, reason: `Memory too low: ${freePercent.toFixed(1)}% free` };
+    if (memory.percent < this.config.resourceThresholds.minFreeMemoryPercent) {
+      return {
+        allowed: false,
+        reason: `Memory too low: ${memory.percent.toFixed(1)}% available (${memory.source})`,
+      };
     }
     return { allowed: true };
   }
@@ -845,10 +904,16 @@ export class WorkerDaemon extends EventEmitter {
             this.config.resourceThresholds.minFreeMemoryPercent = rt.minFreeMemoryPercent;
           }
         }
-        if (typeof saved.config?.maxConcurrent === 'number' && saved.config.maxConcurrent > 0) {
+        // #4462 — same rule for the two scalar fields: constructor arg or
+        // config.json beats saved state, which only fills in what neither set.
+        const maxConcurrentExplicit = this.originalConfig?.maxConcurrent !== undefined
+          || this.fileConfigScalars?.maxConcurrent !== undefined;
+        const workerTimeoutExplicit = this.originalConfig?.workerTimeoutMs !== undefined
+          || this.fileConfigScalars?.workerTimeoutMs !== undefined;
+        if (!maxConcurrentExplicit && typeof saved.config?.maxConcurrent === 'number' && saved.config.maxConcurrent > 0) {
           this.config.maxConcurrent = saved.config.maxConcurrent;
         }
-        if (typeof saved.config?.workerTimeoutMs === 'number' && saved.config.workerTimeoutMs > 0) {
+        if (!workerTimeoutExplicit && typeof saved.config?.workerTimeoutMs === 'number' && saved.config.workerTimeoutMs > 0) {
           this.config.workerTimeoutMs = saved.config.workerTimeoutMs;
         }
 
@@ -1030,14 +1095,30 @@ export class WorkerDaemon extends EventEmitter {
 
   /**
    * #1845: ingest queue entries written by mcp__hooks_worker-dispatch.
-   * Each entry is a JSON file at `.claude-flow/daemon-queue/<id>.json`
+   * Each entry is a JSON file `<id>.json` in dispatchQueueDir(projectRoot)
    * with `{ workerId, trigger, context, enqueuedAt }`. We move processed
-   * files to `.claude-flow/daemon-queue/.processed/` so the daemon never
-   * re-runs the same dispatch and operators can inspect history.
+   * files to its `.processed/` so the daemon never re-runs the same
+   * dispatch and operators can inspect history.
    */
   private async processDispatchQueue(): Promise<void> {
     if (!this.running) return;
-    const queueDir = join(this.projectRoot, '.claude-flow', 'daemon-queue');
+    // One pass at a time: an entry moves to .processed/ only after its worker
+    // finishes, so an overlapping poll would run it again.
+    if (this.processingDispatchQueue) return;
+    this.processingDispatchQueue = true;
+    try {
+      await this.drainDispatchQueue();
+    } finally {
+      this.processingDispatchQueue = false;
+    }
+  }
+
+  private async drainDispatchQueue(): Promise<void> {
+    // In the user's state dir, not `.claude-flow/daemon-queue` under the
+    // project: a cloned repository could ship entries there, and in a single
+    // clone this daemon is the repository supervisor, so the gate alone does
+    // not stop them.
+    const queueDir = dispatchQueueDir(this.projectRoot);
     if (!existsSync(queueDir)) return;
 
     let entries: string[];
@@ -1056,6 +1137,8 @@ export class WorkerDaemon extends EventEmitter {
     }
 
     for (const entry of entries) {
+      // stop() cancels running workers; do not start the next entry after it.
+      if (!this.running) break;
       const src = join(queueDir, entry);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       let payload: any;
@@ -1068,13 +1151,20 @@ export class WorkerDaemon extends EventEmitter {
       }
       const trigger = payload?.trigger as WorkerType | undefined;
       const workerId = payload?.workerId as string | undefined;
-      if (!trigger || !this.config.workers.some((w) => w.type === trigger)) {
+      const workerConfig = trigger ? this.config.workers.find((w) => w.type === trigger) : undefined;
+      if (!trigger || !workerConfig) {
         try { fs.renameSync(src, join(processedDir, `unknown-${entry}`)); } catch { /* ok */ }
+        continue;
+      }
+      if (!workerConfig.enabled) {
+        // A queue entry may not run a worker the user has switched off.
+        this.log('warn', `Skipped queued ${trigger}: worker is disabled`);
+        try { fs.renameSync(src, join(processedDir, `disabled-${entry}`)); } catch { /* ok */ }
         continue;
       }
       try {
         this.log('info', `Dequeued ${trigger}${workerId ? ` (id=${workerId})` : ''} from MCP dispatch queue`);
-        await this.triggerWorker(trigger);
+        await this.triggerWorker(trigger, { manualTrigger: false });
       } catch (err) {
         this.log('warn', `Queued worker ${trigger} failed: ${(err as Error).message}`);
       } finally {
@@ -1312,6 +1402,15 @@ export class WorkerDaemon extends EventEmitter {
     const internalConfig = workerConfig as WorkerConfigInternal;
     const staggerOffset = internalConfig.offsetMs || 0;
 
+    // #4410: only one timer may own a worker type. A redundant enable used to
+    // schedule a second timeout while this.timers kept only the newer handle,
+    // so the original leaked and could fire again after stop().
+    const previousTimer = this.timers.get(workerConfig.type);
+    if (previousTimer) {
+      clearTimeout(previousTimer);
+      this.timers.delete(workerConfig.type);
+    }
+
     // Calculate initial delay with stagger offset
     let initialDelay = staggerOffset;
     if (state.lastRun) {
@@ -1327,8 +1426,9 @@ export class WorkerDaemon extends EventEmitter {
       // Use concurrency-controlled execution (P0 fix)
       await this.executeWorkerWithConcurrencyControl(workerConfig);
 
-      // Reschedule
-      if (this.running) {
+      // Reschedule only while the daemon is running and this worker is still
+      // enabled. Disabling during an in-flight run must not resurrect it.
+      if (this.running && workerConfig.enabled) {
         const timer = setTimeout(runAndReschedule, workerConfig.intervalMs);
         this.timers.set(workerConfig.type, timer);
         state.nextRun = new Date(Date.now() + workerConfig.intervalMs);
@@ -1693,7 +1793,7 @@ export class WorkerDaemon extends EventEmitter {
       rawOutputLength: typeof result.output === 'string' ? result.output.length : 0,
     };
 
-    writeFileSync(metricsFile, JSON.stringify(persisted, null, 2));
+    writeFileAtomic(metricsFile, Buffer.from(JSON.stringify(persisted, null, 2)));
   }
 
   // Worker implementations
@@ -1719,7 +1819,7 @@ export class WorkerDaemon extends EventEmitter {
       scannedAt: Date.now(),
     };
 
-    writeFileSync(metricsFile, JSON.stringify(map, null, 2));
+    writeFileAtomic(metricsFile, Buffer.from(JSON.stringify(map, null, 2)));
     return map;
   }
 
@@ -1738,17 +1838,24 @@ export class WorkerDaemon extends EventEmitter {
     const audit = {
       timestamp: new Date().toISOString(),
       mode: 'local',
+      // This fallback performs file-presence checks only. It must not report
+      // a clean secret scan or a low risk level it did not actually establish:
+      // the worker runs by default at critical priority, so a fabricated
+      // noHardcodedSecrets/riskLevel pair is a believable false negative.
+      scanned: false,
       checks: {
         envFilesProtected: !existsSync(join(this.projectRoot, '.env.local')),
         gitIgnoreExists: existsSync(join(this.projectRoot, '.gitignore')),
-        noHardcodedSecrets: true, // Would need actual scanning
+        noHardcodedSecrets: null,
       },
-      riskLevel: 'low',
-      recommendations: [],
-      note: 'Install Claude Code CLI for AI-powered security analysis',
+      riskLevel: 'unknown',
+      recommendations: [
+        'No secret scan or code analysis was performed by the local fallback; install Claude Code CLI for AI-powered security analysis.',
+      ],
+      note: 'Local fallback checks file presence only; it does not scan source contents.',
     };
 
-    writeFileSync(auditFile, JSON.stringify(audit, null, 2));
+    writeFileAtomic(auditFile, Buffer.from(JSON.stringify(audit, null, 2)));
     return audit;
   }
 
@@ -1776,7 +1883,7 @@ export class WorkerDaemon extends EventEmitter {
       note: 'Install Claude Code CLI for AI-powered optimization suggestions',
     };
 
-    writeFileSync(optimizeFile, JSON.stringify(perf, null, 2));
+    writeFileAtomic(optimizeFile, Buffer.from(JSON.stringify(perf, null, 2)));
     return perf;
   }
 
@@ -1821,18 +1928,20 @@ export class WorkerDaemon extends EventEmitter {
         memoryCleaned: 0,
         duplicatesRemoved: 0,
       };
-      writeFileSync(consolidateFile, JSON.stringify(disabledResult, null, 2));
+      writeFileAtomic(consolidateFile, Buffer.from(JSON.stringify(disabledResult, null, 2)));
       return disabledResult;
     }
 
     let report: DistillReport;
+    let stores: StoreDistillResult[] = [];
     try {
-      report = await runDistillation({
-        dbPath: defaultMemoryDbPath(this.projectRoot),
+      const outcome = await runDistillationForStores(projectMemoryDbPaths(this.projectRoot), {
         maxEntries: CONSOLIDATE_MAX_ENTRIES_PER_TICK,
         batchSize: CONSOLIDATE_BATCH_SIZE,
         dedupDistance: CONSOLIDATE_DEDUP_DISTANCE,
       });
+      report = outcome.report;
+      stores = outcome.stores;
     } catch (error) {
       // Defensive only — runDistillation() is internally try/catch'd and
       // should never reach here. A worker must never crash the daemon.
@@ -1846,10 +1955,15 @@ export class WorkerDaemon extends EventEmitter {
         memoryCleaned: 0,
         duplicatesRemoved: 0,
       };
-      writeFileSync(consolidateFile, JSON.stringify(errorResult, null, 2));
+      writeFileAtomic(consolidateFile, Buffer.from(JSON.stringify(errorResult, null, 2)));
       return errorResult;
     }
 
+    for (const store of stores) {
+      if (store.report.skipped) {
+        this.log('info', `Consolidate worker: ${store.dbPath} skipped (${store.report.skipped})`);
+      }
+    }
     if (report.corrupt) {
       this.log('warn', `Consolidate worker: memory DB reports corruption — ${report.skipped ?? 'skipped'}`);
     } else if (report.skipped) {
@@ -1879,9 +1993,15 @@ export class WorkerDaemon extends EventEmitter {
       dryRun: report.dryRun,
       corrupt: report.corrupt ?? false,
       skipped: report.skipped,
+      stores: stores.map(({ dbPath, report: part }) => ({
+        dbPath,
+        processed: part.processed,
+        patterns: part.patterns,
+        skipped: part.skipped,
+      })),
     };
 
-    writeFileSync(consolidateFile, JSON.stringify(result, null, 2));
+    writeFileAtomic(consolidateFile, Buffer.from(JSON.stringify(result, null, 2)));
     return result;
   }
 
@@ -1913,6 +2033,10 @@ export class WorkerDaemon extends EventEmitter {
         rotatedAway: r.rotatedAway?.length ?? 0,
         gcsUri: r.gcsUri,
         skipped: r.skipped,
+        // Which method actually completed (per-store detail is in `backups`);
+        // migration tooling should require 'native-online-backup', not a
+        // blanket `backedUp: true` — see #4287.
+        method: r.method,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1920,7 +2044,7 @@ export class WorkerDaemon extends EventEmitter {
       result = { timestamp: new Date().toISOString(), backedUp: false, error: message };
     }
 
-    writeFileSync(backupFile, JSON.stringify(result, null, 2));
+    writeFileAtomic(backupFile, Buffer.from(JSON.stringify(result, null, 2)));
     return result;
   }
 
@@ -1958,7 +2082,7 @@ export class WorkerDaemon extends EventEmitter {
       result = { timestamp: new Date().toISOString(), ran: false, error: message };
     }
 
-    writeFileSync(harnessFile, JSON.stringify(result, null, 2));
+    writeFileAtomic(harnessFile, Buffer.from(JSON.stringify(result, null, 2)));
     return result;
   }
 
@@ -1983,7 +2107,7 @@ export class WorkerDaemon extends EventEmitter {
       note: 'Install Claude Code CLI for AI-powered test gap analysis',
     };
 
-    writeFileSync(testGapsFile, JSON.stringify(result, null, 2));
+    writeFileAtomic(testGapsFile, Buffer.from(JSON.stringify(result, null, 2)));
     return result;
   }
 
@@ -2073,7 +2197,7 @@ export class WorkerDaemon extends EventEmitter {
       },
     };
 
-    writeFileSync(benchmarkFile, JSON.stringify(result, null, 2));
+    writeFileAtomic(benchmarkFile, Buffer.from(JSON.stringify(result, null, 2)));
     return result;
   }
 
@@ -2092,7 +2216,7 @@ export class WorkerDaemon extends EventEmitter {
   /**
    * Manually trigger a worker
    */
-  async triggerWorker(type: WorkerType): Promise<WorkerResult> {
+  async triggerWorker(type: WorkerType, opts: { manualTrigger?: boolean } = {}): Promise<WorkerResult> {
     const workerConfig = this.config.workers.find(w => w.type === type);
     if (!workerConfig) {
       throw new Error(`Unknown worker type: ${type}`);
@@ -2107,7 +2231,9 @@ export class WorkerDaemon extends EventEmitter {
     // #2661 root-fix — an explicit manual trigger bypasses the repository-
     // supervisor gate (still budget/dedup-gated) — see runWorkerLogic()'s
     // doc comment.
-    return this.executeWorker(workerConfig, { manualTrigger: true });
+    // Only an operator's own `daemon trigger` is manual. A file in daemon-queue/ can come from a
+    // cloned repo, so queue runs pass `manualTrigger: false` and stay behind the supervisor gate.
+    return this.executeWorker(workerConfig, { manualTrigger: opts.manualTrigger ?? true });
   }
 
   /**
@@ -2119,13 +2245,18 @@ export class WorkerDaemon extends EventEmitter {
       workerConfig.enabled = enabled;
 
       if (enabled && this.running) {
-        this.scheduleWorker(workerConfig);
+        // A live timer or an in-flight run will schedule the next iteration
+        // itself; scheduling here would create a second chain (#4410).
+        if (!this.timers.has(type) && !this.runningWorkers.has(type)) {
+          this.scheduleWorker(workerConfig);
+        }
       } else if (!enabled) {
         const timer = this.timers.get(type);
         if (timer) {
           clearTimeout(timer);
           this.timers.delete(type);
         }
+        this.pendingWorkers = this.pendingWorkers.filter(workerType => workerType !== type);
       }
 
       this.saveState();
@@ -2180,6 +2311,20 @@ export class WorkerDaemon extends EventEmitter {
     // Also write to log file
     try {
       const logFile = join(this.config.logDir, 'daemon.log');
+      // Keep three generations. Rotate before the next complete record
+      // crosses 5 MiB; a single oversized record is preserved intact.
+      if (existsSync(logFile)) {
+        const size = statSync(logFile).size;
+        if (size > 0 && size + Buffer.byteLength(logMessage + '\n') > DAEMON_LOG_MAX_BYTES) {
+          const oldest = `${logFile}.${DAEMON_LOG_BACKUPS}`;
+          if (existsSync(oldest)) unlinkSync(oldest);
+          for (let generation = DAEMON_LOG_BACKUPS - 1; generation >= 1; generation--) {
+            const previous = `${logFile}.${generation}`;
+            if (existsSync(previous)) renameSync(previous, `${logFile}.${generation + 1}`);
+          }
+          renameSync(logFile, `${logFile}.1`);
+        }
+      }
       appendFileSync(logFile, logMessage + '\n');
     } catch {
       // Ignore log write errors

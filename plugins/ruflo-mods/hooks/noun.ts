@@ -1,7 +1,7 @@
 import type { EngineInterface, On } from 'claude-code'
 
 import type { RufloSnapshot } from '../types'
-import { redraw, setSegment, sortedSegments, type ModState } from './state'
+import { projectWrite, redraw, setSegment, sortedSegments, type ModState } from './state'
 import { bindToasts } from './toast'
 
 /** The snapshot `$.ruflo.snapshot()` answers: copies, never live state. */
@@ -47,7 +47,7 @@ export function registerNoun(on: On, state: ModState) {
       show: (line, options) => beneath.ui.toast(line, options),
       after: (ms, fn) => beneath.clock.after(ms, fn),
       read: path => beneath.fs.read(`${state.root}/${path}`),
-      write: (path, text) => beneath.fs.write(`${state.root}/${path}`, text),
+      write: (path, text) => projectWrite({ stat: p => beneath.fs.stat(p), write: (p, t) => beneath.fs.write(p, t) }, state)(`${state.root}/${path}`, text),
       exists: path => beneath.fs.exists(`${state.root}/${path}`),
     })
 
@@ -60,8 +60,9 @@ export function registerNoun(on: On, state: ModState) {
       snapshot: async () => snapshotOf(state),
     }
 
-    // Beneath wins: if another step already added `ruflo`, ours never replaces it.
-    const added = { ruflo }
-    return { ...added, ...beneath }
+    // Claude Code's validator (2.1.323+) accepts an engine.create hook only in its form: spread the value of
+    // next(e), then add this mod's own noun. Reading beneath.ruflo to let an earlier step win is refused too
+    // ("$.ruflo is used as a value"). No other plugin defines engine.create, so nothing else adds `ruflo`.
+    return { ...beneath, ruflo }
   })
 }

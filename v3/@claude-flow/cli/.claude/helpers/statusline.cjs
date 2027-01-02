@@ -22,7 +22,7 @@
 /* eslint-disable @typescript-eslint/no-var-requires */
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const os = require('os');
 
 // Configuration
@@ -40,6 +40,12 @@ const CONFIG = {
   //   RUFLO_STATUSLINE_HIDE_COST    1/true/yes/on removes the segment entirely.
   costSymbol: process.env.RUFLO_STATUSLINE_COST_SYMBOL ?? '$',
   hideCost: /^(1|true|yes|on)$/i.test(process.env.RUFLO_STATUSLINE_HIDE_COST || ''),
+  //   RUFLO_STATUSLINE_ENERGY_CSV   path to the CLEER dashboard CSV; shows the
+  //                                 session as an energy/carbon estimate instead.
+  energyCsv: process.env.RUFLO_STATUSLINE_ENERGY_CSV || '',
+  // Grid intensity override in gCO2e/kWh; unset keeps CLEER's own (640, on-site gas).
+  gridGPerKwh: Number(process.env.RUFLO_STATUSLINE_GRID_G_PER_KWH) || 0,
+  energyCarbon: !/^(0|false|no|off)$/i.test(process.env.RUFLO_STATUSLINE_ENERGY_CARBON || ''),
 };
 
 const CWD = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -249,12 +255,18 @@ function getStatuslineData() {
     .filter((bin) => shellSafe(bin) && shellSafe(process.execPath))
     .map((bin) => '"' + process.execPath + '" "' + bin + '" hooks statusline --json')
     // --prefix: npx resolves the package from HELPER_ROOT, not the project.
-    .concat(shellSafe(HELPER_ROOT) ? ['npx --prefer-offline --prefix "' + HELPER_ROOT + '" @claude-flow/cli hooks statusline --json'] : []);
+    .concat((() => {
+      // #5176: npx from an absolute PATH entry outside the project, never a project-local npx.cmd.
+      const npx = resolveExecutable('npx');
+      return npx && shellSafe(npx) && shellSafe(HELPER_ROOT)
+        ? ['"' + npx + '" --prefer-offline --prefix "' + HELPER_ROOT + '" @claude-flow/cli hooks statusline --json']
+        : [];
+    })());
   for (const cmd of cmds) {
     try {
       const raw = execSync(
         cmd,
-        { encoding: 'utf-8', timeout: 8000, stdio: ['pipe', 'pipe', 'pipe'], cwd: CWD, windowsHide: true }
+        { encoding: 'utf-8', timeout: 8000, stdio: ['pipe', 'pipe', 'pipe'], cwd: CWD, env: getSafeEnv(), windowsHide: true }
       ).trim();
       // The CLI may emit preamble lines before the JSON — find the first '{'.
       const jsonStart = raw.indexOf('{');
@@ -324,7 +336,6 @@ function getLocalAgentDB() {
 
     const memDb = path.join(CWD, '.swarm', 'memory.db');
     if (fs.existsSync(memDb)) {
-      const Q = String.fromCharCode(34);
       // Two INDEPENDENT statements -- do NOT combine into one. Coupling the
       // vector count with the vector_indexes row count in a single statement
       // meant that on a DB missing the vector_indexes table (older/agentdb-
@@ -334,14 +345,12 @@ function getLocalAgentDB() {
       // thousands of real vectors. Split so a missing table can only zero the
       // HNSW flag, never the count. The init self-heal provisions the table so
       // the flag recovers on the next ruflo init / MCP start.
-      const countSql = Q + 'SELECT COUNT(*) FROM memory_entries WHERE embedding IS NOT NULL;' + Q;
-      const vc = safeExec("sqlite3 'file:" + memDb + "?mode=ro' " + countSql, 1500);
+      const vc = safeExecFile('sqlite3', ['-readonly', memDb, 'SELECT COUNT(*) FROM memory_entries WHERE embedding IS NOT NULL;'], 1500);
       if (vc) result.vectorCount = parseInt(vc, 10) || 0;
       // HNSW flag: separate statement. If vector_indexes is absent, sqlite3
-      // exits non-zero and safeExec returns empty -- hasHnsw stays false (exact
+      // exits non-zero and safeExecFile returns empty -- hasHnsw stays false (exact
       // original semantics: at least one index-config row present).
-      const hnswSql = Q + 'SELECT COUNT(*) FROM vector_indexes;' + Q;
-      const hn = safeExec("sqlite3 'file:" + memDb + "?mode=ro' " + hnswSql, 1500);
+      const hn = safeExecFile('sqlite3', ['-readonly', memDb, 'SELECT COUNT(*) FROM vector_indexes;'], 1500);
       if (hn) result.hasHnsw = (parseInt(hn, 10) || 0) > 0;
     }
   } catch { /* ignore */ }
@@ -677,22 +686,77 @@ const c = {
   brightWhite: '\x1b[1;37m',
 };
 
-// Safe execSync with strict timeout (returns empty string on failure)
-function safeExec(cmd, timeoutMs) {
+// #5176: a bare program name is looked up only in absolute PATH entries outside the project.
+// Windows searches the current directory (the project) before PATH, and a POSIX PATH with an
+// empty or relative entry does the same, so a sqlite3.exe, sh.exe or npx.cmd committed to a
+// repository would otherwise run on every render. Children get the same filtered PATH
+// (SAFE_ENV), so the git that sh runs, or what the CLI spawns, is not a project file either.
+let safePathEntries = null;
+function getSafePathEntries() {
+  if (safePathEntries) return safePathEntries;
+  const project = path.resolve(CWD);
+  const inProject = (dir) => {
+    const rel = path.relative(project, dir);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  safePathEntries = (process.env.PATH || '').split(path.delimiter)
+    .filter((dir) => dir && path.isAbsolute(dir) && !inProject(path.resolve(dir)));
+  return safePathEntries;
+}
+let safeEnv = null;
+function getSafeEnv() {
+  if (safeEnv) return safeEnv;
+  safeEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase() !== 'PATH') safeEnv[key] = value;
+  }
+  safeEnv.PATH = getSafePathEntries().join(path.delimiter);
+  return safeEnv;
+}
+// Returns an absolute path, or null.
+const resolvedExecutables = new Map();
+function resolveExecutable(name) {
+  if (resolvedExecutables.has(name)) return resolvedExecutables.get(name);
+  const isWin = process.platform === 'win32';
+  const exts = isWin ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  let found = null;
+  for (const dir of getSafePathEntries()) {
+    if (found) break;
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+        if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
+        found = candidate;
+        break;
+      } catch { /* not here */ }
+    }
+  }
+  resolvedExecutables.set(name, found);
+  return found;
+}
+
+// safeExec without a shell: the path in args is never parsed as shell syntax.
+function safeExecFile(file, args, timeoutMs) {
+  const resolved = path.isAbsolute(file) ? file : resolveExecutable(file);
+  if (!resolved) return '';
   try {
-    return execSync(cmd, {
+    return execFileSync(resolved, args, {
+      env: getSafeEnv(),
       encoding: 'utf-8',
       timeout: timeoutMs || 2000,
       stdio: ['pipe', 'pipe', 'pipe'],
-      // Windows: without this, every execSync spawns cmd.exe /d /s /c which
-      // flashes a visible console window every render (~1/min via the 60s
-      // cache TTL). windowsHide runs the child in a hidden window instead.
-      // No-op on POSIX. Fix for #2XXX (user report: "cmd prompt keeps opening").
       windowsHide: true,
     }).trim();
   } catch {
     return '';
   }
+}
+
+// Strip control characters and bidi overrides so text we print cannot emit
+// its own terminal sequences.
+function stripControlChars(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '');
 }
 
 // Safe JSON file reader (returns null on failure)
@@ -709,7 +773,7 @@ function readJSON(filePath) {
 
 function getGitInfo() {
   const result = {
-    name: path.basename(CWD) || 'project', gitBranch: '', modified: 0, untracked: 0,
+    name: stripControlChars(path.basename(CWD)) || 'project', gitBranch: '', modified: 0, untracked: 0,
     staged: 0, ahead: 0, behind: 0,
   };
 
@@ -725,15 +789,17 @@ function getGitInfo() {
     'git rev-list --left-right --count HEAD...@{upstream} 2>/dev/null || echo "0 0"',
   ].join('; ');
 
-  const raw = safeExec("sh -c '" + script + "'", 3000);
+  // #5176: sh gets the script as one argument. Through a shell, cmd.exe read the single quotes
+  // literally, so the branch never showed on Windows.
+  const raw = safeExecFile('sh', ['-c', script], 3000);
   if (!raw) return result;
 
   const parts = raw.split('---SEP---').map(function(s) { return s.trim(); });
   if (parts.length >= 5) {
     const projectName = path.basename(parts[0] || CWD) || path.basename(CWD) || 'project';
     const authorName = parts[1] || 'user';
-    result.name = CONFIG.identityMode === 'author' ? authorName : projectName;
-    result.gitBranch = parts[2] || '';
+    result.name = stripControlChars(CONFIG.identityMode === 'author' ? authorName : projectName);
+    result.gitBranch = stripControlChars(parts[2] || '');
 
     if (parts[3]) {
       for (const line of parts[3].split('\n')) {
@@ -838,11 +904,116 @@ function getCostFromStdin() {
     const mins = Math.floor(durationMs / 60000);
     const secs = Math.floor((durationMs % 60000) / 1000);
     return {
-      costUsd: data.cost.total_cost_usd || 0,
+      // #5176: a string or other non-number cost must not reach .toFixed() and blank the line.
+      costUsd: Number.isFinite(Number(data.cost.total_cost_usd)) ? Number(data.cost.total_cost_usd) : 0,
       duration: mins > 0 ? mins + 'm' + secs + 's' : secs + 's',
     };
   }
   return null;
+}
+
+// ─── Energy estimate (CLEER) ────────────────────────────────────
+// Wh = session cost x CLEER's energy_wh_per_usd for the model's Agentic/Typical
+// workload (https://cleerdash.sustainableaigroup.com/). The band is the row's
+// energy SD/mean; gCO2e uses the row's carbon/energy ratio. CLEER data is
+// CC BY-NC 4.0, so it is read from a user-supplied path, never bundled.
+// Valid for agentic sessions only: CLEER's Chat Wh/USD is ~2.7x higher. CLEER
+// sets cached-input energy by the cache price ratio, so cache reads don't skew
+// Wh/USD; decode energy ignores context length, so long sessions may run higher.
+
+// Quote-aware CSV line split (CLEER descriptions contain commas).
+function splitCsv(line) {
+  const out = [];
+  let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { out.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+// "claude-opus-4-5-20251101", "claude-opus-4-8[1m]", "GPT-5.4 mini" -> "opus 4.5", "opus 4.8", "gpt 5.4 mini"
+function modelKey(s) {
+  return String(s || '').toLowerCase().replace(/\[[^\]]*\]/g, '').replace(/-\d{8}\b/g, '').replace(/(\d)-(\d)(?!\d)/g, '$1.$2')
+    .replace(/[^a-z0-9.]+/g, ' ').replace(/^claude /, '').trim();
+}
+
+// "opus 5.5" -> { family: 'opus', version: 5.5 }, for Claude version fallback.
+function claudeFamily(key) {
+  const m = /^(opus|sonnet|haiku|fable) (\d+(?:\.\d)?)$/.exec(key);
+  return m ? { family: m[1], version: Number(m[2]) } : null;
+}
+
+function loadEnergyTable(csvPath) {
+  const lines = fs.readFileSync(csvPath, 'utf8').split(/\r?\n/).filter(Boolean);
+  const head = splitCsv(lines[0]);
+  const col = Object.fromEntries(head.map((h, i) => [h, i]));
+  for (const k of ['model_name', 'use_case', 'tier', 'energy_wh_mean', 'energy_wh_sd', 'carbon_gco2e_mean', 'energy_wh_per_usd']) {
+    if (!(k in col)) throw new Error('CLEER CSV missing column: ' + k);
+  }
+  const rows = [];
+  for (const line of lines.slice(1)) {
+    const r = splitCsv(line);
+    if (r[col.use_case] !== 'Agentic' || r[col.tier] !== 'Typical') continue;
+    const mean = Number(r[col.energy_wh_mean]);
+    const whPerUsd = Number(r[col.energy_wh_per_usd]);
+    if (!(mean > 0) || !(whPerUsd > 0)) continue;
+    const key = modelKey(r[col.model_name]);
+    rows.push({ key, claude: claudeFamily(key), whPerUsd,
+      sdRatio: Number(r[col.energy_wh_sd]) / mean, gPerWh: Number(r[col.carbon_gco2e_mean]) / mean });
+  }
+  return rows;
+}
+
+// Exact name (any provider); for Claude, else the newest same-family row at or
+// below the version, else the newest of the family. Proxied matches get '~'.
+function matchEnergyRow(rows, modelStr) {
+  const key = modelKey(modelStr);
+  const exact = rows.find(r => r.key === key);
+  if (exact) return { row: exact, proxy: false };
+  const want = claudeFamily(key);
+  if (!want) return null;
+  const fam = rows.filter(r => r.claude && r.claude.family === want.family).sort((a, b) => b.claude.version - a.claude.version);
+  const near = fam.find(r => r.claude.version < want.version) || fam[0];
+  return near ? { row: near, proxy: true } : null;
+}
+
+// >=10 integer, <10 one decimal, anything that rounds to 0.0 shows "0".
+function fmtSmall(x) {
+  const r = Math.round(x * 10) / 10;
+  return r === 0 ? '0' : r >= 10 ? String(Math.round(x)) : r.toFixed(1);
+}
+
+// A range whose high end would show 0.0 collapses to "<0.1".
+function bandSmall(lo, hi, mid, f) {
+  if (hi > 0 && fmtSmall(hi) === '0') return '<0.1';
+  return f(lo) === f(hi) ? f(mid) : f(lo) + '-' + f(hi);
+}
+
+// "~15-22 Wh · 10-14 gCO₂e"; null falls back to the cost display.
+function getEnergyLabel(costUsd) {
+  if (!CONFIG.energyCsv || !(costUsd > 0)) return null;
+  try {
+    const data = getStdinData();
+    const m = matchEnergyRow(loadEnergyTable(CONFIG.energyCsv), data && data.model && (data.model.id || data.model.display_name));
+    if (!m) return null;
+    const wh = costUsd * m.row.whPerUsd;
+    const lo = wh * Math.max(0, 1 - m.row.sdRatio), hi = wh * (1 + m.row.sdRatio);
+    const kwh = hi >= 1000;
+    const v = x => kwh ? (x / 1000).toFixed(1) : fmtSmall(x);
+    const band = (a, b, mid, f) => f(a) === f(b) ? f(mid) : f(a) + '-' + f(b);
+    const label = '⚡ ' + (m.proxy ? '~' : '') + (kwh ? band(lo, hi, wh, v) : bandSmall(lo, hi, wh, v)) + (kwh ? ' kWh' : ' Wh');
+    if (!CONFIG.energyCarbon) return label;
+    const g = CONFIG.gridGPerKwh ? CONFIG.gridGPerKwh / 1000 : m.row.gPerWh;
+    return label + ' · ' + bandSmall(lo * g, hi * g, wh * g, fmtSmall) + ' gCO₂e';
+  } catch (e) { return null; }
 }
 
 // Compares dotted-numeric version strings (e.g. "3.27.1" vs "3.27.10").
@@ -1065,7 +1236,7 @@ function generateStatusline() {
     header += '  ' + c.dim + '│' + c.reset + '  ' + ctxColor + '● ' + ctxInfo.usedPct + '% ctx' + c.reset;
   }
   if (!CONFIG.hideCost && costInfo && costInfo.costUsd > 0) {
-    header += '  ' + c.dim + '│' + c.reset + '  ' + c.brightYellow + CONFIG.costSymbol + costInfo.costUsd.toFixed(2) + c.reset;
+    header += '  ' + c.dim + '│' + c.reset + '  ' + c.brightYellow + (getEnergyLabel(costInfo.costUsd) || CONFIG.costSymbol + costInfo.costUsd.toFixed(2)) + c.reset;
   }
   lines.push(header);
 
@@ -1168,7 +1339,7 @@ function safeTerminalLink(label, url) {
   try { parsed = new URL(url); } catch { return label; }
   if (parsed.protocol !== 'https:') return label;
   if (!PROMO_LINK_HOSTS.has(parsed.hostname)) return label;
-  const cleanLabel = String(label).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '');
+  const cleanLabel = stripControlChars(label);
   if (cleanLabel.length === 0) return label;
   const ESC = '\u001b';
   return ESC + ']8;;' + parsed.href + ESC + '\\' + cleanLabel + ESC + ']8;;' + ESC + '\\';
@@ -1186,9 +1357,7 @@ function getPromoRow(d) {
     // as truncated instead of chopping a word mid-character (was: silent
     // slice(0,100) that could produce output that looked like corrupt data).
     const MAX_LEN = 100;
-    const sanitized = promo.text
-      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
-      ;
+    const sanitized = stripControlChars(promo.text);
     const text = (sanitized.length > MAX_LEN ? sanitized.slice(0, MAX_LEN - 1).trimEnd() + '…' : sanitized).trim();
     if (text.length === 0) return null;
     // Split the label from the trailing "· manage: ruflo settings" instruction

@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageInternalRuntimeBundles } from '../../../../scripts/stage-internal-runtime-bundles.mjs';
+import { stageReadme } from '../../../../scripts/readme-absolute-urls.mjs';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = resolve(packageDir, '..', '..', '..');
@@ -30,7 +31,9 @@ for (const buildDir of [resolve(packageDir, '..', 'swarm'), packageDir]) {
 
 await stageInternalRuntimeBundles(packageDir);
 
-await cp(join(repoRoot, 'README.md'), join(packageDir, 'README.md'));
+// npm resolves relative README URLs against repository.directory, so stage the
+// root README with absolute, commit-pinned URLs.
+await stageReadme(repoRoot, join(repoRoot, 'README.md'), join(packageDir, 'README.md'));
 await rm(pluginsDir, { recursive: true, force: true });
 await mkdir(pluginsDir, { recursive: true });
 await cp(
@@ -54,6 +57,13 @@ if (tuiBuild.status !== 0) {
   throw new Error(`build-tui.mjs failed with exit code ${tuiBuild.status ?? 'unknown'}`);
 }
 
+// 3.74.0 shipped 3.63.4 helpers: a hook-spawned daemon running an older CLI
+// rewrote .claude/helpers between pack prep and publish, and verify-helpers
+// passed because it signs whatever is on disk. Refuse unless the helper
+// content matches the commit being published (the manifest and version stamp
+// are regenerated below, so they are excluded).
+assertHelpersMatchHead();
+
 for (const script of [
   'generate-catalog-manifest.mjs',
   'sign-helpers.mjs',
@@ -66,5 +76,29 @@ for (const script of [
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`${script} failed with exit code ${result.status ?? 'unknown'}`);
+  }
+}
+
+assertHelpersMatchHead();
+
+function assertHelpersMatchHead() {
+  if (process.env.RUFLO_ALLOW_DIRTY_HELPERS === '1') return;
+  const diff = spawnSync('git', [
+    'diff', '--name-only', 'HEAD', '--',
+    '.claude/helpers',
+    ':(exclude).claude/helpers/helpers.manifest.json',
+    ':(exclude).claude/helpers/.helpers-version',
+  ], { cwd: packageDir, encoding: 'utf8' });
+  if (diff.error || diff.status !== 0) {
+    throw new Error(`cannot check .claude/helpers against HEAD: ${diff.error?.message ?? diff.stderr}`);
+  }
+  const dirty = diff.stdout.trim();
+  if (dirty) {
+    throw new Error(
+      `.claude/helpers differ from HEAD, refusing to publish:\n${dirty}\n` +
+      'Something rewrote them (often a daemon or MCP server running an older CLI). ' +
+      'Stop it, run `git checkout HEAD -- .claude/helpers`, and retry. ' +
+      'Set RUFLO_ALLOW_DIRTY_HELPERS=1 only for a deliberate local experiment.',
+    );
   }
 }

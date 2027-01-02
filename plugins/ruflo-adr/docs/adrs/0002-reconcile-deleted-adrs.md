@@ -51,6 +51,15 @@ Every `spawnSync('npx', [...])` call in both scripts now passes `cwd: ROOT`, so 
 
 `findAdrs`/`parseAdr` (and their frontmatter/body sub-parsers) moved from `import.mjs` into `scripts/lib/parse-adrs.mjs`, imported by both `import.mjs` and `reindex.mjs`. Avoided duplicating ~150 lines of dual-format parsing a second time; `import.mjs` shrank from 322 to 156 lines with no behavior change (verified: dry-run scan of this repo still reports the same 530 ADRs / same status and relation breakdown before and after the refactor).
 
+### Amendment (#5666): store first, then delete stale keys
+
+Purging first had a window in which the index was empty: an interrupted run, a failed store or a busy database left both namespaces empty until the next successful run. `reindex.mjs` now:
+1. upserts every record and edge on disk (the old index stays readable);
+2. lists both namespaces in full (`lib/list-namespace.mjs`, shared with `verify.mjs`, refuses a partial read) and runs `memory delete` only for keys with no ADR file or relation line, and only when every store succeeded and both reads were complete;
+3. re-lists both namespaces and asserts the exact expected key set.
+
+`memory delete` hides the row from list and search, and a later store of the same key revives it (upsert is the default, #2594), so the #2652 tombstone concern above no longer blocks this path. `memory purge` stays available as a general primitive; this script no longer calls it.
+
 ## Consequences
 
 ### Positive

@@ -109,15 +109,24 @@ export function resolveAgentBrowserLaunch(options: BrowserLaunchOptions = {}): B
  * running Node's own npm or from the npm that `where.exe npx` points at.
  */
 export function resolveNpxLaunch(options: BrowserLaunchOptions = {}): BrowserLaunch | null {
+  return resolveNpmCli('npx', options);
+}
+
+/** Locate `npm` the same way: `npm` itself, or `node <npm>/bin/npm-cli.js` on Windows. */
+export function resolveNpmLaunch(options: BrowserLaunchOptions = {}): BrowserLaunch | null {
+  return resolveNpmCli('npm', options);
+}
+
+function resolveNpmCli(name: 'npm' | 'npx', options: BrowserLaunchOptions): BrowserLaunch | null {
   const d = defaults(options);
-  if (d.platform !== 'win32') return { command: 'npx', argsPrefix: [] };
+  if (d.platform !== 'win32') return { command: name, argsPrefix: [] };
 
   const roots = [
     d.path.dirname(d.nodeExecutable),
-    ...whereAll(d.lookup, 'npx').map((shim) => d.path.dirname(shim)),
+    ...whereAll(d.lookup, name).map((shim) => d.path.dirname(shim)),
   ];
   for (const root of roots) {
-    const entry = d.path.join(root, 'node_modules', 'npm', 'bin', 'npx-cli.js');
+    const entry = d.path.join(root, 'node_modules', 'npm', 'bin', `${name}-cli.js`);
     if (d.fileExists(entry)) return { command: d.nodeExecutable, argsPrefix: [entry] };
   }
   return null;

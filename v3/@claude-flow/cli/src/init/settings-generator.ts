@@ -5,7 +5,44 @@
 
 import type { InitOptions, HooksConfig, PlatformInfo } from './types.js';
 import { detectPlatform } from './types.js';
-import { AUTO_MEMORY_HOOK_TIMEOUT_S, helperHookCommand, helperScopeFor, helperStatusLineCommand, type HelperScope } from './helper-commands.js';
+import { AUTO_MEMORY_HOOK_TIMEOUT_S, helperHookCommand, hookTimeoutSeconds, helperScopeFor, helperStatusLineCommand, type HelperScope } from './helper-commands.js';
+
+/** The wildcard allow rule ruflo init writes for its own MCP server. */
+export const RUFLO_MCP_WILDCARD_ALLOW = 'mcp__claude-flow__*';
+
+/**
+ * MCP tools that run caller-supplied shell commands or code. They stay behind
+ * a Claude Code prompt even though the wildcard allow covers the rest.
+ *  - terminal_execute: runs a shell command.
+ *  - testgen_tdd_repair: runs a caller-supplied test command and a headless
+ *    claude with Bash/Edit tools.
+ *  - browser_eval: runs caller-supplied JavaScript in a live browser session.
+ *  - hooks_fast-apply: writes caller-supplied code into a project file, like
+ *    the Edit tool, which Claude Code also asks about.
+ */
+export const RUFLO_ASK_RULES: readonly string[] = [
+  'mcp__claude-flow__terminal_execute',
+  'mcp__claude-flow__testgen_tdd_repair',
+  'mcp__claude-flow__browser_eval',
+  'mcp__claude-flow__hooks_fast-apply',
+];
+
+/**
+ * Add the ask rules to a permissions object that allows the ruflo wildcard.
+ * Keeps every existing entry, skips a tool the user allowed or denied by exact
+ * name (their choice stands), and returns true when it changed anything.
+ */
+export function addRufloAskRules(permissions: Record<string, any> | undefined): boolean {
+  if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) return false;
+  const allow: unknown[] = Array.isArray(permissions.allow) ? permissions.allow : [];
+  if (!allow.includes(RUFLO_MCP_WILDCARD_ALLOW)) return false;
+  const ask: unknown[] = Array.isArray(permissions.ask) ? permissions.ask : [];
+  const deny: unknown[] = Array.isArray(permissions.deny) ? permissions.deny : [];
+  const missing = RUFLO_ASK_RULES.filter((r) => !ask.includes(r) && !allow.includes(r) && !deny.includes(r));
+  if (missing.length === 0) return false;
+  permissions.ask = [...ask, ...missing];
+  return true;
+}
 
 /**
  * Generate the complete settings.json content
@@ -35,6 +72,9 @@ export function generateSettings(options: InitOptions): object {
       'Bash(npx claude-flow*)',
       'mcp__claude-flow__*',
     ],
+    // Claude Code evaluates deny > ask > allow, so these still prompt even
+    // though the wildcard above allows every other ruflo MCP tool.
+    ask: [...RUFLO_ASK_RULES],
     deny: [
       'Read(./.env)',
       'Read(./.env.*)',
@@ -214,6 +254,7 @@ function generateStatusLineConfig(options: InitOptions): object {
  * working identically on Windows, macOS, and Linux.
  */
 function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
+  // Every `timeout` below is in SECONDS: that is the unit Claude Code reads.
   const hooks: Record<string, unknown[]> = {};
 
   // Node.js scripts handle errors internally via try/catch.
@@ -228,7 +269,11 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('pre-bash', scope),
-            timeout: config.timeout,
+            timeout: hookTimeoutSeconds(config.timeout),
+            // Claude Code 2.1.295+: if the safety gate can't start, times out or
+            // exits with an unexpected code, block the command instead of letting
+            // it run. Older versions ignore the key.
+            onFailure: 'block',
           },
         ],
       },
@@ -244,7 +289,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('post-edit', scope),
-            timeout: 10000,
+            timeout: 10,
           },
         ],
       },
@@ -259,7 +304,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('route', scope),
-            timeout: 10000,
+            timeout: 10,
           },
         ],
       },
@@ -274,7 +319,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-restore', scope),
-            timeout: 15000,
+            timeout: 15,
           },
           {
             type: 'command',
@@ -294,7 +339,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-end', scope),
-            timeout: 10000,
+            timeout: 10,
           },
         ],
       },
@@ -326,7 +371,7 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-end', scope),
-            timeout: 5000,
+            timeout: 5,
           },
         ],
       },
@@ -336,22 +381,33 @@ function generateHooksConfig(config: HooksConfig, scope: HelperScope): object {
           {
             type: 'command',
             command: hookHandlerCmd('session-end', scope),
-            timeout: 6000,
+            timeout: 6,
           },
         ],
       },
     ];
   }
 
-  // SubagentStop — track agent completion for metrics
-  // NOTE: The valid event is "SubagentStop" (not "SubagentEnd")
+  // Claude Code subagents join the current swarm and release their slot on stop.
+  hooks.SubagentStart = [
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: hookHandlerCmd('subagent-start', scope),
+          timeout: 5,
+        },
+      ],
+    },
+  ];
+
   hooks.SubagentStop = [
     {
       hooks: [
         {
           type: 'command',
-          command: hookHandlerCmd('post-task', scope),
-          timeout: 5000,
+          command: hookHandlerCmd('subagent-stop', scope),
+          timeout: 5,
         },
       ],
     },

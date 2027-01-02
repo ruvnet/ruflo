@@ -2,7 +2,7 @@ import type { RenderElement } from 'claude-code'
 
 import { money, type Mission } from '../data/missions'
 import { attentionCount, clampCursor, freshnessOf, isLive, listLayout, spinAt } from '../mission-list'
-import { ago, paragraph, rule, text, THEME, type Ctx } from './common'
+import { ago, button, paragraph, rule, text, THEME, type Ctx } from './common'
 import { researchRows } from './research-section'
 import { own } from '../data/safe'
 
@@ -14,7 +14,7 @@ const TASK_GLYPH: Record<string, string> = { pending: '○', running: '◐', 're
 function missionRows(ctx: Ctx, mission: Mission, isFirst: boolean): RenderElement[] {
   const budget = mission.budget
   const rows: RenderElement[] = [
-    ...paragraph(ctx, `${isFirst ? '▸' : ' '} ${mission.objective || '(no objective)'}`, { bold: true, ...(own(STATE_COLOR, mission.state) !== undefined && { color: own(STATE_COLOR, mission.state) }) }, '  '),
+    ...paragraph(ctx, `${isFirst ? '▸' : ' '} ${mission.objective || '(no objective)'}`, { weight: 'semibold', ...(own(STATE_COLOR, mission.state) !== undefined && { color: own(STATE_COLOR, mission.state) }) }, '  '),
     ...paragraph(
       ctx,
       `    ${isLive(mission.state) ? `${spinAt(ctx.nowMs)} ` : ''}${mission.state} · rev ${mission.revision} · ${mission.executionMode === 'session-bound' ? 'session-bound (runs only while a session drives it)' : mission.executionMode} · ${mission.id}`,
@@ -52,13 +52,14 @@ export function observationRows(ctx: Ctx): RenderElement[] {
   rows.push(...researchRows(ctx))
 
   if (observation === null) {
+    if (ctx.state.options.sharedMcp) return rows
     rows.push(text(ctx, ctx.state.isStandalone ? ' No mission record yet (ADR-406). Missions are made from a goal in the Claude Code console; this page shows the record once one exists.' : ' No mission record yet (ADR-406): create one from a goal in Plan.', { color: THEME.warn }))
 
     return rows
   }
 
   if (observation.missions.length === 0) rows.push(text(ctx, 'No missions yet.', { dimColor: true }))
-  if (freshnessOf(observation.observedAtMs, ctx.nowMs) === 'stale') rows.push(...paragraph(ctx, ` observation is stale (last written ${ago(observation.observedAtMs, ctx.nowMs)}): the daemon may have stopped`, { color: THEME.warn }, ' '))
+  if (!ctx.state.options.sharedMcp && freshnessOf(observation.observedAtMs, ctx.nowMs) === 'stale') rows.push(...paragraph(ctx, ` observation is stale (last written ${ago(observation.observedAtMs, ctx.nowMs)}): the daemon may have stopped`, { color: THEME.warn }, ' '))
 
   const attention = attentionCount(observation.missions)
 
@@ -68,12 +69,16 @@ export function observationRows(ctx: Ctx): RenderElement[] {
   const cursor = clampCursor(ctx.state.select.item, observation.missions.length)
   const layout = listLayout(observation.missions, cursor, ctx.nowMs)
 
-  for (const { index, line } of layout.rows) rows.push(text(ctx, `${index === cursor ? '▸' : ' '} ${line}`, index === cursor ? { bold: true } : { dimColor: true }))
+  for (const { index, line } of layout.rows) rows.push(text(ctx, `${index === cursor ? '▸' : ' '} ${line}`, index === cursor ? { weight: 'semibold' } : { dimColor: true }))
   if (layout.hidden > 0) rows.push(text(ctx, `  ${layout.hidden} more not shown · j and k scroll`, { dimColor: true }))
-  if (layout.expanded !== null) rows.push(...missionRows(ctx, layout.expanded, true))
+  const selected = layout.expanded
+  if (selected !== null) {
+    rows.push(...missionRows(ctx, selected, true))
+    if (ctx.state.options.sharedMcp) rows.push(button(ctx, 'mc-open-shared', 'Open shared mission', () => ctx.act.mission.select(selected.id)))
+  }
 
   rows.push(...paragraph(ctx, 'legend: ○ pending · ◐ running · ● recorded done (recorded, not verified) · ✖ failed', { dimColor: true }, '  '))
-  rows.push(...paragraph(ctx, 'observation only: actions go through `npx ruflo mission action` with a request id and the expected revision', { dimColor: true }, '  '))
+  if (!ctx.state.options.sharedMcp) rows.push(...paragraph(ctx, 'observation only: actions go through `npx ruflo mission action` with a request id and the expected revision', { dimColor: true }, '  '))
 
   return rows
 }

@@ -32,12 +32,14 @@ import {
   fstatSync,
   fsyncSync,
   ftruncateSync,
+  linkSync,
   writeSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -49,12 +51,12 @@ import { hostname, userInfo } from 'node:os';
 import { syncPolicyProjection } from '../mods/policy-projection.js';
 import { ATOMIC_JSON_WRITER, type AtomicJsonSource } from './policy-anchor-log.js';
 import { captureArchiveSnapshot, verifyFullPolicyLedger, type ArchiveSnapshot } from './policy-ledger-audit.js';
-import { assessAnchors, policyTrustRoot, recordAnchor, type AnchorEvent, type AnchorEntry } from './policy-ledger-anchor.js';
+import { ANCHOR_LOG_FILE, ANCHOR_MIRROR_FILE, assessAnchors, policyTrustRoot, recordAnchor, resetOrphanedAnchorMirror, resolvePolicyDir, type AnchorEvent, type AnchorEntry } from './policy-ledger-anchor.js';
 
-const POLICY_DIR = join('.claude-flow', 'policy');
 const POLICY_FILE = 'state.json';
 const LOCK_FILE = 'state.lock';
 const RECEIPT_ARCHIVE_FILE = 'receipts.ledger.jsonl';
+const STATE_ANCHOR_FILE = 'state.anchor.json';
 const LOCK_WAIT_MS = 5_000;
 // #3164: without a bound, `state.receipts` grows forever and every
 // transaction's verify/clone/serialize cost is O(all receipts ever issued) —
@@ -84,8 +86,7 @@ const BOOT_ID = (() => {
 })();
 
 function paths(projectRoot: string): { dir: string; state: string; lock: string; archive: string } {
-  const root = resolve(projectRoot);
-  const dir = join(root, POLICY_DIR);
+  const dir = resolvePolicyDir(projectRoot);
   return { dir, state: join(dir, POLICY_FILE), lock: join(dir, LOCK_FILE), archive: join(dir, RECEIPT_ARCHIVE_FILE) };
 }
 
@@ -129,6 +130,13 @@ function readLockFile(lockPath: string): string | undefined {
   }
 }
 
+function foreignLockStaleMs(): number | undefined {
+  const raw = process.env.RUFLO_POLICY_LOCK_STALE_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 /**
  * A process killed inside a transaction (SIGKILL, OOM, or a signal whose
  * default action terminates it) never runs `finally { release() }`, so every
@@ -139,7 +147,8 @@ function readLockFile(lockPath: string): string | undefined {
  * sandbox, a container, another machine on a shared filesystem) a live owner
  * also answers ESRCH. Locks without that identity (older ruflo, a crash
  * between create and write, anything unparsable) return false and require
- * explicit operator inspection rather than age-only takeover.
+ * explicit operator inspection rather than age-only takeover unless
+ * `RUFLO_POLICY_LOCK_STALE_MS` is opted into for foreign locks.
  */
 function lockOwnerIsDead(lockPath: string): boolean {
   try {
@@ -168,11 +177,49 @@ function lockOwnerIsDead(lockPath: string): boolean {
   }
 }
 
+/**
+ * Opt-in age-based takeover only for foreign-host / foreign-boot /
+ * foreign-namespace locks on shared volumes (#5123). Local owners,
+ * non-regular files, and empty/unparsable locks still fail closed.
+ */
+function lockOwnerIsStaleForeign(lockPath: string): boolean {
+  const staleMs = foreignLockStaleMs();
+  if (staleMs === undefined) return false;
+  // Without /proc, one Linux kernel boot or PID namespace cannot be told
+  // from another, so a live local owner would look foreign; fail closed.
+  if (process.platform === 'linux'
+    && (PID_NAMESPACE === undefined || BOOT_ID === undefined)) return false;
+  try {
+    const st = lstatSync(lockPath);
+    if (!st.isFile()) return false;
+    if (Date.now() - st.mtimeMs < staleMs) return false;
+    const read = readLockFile(lockPath);
+    if (read === undefined) return false;
+    const owner = JSON.parse(read) as
+      { pid?: unknown; host?: unknown; platform?: unknown; pidns?: unknown; boot?: unknown } | null;
+    if (!owner || typeof owner !== 'object') return false;
+    const pid = owner.pid;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) {
+      return false;
+    }
+    const isLocal =
+      owner.host === hostname()
+      && owner.platform === process.platform
+      && owner.pidns === PID_NAMESPACE
+      && owner.boot === BOOT_ID;
+    if (isLocal) return false;
+    return readLockFile(lockPath) === read;
+  } catch {
+    return false;
+  }
+}
+
 /** Serialize dead-owner reclamation across processes. A normal acquirer can
  * create state.lock after deletion, but the next reclaimer must re-probe that
  * new owner under this guard. Guard orphans fail closed, requiring explicit
  * operator recovery after validating their exact recorded owner and nonce.
- * Unknown/foreign owners are never stolen merely because their mtime aged. */
+ * Unknown/foreign owners are never stolen merely because their mtime aged
+ * unless RUFLO_POLICY_LOCK_STALE_MS is explicitly configured. */
 function reclaimDeadLock(lockPath: string): void {
   const guard = `${lockPath}.reclaim`;
   let fd: number;
@@ -180,7 +227,7 @@ function reclaimDeadLock(lockPath: string): void {
   const ownership = JSON.stringify({ pid: process.pid, nonce: randomUUID(), host: hostname(), platform: process.platform, pidns: PID_NAMESPACE, boot: BOOT_ID });
   try {
     writeFileSync(fd, ownership);
-    if (lockOwnerIsDead(lockPath)) unlinkSync(lockPath);
+    if (lockOwnerIsDead(lockPath) || lockOwnerIsStaleForeign(lockPath)) unlinkSync(lockPath);
   } catch { /* lock changed, unknown identity, or an inaccessible path */ }
   finally {
     closeSync(fd);
@@ -194,9 +241,12 @@ function reclaimDeadLock(lockPath: string): void {
  */
 export async function acquireLock(lockPath: string): Promise<() => void> {
   const started = Date.now();
+  // O_NOFOLLOW closes the create-through-a-symlink path on platforms that
+  // support it; lstat below still rejects non-regular existing paths.
+  const createFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL
+    | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW ?? 0));
   while (Date.now() - started < LOCK_WAIT_MS) {
     try {
-      const fd = openSync(lockPath, 'wx', 0o600);
       const ownership = JSON.stringify({
         pid: process.pid,
         acquiredAt: Date.now(),
@@ -206,18 +256,106 @@ export async function acquireLock(lockPath: string): Promise<() => void> {
         boot: BOOT_ID,
         nonce: randomUUID(),
       });
-      try { writeFileSync(fd, ownership); } finally { closeSync(fd); }
+      createLockFile(lockPath, ownership, createFlags);
       return () => {
         try { if (readLockFile(lockPath) === ownership) unlinkSync(lockPath); } catch { /* already released */ }
       };
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      // Only EEXIST is normal lock contention. Permission/path/IO failures
+      // must not masquerade as a five-second timeout on every MCP call.
+      // ELOOP is O_NOFOLLOW rejecting a symlink at the lock path.
+      if (code === 'ELOOP') {
+        throw new Error('policy-state-lock-error: lock path is not a regular file');
+      }
+      if (code !== 'EEXIST') {
+        throw new Error(`policy-state-lock-error: ${code ?? (error instanceof Error ? error.message : String(error))}`);
+      }
+      // EEXIST can also mean a directory/FIFO/symlink was planted at the lock
+      // path. Those are never a live lock: fail immediately instead of
+      // waiting, and never follow/remove the non-regular target.
+      try {
+        if (!lstatSync(lockPath).isFile()) {
+          throw new Error('policy-state-lock-error: lock path is not a regular file');
+        }
+      } catch (statError) {
+        if (statError instanceof Error && statError.message.startsWith('policy-state-lock-error:')) throw statError;
+        // The lock vanished between open() and lstat(); retry immediately.
+      }
       reclaimDeadLock(lockPath);
       await sleep(10);
     }
   }
-  throw new Error(lockOwnerIsDead(lockPath)
-    ? 'policy-state-lock-timeout: dead owner; inspect exact owner of state.lock.reclaim before explicit recovery'
-    : 'policy-state-lock-timeout');
+  if (lockOwnerIsDead(lockPath) || lockOwnerIsStaleForeign(lockPath)) {
+    throw new Error('policy-state-lock-timeout: dead owner; inspect exact owner of state.lock.reclaim before explicit recovery');
+  }
+  // A live, identified owner is ordinary contention and keeps the bare
+  // message: callers (the console's mcp-run) retry exactly that. An owner that
+  // can never be identified is not transient, so say what it is and how to
+  // recover instead of failing every MCP call with no hint.
+  const stuck = unidentifiableLockOwner(lockPath);
+  throw new Error(stuck === undefined
+    ? 'policy-state-lock-timeout'
+    : `policy-state-lock-timeout: ${stuck}; if no ruflo process uses this project, remove ${lockPath}`);
+}
+
+/**
+ * Creates the lock with its owner already inside. Creating the file and then
+ * writing to it left an empty lock whenever the process died in between (a
+ * reboot, SIGKILL, OOM); an empty lock names no owner, can never be reclaimed,
+ * and failed every MCP call with policy-state-lock-timeout. Here the owner is
+ * written to a private temp file that link() publishes atomically: link fails
+ * with EEXIST when the lock exists and never follows a symlink at the target.
+ * Filesystems without hard links, and Windows, keep create-then-write, which
+ * removes its own lock if the write fails. Android/Termux answers link() with
+ * EACCES (SELinux forbids hard links in app data), so treat it like a
+ * no-hard-link filesystem.
+ */
+function createLockFile(lockPath: string, ownership: string, createFlags: number): void {
+  if (process.platform !== 'win32') {
+    const temp = `${lockPath}.${process.pid}.${randomUUID()}.acquire`;
+    const fd = openSync(temp, createFlags, 0o600);
+    try { writeFileSync(fd, ownership); } finally { closeSync(fd); }
+    try {
+      linkSync(temp, lockPath);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS') throw error;
+    } finally {
+      try { unlinkSync(temp); } catch { /* already gone */ }
+    }
+  }
+  const fd = openSync(lockPath, createFlags, 0o600);
+  try {
+    writeFileSync(fd, ownership);
+  } catch (error) {
+    try { unlinkSync(lockPath); } catch { /* already gone */ }
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Why the lock's owner can never be confirmed alive or dead from here, or
+ * undefined when it can (a live owner on this boot and PID namespace). */
+function unidentifiableLockOwner(lockPath: string): string | undefined {
+  let read: string | undefined;
+  let ageS = 0;
+  try {
+    ageS = Math.round((Date.now() - lstatSync(lockPath).mtimeMs) / 1000);
+    read = readLockFile(lockPath);
+  } catch { return undefined; }
+  const age = `${ageS}s old`;
+  if (read === undefined) return undefined;
+  if (read.trim() === '') return `lock is empty (its owner died before recording itself), ${age}`;
+  let owner: { pid?: unknown; host?: unknown; pidns?: unknown; boot?: unknown } | null;
+  try { owner = JSON.parse(read); } catch { return `lock owner is unreadable, ${age}`; }
+  if (!owner || typeof owner.pid !== 'number') return `lock names no owner pid, ${age}`;
+  if (owner.host !== hostname()) return `lock is held by pid ${owner.pid} on host ${String(owner.host)}, ${age}`;
+  if (owner.boot !== BOOT_ID) return `lock is held by pid ${owner.pid} from an earlier boot, ${age}`;
+  if (owner.pidns !== PID_NAMESPACE) return `lock is held by pid ${owner.pid} in another PID namespace (a sandbox or container), ${age}`;
+  return undefined;
 }
 
 // #3398: Windows rename over a file another process holds open fails with
@@ -296,7 +434,9 @@ function appendArchiveDurably(file: string, receipts: PolicyReceipt[], verifier:
   } finally { closeSync(fd); }
 }
 
-async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+/** Exported for the MCP JSON stores (`mcp-tools/locked-json-store.ts`), which
+ * write under {@link acquireLock} with the same durability and Windows retry. */
+export async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
   mkdirDurably(dirname(file));
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   let renamed = false;
@@ -328,11 +468,50 @@ async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
   }
 }
 
+// #3164: a writer killed between creating its temp file and renaming it
+// (SIGKILL from a caller's timeout, OOM) never reaches writeJsonAtomic's
+// cleanup, so a full-size copy of the file stays behind forever (~250 MB each
+// on a mature ledger). Every writer of these files holds the project's
+// state.lock, so while the lock is held no temp file for them can belong to a
+// write in progress. That invariant has known gaps: released versions before
+// the dead-owner fix take over any lock older than 30 s, even a live owner's
+// (a writer suspended mid-write, e.g. a sleeping laptop). So a temp is also
+// kept while its writer pid is alive on this host, and until it is
+// ORPHAN_TEMP_MIN_AGE_MS old; a skipped orphan is removed by a later call.
+const ORPHAN_TEMP_MIN_AGE_MS = 10 * 60_000;
+const ATOMIC_TEMP = /^(.+)\.(\d+)\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+const PROJECT_ATOMIC_FILES = new Set([POLICY_FILE, ANCHOR_LOG_FILE]);
+const TRUST_ATOMIC_FILES = new Set([STATE_ANCHOR_FILE, ANCHOR_MIRROR_FILE]);
+
+function reapOrphanedTemps(dir: string, files: ReadonlySet<string>): void {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return; }
+  const now = Date.now();
+  for (const name of names) {
+    const match = ATOMIC_TEMP.exec(name);
+    if (!match || !files.has(match[1])) continue;
+    const pid = Number(match[2]);
+    if (Number.isSafeInteger(pid) && pid > 0 && isPidAlive(pid)) continue;
+    const file = join(dir, name);
+    try {
+      const stat = lstatSync(file);
+      if (!stat.isFile() || now - stat.mtimeMs < ORPHAN_TEMP_MIN_AGE_MS) continue;
+      unlinkSync(file);
+    } catch { /* already gone, or not removable: never fail the caller */ }
+  }
+}
+
+/** Call only while holding the project's state.lock. */
+function reapOrphanedPolicyTemps(projectRoot: string): void {
+  reapOrphanedTemps(paths(projectRoot).dir, PROJECT_ATOMIC_FILES);
+  try { reapOrphanedTemps(dirname(trustPaths(projectRoot).anchor), TRUST_ATOMIC_FILES); } catch { /* no trust dir yet */ }
+}
+
 function trustPaths(projectRoot: string): { key: string; anchor: string } {
   const trustRoot = policyTrustRoot();
   const projectId = createHash('sha256').update(realpathSync(projectRoot)).digest('hex');
   const dir = join(trustRoot, projectId);
-  return { key: join(dir, 'anchor.key'), anchor: join(dir, 'state.anchor.json') };
+  return { key: join(dir, 'anchor.key'), anchor: join(dir, STATE_ANCHOR_FILE) };
 }
 
 function trustKey(projectRoot: string, create: boolean): Buffer | undefined {
@@ -508,6 +687,7 @@ export async function withPolicyTransaction<T>(
   mkdirDurably(target.dir);
   const release = await acquireLock(target.lock);
   try {
+    reapOrphanedPolicyTemps(projectRoot);
     const loaded = loadPolicyState(projectRoot);
     const engine = AgenticPolicyEngine.fromState(loaded, {
       signingKey: process.env.CLAUDE_FLOW_POLICY_SIGNING_KEY,
@@ -524,7 +704,9 @@ export async function withPolicyTransaction<T>(
         : gate.result.error ?? 'policy-ledger-verification-failed');
     }
     const result = await operation(engine);
-    const verified = engine.verifyLedger();
+    // reconcileLedger above fully verified the loaded chain on this engine,
+    // under this lock; re-check linkage, the anchor and the new receipts.
+    const verified = engine.verifyLedger({ reuseVerified: true });
     if (!verified.valid) throw new Error('policy-ledger-verification-failed');
     // Only archive the prefix already committed in loaded state. Archiving
     // newly generated receipts before their first state publication would
@@ -698,6 +880,13 @@ export async function verifyPolicyLedger(
   // strings, receipt arrays or maps. The descriptor pins path replacements.
   const release = await acquireLock(target.lock);
   try {
+    reapOrphanedPolicyTemps(projectRoot);
+    if (options.establishAnchor) {
+      // #5399: an explicit interactive --establish-anchor on a brand-new /
+      // re-created project with no state.json and no anchor log archives the
+      // leftover mirror and logs the reset with the old ledger length.
+      resetOrphanedAnchorMirror(projectRoot, target.dir);
+    }
     const engine = AgenticPolicyEngine.fromState(loadPolicyState(projectRoot), engineOptions);
     const outcome = reconcileLedger(projectRoot, engine, options);
     if (outcome.persist) {

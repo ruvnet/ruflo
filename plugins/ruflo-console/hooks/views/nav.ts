@@ -44,23 +44,33 @@ export function groupedTabs(ctx: Ctx, hasHotkey: (view: View) => boolean): Rende
   const nameOf = (view: View) => (view.id === 'menu' && inner < 72 ? 'Menu' : view.label)
   const openName = (view: View) => (isBbs() ? `[${view.key === '' ? '' : `${view.key}: `}${view.icon} ${nameOf(view).toUpperCase()}]` : `${view.key === '' ? '' : `${view.key}: `}${view.icon} ${nameOf(view)}`)
   const cells = (view: View, form: string) => (view.id === open ? openName(view).length + 1 : (hasHotkey(view) && view.key !== '' ? 3 : 0) + spell(view, form).length + badgeText(view).length + 3)
-  const widest = (form: string) => Math.max(0, ...pages.map(ids => ids.reduce((sum, id) => sum + (find(id) === undefined ? 0 : cells(find(id) as View, form)), 0)))
-  // auto: the richest form whose widest row fits the page; the others are the person's choice (Settings).
-  const form = state.nav === 'auto' ? (['full', 'brief'].find(candidate => widest(candidate) <= inner) ?? 'icons') : state.nav
+  // A row's width: its pages, plus the gap and bar between each two (2 columns).
+  const widest = (form: string) => Math.max(0, ...pages.map(ids => ids.reduce((sum, id) => sum + (find(id) === undefined ? 0 : cells(find(id) as View, form)), 0) + 2 * Math.max(0, ids.length - 1)))
+  // auto: every page spells its whole name, at any width. Shortening to fit one line (the three-letter brief codes, or icons alone) left
+  // the nav unreadable at the widths a dock usually has; a row that does not fit wraps instead. brief and icons stay the person's choice (Settings).
+  const form = state.nav === 'auto' ? 'full' : state.nav
 
-  // A row of pages too wide even in the narrowest form wraps onto further rows, greedily, rather than running off the edge.
+  // A row of pages too wide for the card wraps onto further rows, greedily, rather than running off the edge. Each of the group's own rows
+  // wraps by itself, so its pages keep the grouping NAV_GROUPS gives them (SWARM's second row still starts at Hive-Mind).
+  const width = (ids: readonly ViewId[]) => ids.reduce((sum, each) => sum + (find(each) === undefined ? 0 : cells(find(each) as View, form)), 0) + 2 * Math.max(0, ids.length - 1)
   const laid: ViewId[][] =
     widest(form) <= inner
       ? pages
-      : pages.flat().reduce<ViewId[][]>((rows, id) => {
-          const last = rows.at(-1)
-          const width = (ids: readonly ViewId[]) => ids.reduce((sum, each) => sum + (find(each) === undefined ? 0 : cells(find(each) as View, form)), 0)
+      : pages.flatMap(ids => {
+          const greedy = ids.reduce<ViewId[][]>((rows, id) => {
+            const last = rows.at(-1)
 
-          if (last !== undefined && width([...last, id]) <= inner) last.push(id)
-          else rows.push([id])
+            if (last !== undefined && width([...last, id]) <= inner) last.push(id)
+            else rows.push([id])
 
-          return rows
-        }, [])
+            return rows
+          }, [])
+          // The same number of lines, shared out evenly where it fits, so a wrap does not leave one page alone on the last line.
+          const per = Math.ceil(ids.length / greedy.length)
+          const even = Array.from({ length: Math.ceil(ids.length / per) }, (_, i) => ids.slice(i * per, (i + 1) * per))
+
+          return even.length === greedy.length && even.every(line => width(line) <= inner) ? even : greedy
+        })
 
   const tab = (view: View): RenderElement => {
     const words = spell(view, form)
@@ -69,7 +79,7 @@ export function groupedTabs(ctx: Ctx, hasHotkey: (view: View) => boolean): Rende
     // The open page names itself whatever the style, as the flat tab bar did: [3: 📌 CLAIMS], [0: 📟 MAIN MENU].
     const accent = isBbs() ? accentOfView(view.id) : null
 
-    if (view.id === open) return ctx.kit.Box({ key: `tab-${view.id}`, children: [ctx.kit.Text({ ...(accent === null ? { bold: true, color: THEME.head } : chip(accent)), wrap: 'truncate-end', children: isBbs() ? `[${prefix}${view.icon} ${nameOf(view).toUpperCase()}]` : `${prefix}${view.icon} ${nameOf(view)}` })] })
+    if (view.id === open) return ctx.kit.Box({ key: `tab-${view.id}`, children: [ctx.kit.Text({ ...(accent === null ? { weight: 'semibold', color: THEME.head } : chip(accent)), wrap: 'truncate-end', children: isBbs() ? `[${prefix}${view.icon} ${nameOf(view).toUpperCase()}]` : `${prefix}${view.icon} ${nameOf(view)}` })] })
 
     return ctx.kit.Button({ key: `tab-${view.id}`, label: ` ${words}${badgeText(view)} `, ...(hasHotkey(view) && view.key !== '' && { hotkey: view.key }), plain: true, dimColor: true, onPress: () => ctx.act.view(view.id) })
   }
@@ -77,11 +87,12 @@ export function groupedTabs(ctx: Ctx, hasHotkey: (view: View) => boolean): Rende
   const menu = find('menu')
   // The group chips spell their icon only where the row has room; the search field shares their row only where it fits, else it has its own.
   const icons = inner >= 130
-  const chipCells = NAV_GROUPS.reduce((sum, group) => sum + group.title.length + (icons ? 5 : 3), 12)
+  // Each group takes its label, its gap and the bar that follows it (2 columns).
+  const chipCells = NAV_GROUPS.reduce((sum, group) => sum + group.title.length + (icons ? 5 : 3) + 2, 12)
   const isSearchInline = inner - chipCells >= 28
   const chips = NAV_GROUPS.map(group =>
     group.title === shown && found === null && !isMenuIdle
-      ? ctx.kit.Box({ key: `nav-group-${group.title}`, children: [ctx.kit.Text({ ...(isBbs() ? chip(NAV_ACCENT[group.title] ?? THEME.head) : { bold: true, color: THEME.head }), children: `[${icons ? `${group.icon} ` : ''}${group.title}${inner < 72 ? '' : ' ▾'}]` })] })
+      ? ctx.kit.Box({ key: `nav-group-${group.title}`, children: [ctx.kit.Text({ ...(isBbs() ? chip(NAV_ACCENT[group.title] ?? THEME.head) : { weight: 'semibold', color: THEME.head }), children: `[${icons ? `${group.icon} ` : ''}${group.title}${inner < 72 ? '' : ' ▾'}]` })] })
       : ctx.kit.Button({ key: `nav-group-${group.title}`, label: ` ${icons ? `${group.icon} ` : ''}${group.title}${group.title === newGroup ? ' •' : ''} `, plain: true, dimColor: true, onPress: () => ctx.act.navigator.group(group.title) }),
   )
   // On the main menu a picked group's pages are open: a ✕ beside the chips closes them again.
@@ -89,18 +100,23 @@ export function groupedTabs(ctx: Ctx, hasHotkey: (view: View) => boolean): Rende
   const Input = ctx.kit.Input
   const search = Input === undefined ? [] : [Input({ key: 'nav-find', label: '🔎', placeholder: 'find a page', submitLabel: 'go', onSubmit: (value: string) => ctx.act.navigator.find(value) })]
   const clear = query === '' ? [] : [ctx.kit.Button({ key: 'nav-find-clear', label: ' ✕ ', plain: true, dimColor: true, onPress: () => ctx.act.navigator.clear() })]
+  // A dim bar between the things on a row: the menu, each group and the search. The bar is one column with the row's gap either side.
+  const bar = (key: string) => ctx.kit.Text({ key, dimColor: true, color: THEME.info, children: '│' })
+  const menuCell = menu === undefined ? ctx.kit.Text({ children: '' }) : open === 'menu' ? tab(menu) : ctx.kit.Button({ key: 'tab-menu', label: ' 📟 MAIN ', plain: true, hotkey: '0', onPress: () => ctx.act.view('menu') })
+  const groupCells = chips.flatMap((chip, i) => [bar(`nav-bar-${i}`), chip])
+  const searchCells = isSearchInline ? [bar('nav-bar-find'), ...closePick, ...search, ...clear] : []
   const head = ctx.kit.Box({
     flexDirection: 'row',
     gap: 1,
     key: 'tabs-groups',
-    children: [menu === undefined ? ctx.kit.Text({ children: '' }) : open === 'menu' ? tab(menu) : ctx.kit.Button({ key: 'tab-menu', label: ' 📟 MAIN ', plain: true, hotkey: '0', onPress: () => ctx.act.view('menu') }), ...chips, ...(isSearchInline ? closePick : []), ...(isSearchInline ? [...search, ...clear] : [])],
+    children: [menuCell, ...groupCells, ...searchCells],
   })
   const findRow = isSearchInline ? [] : [ctx.kit.Box({ flexDirection: 'row', gap: 1, key: 'tabs-find', children: [...search, ...clear, ...closePick] })]
   const lines =
     found !== null && found.length === 0
       ? [ctx.kit.Text({ dimColor: true, children: ` no page matches “${query}” — try a name, a group or what it does` })]
       : laid.map((ids, i) =>
-          ctx.kit.Box({ flexDirection: 'row', gap: 1, key: `tabs-row-${i}`, children: ids.flatMap(id => (find(id) === undefined ? [] : [tab(find(id) as View)])) }),
+          ctx.kit.Box({ flexDirection: 'row', gap: 1, key: `tabs-row-${i}`, children: ids.flatMap((id, j) => (find(id) === undefined ? [] : [...(j > 0 ? [bar(`nav-page-bar-${i}-${j}`)] : []), tab(find(id) as View)])) }),
         )
   const note = found === null ? [] : [ctx.kit.Text({ dimColor: true, children: ` ${found.length} found for “${query}”${found.length === 1 ? '' : ' — Enter again on one name opens it'}` })]
 

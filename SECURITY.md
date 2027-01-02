@@ -4,8 +4,8 @@
 
 | Version | Supported          |
 |---------|--------------------|
-| 3.5.x   | Yes                |
-| 3.0-3.4 | No                 |
+| 3.88.x  | Yes (latest 3.x release) |
+| Older 3.x | No               |
 | 2.x     | No                 |
 
 ## Reporting a Vulnerability
@@ -50,4 +50,4 @@ This project employs the following security measures at system boundaries:
 - **Path traversal prevention** via the `PathValidator` module
 - **Command injection protection** via the `SafeExecutor` module
 
-For questions about this policy, contact security@ruv.io.
+For questions about this policy, contact security@cognitum.one.

@@ -2,6 +2,38 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; this is the whole history.
 
+## 0.4.0 — 2026-12-31
+- feat: the hook shim recognises Command Code hook events (`tool_display_name`, `COMMANDCODE_*` env) and maps them onto the Claude Code fields it reads (#5588).
+- fix: on Android/Termux the shim starts node entrypoints with the running node binary, since `#!/usr/bin/env node` shims fail without termux-exec (#5588).
+
+## 0.3.4 — 2026-12-29
+- fix: hook stdin reading retries a non-blocking read briefly and treats end-of-file as the end of input, instead of dropping the event.
+
+## 0.3.3 — 2026-12-29
+- fix: hook stdin is decoded as one UTF-8 stream, so a character split across reads no longer corrupts a post-edit path (#5475, closes #5473).
+- fix: post-edit records Codex apply_patch edits that carry the patch in tool_input.command (#5472, closes #5469).
+
+## 0.3.2 — 2026-12-29
+- fix: the MCP launcher uses a project-local CLI copy only when RUFLO_MCP_TRUST_PROJECT_CLI=1; otherwise it runs the published CLI from an isolated directory.
+
+## 0.3.0 — 2026-12-07
+- feat: Google Antigravity CLI (agy) host — ruflo init --antigravity (#5295).
+
+## 0.2.16 — 2026-11-10
+- chore: version bump only; no behaviour change.
+
+## 0.2.15 — 2026-11-06
+- feat: the MCP launcher sets `RUFLO_LAUNCH_SURFACE=plugin`, so the CLI's existing 6h-cached funnel fetch can count people who use ruflo only as a plugin. Every funnel opt-out still stops the request; it takes effect with the next CLI release
+
+## 0.2.14 — 2026-11-04
+- fix: the `researcher` agent writes its research summary from graph findings and `memory_search` / `memory_retrieve` records, and uses `agentdb_context-synthesize` only for past task outcomes. That tool summarizes validated task episodes and answers `no-eligible-episodes` for documents and graph entities, which is correct and not a gap in the research (#4691, thanks @sparkling)
+
+## 0.2.13 — 2026-10-30
+- fix: the MCP launcher no longer exits with a bare "Cannot find module" when the local CLI it picked has a stale or partial `dist/` (typical when Claude Code is started inside a ruflo checkout whose `v3/@claude-flow/cli` was not rebuilt after `git pull`). It now says so, including the rebuild command (`cd v3/@claude-flow/cli && pnpm install && pnpm run build`) and the option of starting outside the repo, then falls back to `npx -y @claude-flow/cli@latest mcp start` so the server still comes up. A pinned `RUFLO_MCP_CLI_OVERRIDE`, `RUFLO_MCP_SKIP_NPX=1`, and errors other than a missing module still fail closed. Tested with a stale-build fixture and against a real stale checkout with the npx fallback disabled; the live npx fallback itself was not run.
+
+## 0.2.12 — 2026-10-29
+- chore: operational skills are user-invoked only (`disable-model-invocation: true`) and long skill/command descriptions are cut to one sentence, so they cost less prompt on every turn (ADR-507, #4588). Every skill is still available as `/<skill>`.
+
 ## 0.2.11 — 2026-10-14
 - perf: the MCP launcher runs the resolved local CLI inside its own process instead of spawning a second node (one process, about half the memory, a faster first answer: measured here with a stub CLI as 2 processes to 1, 89 MB to 46 MB, 30 ms to 19 ms spawn-to-initialize); `RUFLO_MCP_SPAWN=1` restores the child process, and the npx fallback still spawns (#3989, thanks @socrates6969). The real-CLI startup numbers in the PR (149 MB to 81 MB, 1.3 s to 0.7 s) were not re-measured.
 

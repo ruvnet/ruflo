@@ -9,10 +9,10 @@ ok()   { printf "PASS\n"; PASS=$((PASS+1)); }
 bad()  { printf "FAIL: %s\n" "$1"; FAIL=$((FAIL+1)); }
 
 # 1. plugin.json bump + new keywords
-step "1. plugin.json declares 0.5.8 with new keywords"
+step "1. plugin.json declares 0.5.11 with new keywords"
 v=$(grep -E '"version"' "$ROOT/.claude-plugin/plugin.json" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-if [[ "$v" != "0.5.8" ]]; then
-  bad "expected 0.5.8, got '$v'"
+if [[ "$v" != "0.5.11" ]]; then
+  bad "expected 0.5.11, got '$v'"
 else
   miss=""
   for k in lifecycle compliance causal-graph mcp; do
@@ -137,11 +137,12 @@ miss=""
 node --check "$F" 2>/dev/null || miss="$miss syntax-error"
 [[ -z "$miss" ]] && ok || bad "$miss"
 
-# 17. reindex.mjs purges via `memory purge`, rebuilds, and asserts a post-condition
-step "17. reindex.mjs purges + rebuilds + checks a post-condition"
+# 17. reindex.mjs stores first, deletes only stale keys, asserts a post-condition (#5666)
+step "17. reindex.mjs stores first + removes stale keys + checks a post-condition"
 F="$ROOT/scripts/reindex.mjs"
 miss=""
-grep -q "memory', 'purge'" "$F" || miss="$miss no-purge-call"
+grep -q "memory', 'purge'" "$F" && miss="$miss still-purges"
+grep -q "memory', 'delete'" "$F" || miss="$miss no-delete-call"
 grep -q "postCondition" "$F" || miss="$miss no-post-condition"
 grep -q "process.exit(result.postCondition" "$F" || miss="$miss no-fail-exit"
 [[ -z "$miss" ]] && ok || bad "$miss"
@@ -171,9 +172,11 @@ miss=""
 imp_calls=$(grep -c "spawnSync('npx'\|spawnCliSync(" "$ROOT/scripts/import.mjs")
 imp_cwd=$(grep -c "cwd: ROOT\|cwd: DB_ROOT" "$ROOT/scripts/import.mjs")
 [[ "$imp_calls" -gt 0 && "$imp_cwd" -ge "$imp_calls" ]] || miss="$miss import.mjs($imp_cwd/$imp_calls)"
-ver_calls=$(grep -c "spawnSync('npx'\|spawnCliSync(" "$ROOT/scripts/verify.mjs")
-ver_cwd=$(grep -c "cwd: ROOT\|cwd: DB_ROOT" "$ROOT/scripts/verify.mjs")
-[[ "$ver_calls" -gt 0 && "$ver_cwd" -ge "$ver_calls" ]] || miss="$miss verify.mjs($ver_cwd/$ver_calls)"
+# #5666: verify.mjs reads through lib/list-namespace.mjs, which passes cwd: root; verify must hand it ROOT.
+ver_direct=$(grep -c "spawnSync('npx'\|spawnCliSync(" "$ROOT/scripts/verify.mjs")
+ver_lib=$(grep -c "listNamespace(namespace, { root: ROOT" "$ROOT/scripts/verify.mjs")
+lib_cwd=$(grep -c "cwd: root" "$ROOT/scripts/lib/list-namespace.mjs")
+[[ "$ver_direct" -eq 0 && "$ver_lib" -ge 1 && "$lib_cwd" -ge 1 ]] || miss="$miss verify.mjs(direct=$ver_direct lib=$ver_lib libcwd=$lib_cwd)"
 [[ -z "$miss" ]] && ok || bad "$miss"
 
 # 21. ADR-0002 exists with status Accepted

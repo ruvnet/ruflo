@@ -24,6 +24,7 @@ export type Intent =
   | { kind: 'dump'; view: ViewId | null }
   | { kind: 'commands'; query: string }
   | { kind: 'band'; arg: string }
+  | { kind: 'width'; arg: string }
   | { kind: 'notices'; isClear: boolean }
   | { kind: 'quiet'; arg: string }
   | { kind: 'autopilot'; arg: string }
@@ -51,6 +52,8 @@ export function parseRuflo(args: string): Intent {
       return { kind: 'delegate', owner: 'ruflo-mods', words: rest }
     case 'swarm':
       return (SWARM_SUBS as readonly string[]).includes(second) ? { kind: 'delegate', owner: 'ruflo-swarm', words: rest } : { kind: 'open', view: 'swarm' }
+    case 'width':
+      return { kind: 'width', arg: second }
     case 'palette':
     case 'p':
       return { kind: 'palette', query: rest }
@@ -126,6 +129,7 @@ export const HELP = [
   '',
   'The band above the prompt',
   '  /ruflo band [auto|on|off|compact|full|reset]   show, hide or shrink the band for this session (compact = one row)',
+  '  /ruflo width [40-400|auto] the dock width in columns, kept for this folder (auto: the engine\'s share); RUFLO_CONSOLE_COLUMNS wins for a session',
   '  /ruflo notices [clear]     the last ten announcements (approvals, alerts, a mission finishing, a long turn ending, Anatole blocking a call)',
   '  /ruflo quiet [minutes|off] silence the band\'s notice row for a while; notices are still recorded',
   '  /ruflo autopilot [status|pause|resume|stop]   the mission autopilot (ADR-466); it never starts one: Start is on the Workflows page and asks first',

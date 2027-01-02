@@ -10,7 +10,7 @@
 
 import { createHash, sign, verify as edVerify } from 'node:crypto';
 import { readFile, writeFile, rename, unlink, copyFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { request as httpsRequest } from 'node:https';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { RvfaReader, RvfaWriter } from './rvfa-format.js';
@@ -238,8 +238,12 @@ export class RvfaPatcher {
     }
     const sec = header.targetSection;
 
-    // Verify signature
-    if (opts?.publicKey && header.signature) {
+    // Verify signature: supplying a public key opts into signature
+    // enforcement, so an unsigned patch must not bypass the check.
+    if (opts?.publicKey) {
+      if (!header.signature) {
+        return failResult(sec, ['Patch is not signed; a signature is required when a public key is provided']);
+      }
       const { section } = patchData(patchBuf);
       const unsigned = { ...header } as Record<string, unknown>;
       delete unsigned.signature; delete unsigned.signedBy;
@@ -351,7 +355,7 @@ export class RvfaPublisher {
 
   async publish(rvfaPath: string, meta?: PublishMetadata): Promise<PublishResult> {
     const data = await readFile(rvfaPath);
-    const name = meta?.name || rvfaPath.split('/').pop() || 'appliance.rvf';
+    const name = meta?.name || basename(rvfaPath) || 'appliance.rvf';
     return this.upload(name, data, {
       type: 'rvfa-appliance', version: meta?.version || '',
       profile: meta?.profile || '', description: meta?.description || '',

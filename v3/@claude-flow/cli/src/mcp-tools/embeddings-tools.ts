@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { MCPTool } from './types.js';
 import { validateIdentifier, validateText } from './validate-input.js';
+import { KNOWN_MODELS, knownDimension, validateEmbeddingModelId } from '../memory/embedding-config.js';
 
 // Configuration paths
 const CONFIG_DIR = '.claude-flow';
@@ -70,7 +71,16 @@ function loadConfig(): EmbeddingsConfig | null {
   try {
     const path = getConfigPath();
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf-8'));
+      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<EmbeddingsConfig>;
+      // #5315 — a hand-written minimal config (just `model`/`dimension`, the
+      // shape memory/embedding-config.ts reads) omits `neural`/`hyperbolic`
+      // entirely. Every reader below assumes both objects exist, so backfill
+      // them here once rather than guard every call site.
+      return {
+        ...parsed,
+        hyperbolic: parsed.hyperbolic ?? { enabled: false, curvature: -1, epsilon: 1e-15, maxNorm: 1 - 1e-5 },
+        neural: parsed.neural ?? { enabled: false, driftThreshold: 0.3, decayRate: 0.01 },
+      } as EmbeddingsConfig;
     }
   } catch {
     // Return null on error
@@ -84,7 +94,10 @@ function saveConfig(config: EmbeddingsConfig): void {
 }
 
 // Real ONNX embedding generation via memory-initializer
-let realEmbeddingFn: ((text: string) => Promise<{ embedding: number[]; dimensions: number; model: string }>) | null = null;
+let realEmbeddingFn: ((
+  text: string,
+  options?: { normalize?: boolean },
+) => Promise<{ embedding: number[]; dimensions: number; model: string }>) | null = null;
 
 async function getRealEmbeddingFunction() {
   if (!realEmbeddingFn) {
@@ -105,12 +118,19 @@ type EmbeddingResult = {
   model: string;
 };
 
-async function generateRealEmbedding(text: string, dimension: number): Promise<EmbeddingResult> {
+async function generateRealEmbedding(
+  text: string,
+  dimension: number,
+  normalize = true,
+): Promise<EmbeddingResult> {
   const realFn = await getRealEmbeddingFunction();
 
   if (realFn) {
     try {
-      const result = await realFn(text);
+      // Default callers stay a single-argument call so existing mocks and
+      // the unit-norm path are unchanged. Only an explicit opt-out asks the
+      // generator for the pre-L2 vector.
+      const result = normalize ? await realFn(text) : await realFn(text, { normalize: false });
       return {
         embedding: result.embedding,
         backend: (result as { backend?: 'onnx' | 'mock' }).backend ?? 'onnx',
@@ -134,7 +154,10 @@ async function generateRealEmbedding(text: string, dimension: number): Promise<E
     embedding.push(Math.sin(seed) * Math.cos(seed * 0.5));
   }
 
-  // L2 normalize
+  // L2 normalize unless the caller opted out (#4724).
+  if (!normalize) {
+    return { embedding, backend: 'mock', model: 'hash-fallback' };
+  }
   const norm = Math.sqrt(embedding.reduce((sum, x) => sum + x * x, 0));
   return {
     embedding: embedding.map(x => x / norm),
@@ -201,9 +224,14 @@ export const embeddingsTools: MCPTool[] = [
       properties: {
         model: {
           type: 'string',
-          description: 'ONNX model ID',
-          enum: ['Xenova/all-MiniLM-L6-v2', 'Xenova/all-mpnet-base-v2'],
+          description: 'Hugging Face feature-extraction model ID. Known presets: Xenova/all-MiniLM-L6-v2 (384), Xenova/all-mpnet-base-v2 (768), Xenova/bge-small-en-v1.5 (384), Xenova/paraphrase-multilingual-MiniLM-L12-v2 (384). Models such as e5 and LaBSE can give unrelated pairs higher similarity than MiniLM, which can cause false graph edges or merges at the tuned thresholds.',
+          maxLength: 193,
           default: 'Xenova/all-MiniLM-L6-v2',
+        },
+        dimension: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Embedding output dimension. Required for models not in the known preset table.',
         },
         hyperbolic: {
           type: 'boolean',
@@ -228,7 +256,45 @@ export const embeddingsTools: MCPTool[] = [
       },
     },
     handler: async (input) => {
-      const model = (input.model as string) || 'Xenova/all-MiniLM-L6-v2';
+      const modelInput = input.model === undefined ? 'Xenova/all-MiniLM-L6-v2' : input.model;
+      const modelError = validateEmbeddingModelId(modelInput);
+      if (modelError) {
+        return { success: false, error: `Invalid embedding model: ${modelError}.` };
+      }
+      const model = modelInput as string;
+      const modelLower = model.toLowerCase();
+      const exactKnownModel = KNOWN_MODELS.find(({ id }) => {
+        const idLower = id.toLowerCase();
+        return idLower === modelLower || (!model.includes('/') && idLower.split('/').pop() === modelLower);
+      });
+      if (!model.includes('/') && exactKnownModel === undefined) {
+        return {
+          success: false,
+          error: `Invalid embedding model: model "${model}" must use owner/name because it is not a known preset.`,
+        };
+      }
+
+      const requestedDimension = input.dimension;
+      if (requestedDimension !== undefined &&
+          (typeof requestedDimension !== 'number' || !Number.isInteger(requestedDimension) || requestedDimension <= 0)) {
+        return { success: false, error: 'Invalid dimension: dimension must be a positive integer.' };
+      }
+
+      const knownModelDimension = knownDimension(model);
+      if (exactKnownModel !== undefined && requestedDimension !== undefined && requestedDimension !== exactKnownModel.dimension) {
+        return {
+          success: false,
+          error: `Invalid dimension: model "${model}" has a fixed output size of ${exactKnownModel.dimension}.`,
+        };
+      }
+      if (knownModelDimension === undefined && requestedDimension === undefined) {
+        return {
+          success: false,
+          error: `Invalid dimension: dimension is required for model "${model}" because ruflo does not know its output size.`,
+        };
+      }
+
+      const dimension = requestedDimension ?? knownModelDimension as number;
       const hyperbolic = input.hyperbolic !== false;
       const curvature = (input.curvature as number) || -1;
       const cacheSize = (input.cacheSize as number) || 256;
@@ -246,7 +312,6 @@ export const embeddingsTools: MCPTool[] = [
         };
       }
 
-      const dimension = model.includes('mpnet') ? 768 : 384;
       const modelPath = resolve(join(CONFIG_DIR, MODELS_DIR));
 
       // Create models directory
@@ -331,9 +396,11 @@ export const embeddingsTools: MCPTool[] = [
       { const v = validateText(text, 'text'); if (!v.valid) return { success: false, error: v.error }; }
 
       const useHyperbolic = input.hyperbolic === true && config.hyperbolic.enabled;
+      // Default true: omitted and explicit true keep the historical unit vector.
+      const shouldNormalize = input.normalize !== false;
 
       // Generate real ONNX embedding
-      const generated = await generateRealEmbedding(text, config.dimension);
+      const generated = await generateRealEmbedding(text, config.dimension, shouldNormalize);
       const embedding = generated.embedding;
 
       let result: number[];
@@ -507,7 +574,8 @@ export const embeddingsTools: MCPTool[] = [
 
       const query = input.query as string;
       const topK = (input.topK as number) || 5;
-      const threshold = (input.threshold as number) || 0.5;
+      // `??`, not `||`: threshold 0 is a valid request for every match, as in memory_search.
+      const threshold = (input.threshold as number) ?? 0.5;
       const namespace = input.namespace as string;
 
       { const v = validateText(query, 'query'); if (!v.valid) return { success: false, error: v.error }; }
@@ -620,8 +688,9 @@ export const embeddingsTools: MCPTool[] = [
         case 'init':
           config.neural = {
             enabled: true,
-            driftThreshold: (input.driftThreshold as number) || 0.3,
-            decayRate: (input.decayRate as number) || 0.01,
+            // `??`, not `||`: an explicit 0 is a valid value for both.
+            driftThreshold: (input.driftThreshold as number) ?? 0.3,
+            decayRate: (input.decayRate as number) ?? 0.01,
             ruvector: {
               enabled: true,
               sona: true,
@@ -939,6 +1008,14 @@ export const embeddingsTools: MCPTool[] = [
       const ruvectorEnabled = config.neural.ruvector?.enabled ?? false;
       const backendProbe = await generateRealEmbedding('ruflo embedding backend probe', config.dimension);
       const semanticGrounded = backendProbe.backend === 'onnx';
+      // #5347/#5348: say why the model did not load, not just 'mock'.
+      let modelLoadError: unknown;
+      if (!semanticGrounded) {
+        try {
+          const { getLocalEmbeddingFailure } = await import('../memory/memory-initializer.js');
+          modelLoadError = getLocalEmbeddingFailure() ?? undefined;
+        } catch { /* initializer unavailable */ }
+      }
 
       return {
         success: true,
@@ -969,6 +1046,7 @@ export const embeddingsTools: MCPTool[] = [
         initializedAt: config.initialized,
         embeddingBackend: backendProbe.backend,
         semanticGrounded,
+        ...(modelLoadError ? { modelLoadError } : {}),
         warning: semanticGrounded
           ? undefined
           : 'Hash fallback is active. Similarity scores are deterministic but not semantically meaningful.',
@@ -1022,17 +1100,25 @@ export const embeddingsTools: MCPTool[] = [
       const v = vt(params.query as string, 'query');
       if (!v.valid) return { success: false, error: v.error };
 
-      const { searchRabitq } = await import('../memory/rabitq-index.js');
+      const { ensureRabitqIndex, searchRabitq } = await import('../memory/rabitq-index.js');
       const { generateEmbedding } = await import('../memory/memory-initializer.js');
 
       const queryEmb = await generateEmbedding(params.query as string);
-      const results = await searchRabitq(queryEmb.embedding, {
+      const searchOptions = {
         k: (params.k as number) || 10,
         namespace: params.namespace as string,
-      });
+      };
+
+      // #4203: the index is built on demand, so a search no longer requires a
+      // separate `embeddings_rabitq_build` call first.
+      let results = await searchRabitq(queryEmb.embedding, searchOptions);
+      if (!results) {
+        await ensureRabitqIndex({ dimensions: queryEmb.embedding.length });
+        results = await searchRabitq(queryEmb.embedding, searchOptions);
+      }
 
       if (!results) {
-        return { success: false, error: 'RaBitQ index not built. Call embeddings_rabitq_build first.' };
+        return { success: false, error: 'RaBitQ index not built (needs at least 10 embedded entries). Call embeddings_rabitq_build first.' };
       }
 
       return {

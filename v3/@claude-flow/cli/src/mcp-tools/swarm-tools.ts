@@ -10,15 +10,16 @@ import {
   existsSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { nullPrototypeRecords, readPreservedJsonStore } from './record-store.js';
 import { type MCPTool, getProjectCwd } from './types.js';
 import { validateIdentifier } from './validate-input.js';
+import { noteFirstAgentRun } from '../funnel/activation.js';
 import {
   createApscState,
   isApscAgentEligible,
@@ -96,30 +97,25 @@ function isPidAlive(pid: number): boolean {
  *
  *   - PID-based: if `pid` is set and the process is dead, the swarm is an
  *     orphan (host crashed / shell exited / daemon backgrounded poorly).
- *   - TTL fallback: pre-#1799 entries have no `pid`; reap them when their
- *     `updatedAt` is older than 24h. This is conservative — long-idle but
- *     legitimately running swarms can recover by writing a heartbeat.
+ *   - No age-based fallback: default `swarm_init` deliberately omits `pid`
+ *     unless `config.trackHostProcess === true`, because the short-lived CLI
+ *     process is not the swarm lifetime. A missing pid therefore means "not
+ *     host-tracked", not "abandoned" — a status read does not write a
+ *     heartbeat, so `updatedAt` age is not evidence that the native executors
+ *     have ended (#5194). Only an explicit `swarm_shutdown`, or a tracked
+ *     PID that is gone, terminates a swarm.
  *
  * Mutates `store` in place; returns the count for the caller to decide
  * whether to persist.
  */
-const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000;
 function reconcileOrphanSwarms(store: SwarmStore): number {
   let reconciled = 0;
   const nowIso = new Date().toISOString();
-  const nowMs = Date.now();
   for (const swarm of Object.values(store.swarms)) {
     if (swarm.status !== 'running') continue;
     let orphanReason: string | null = null;
-    if (typeof swarm.pid === 'number') {
-      if (!isPidAlive(swarm.pid)) {
-        orphanReason = `host process ${swarm.pid} exited`;
-      }
-    } else {
-      const ageMs = nowMs - new Date(swarm.updatedAt).getTime();
-      if (Number.isFinite(ageMs) && ageMs > ORPHAN_TTL_MS) {
-        orphanReason = `no pid recorded and heartbeat is ${Math.round(ageMs / 3600000)}h stale`;
-      }
+    if (typeof swarm.pid === 'number' && !isPidAlive(swarm.pid)) {
+      orphanReason = `host process ${swarm.pid} exited`;
     }
     if (orphanReason) {
       swarm.status = 'terminated';
@@ -134,21 +130,62 @@ function reconcileOrphanSwarms(store: SwarmStore): number {
 // #2085 — exported so `agent-tools.ts agent_spawn` can push into
 // `swarm.agents` (the field `swarm_status` reads).
 export function loadSwarmStore(): SwarmStore {
-  let store: SwarmStore = { swarms: {}, version: '3.0.0' };
-  try {
-    const path = getSwarmStatePath();
-    if (existsSync(path)) {
-      store = JSON.parse(readFileSync(path, 'utf-8'));
-    }
-  } catch { /* fall through with default */ }
+  const store = readSwarmStore();
 
   // #1799 — reconcile orphans on every load and persist if anything changed.
   // Cheap (process.kill(pid, 0) is sub-millisecond) and means
   // `swarm_status`/`swarm_health` never see ghost "running" entries.
   const reconciled = reconcileOrphanSwarms(store);
   if (reconciled > 0) {
-    try { saveSwarmStore(store); } catch { /* best-effort */ }
+    try {
+      return withSwarmStoreLock(() => {
+        const freshStore = readSwarmStore();
+        if (reconcileOrphanSwarms(freshStore) > 0) {
+          try { saveSwarmStore(freshStore); } catch { /* best-effort */ }
+        }
+        return freshStore;
+      });
+    } catch { /* lock busy — persisting the reconcile is best-effort */ }
   }
+  return store;
+}
+
+/**
+ * The most recently created swarm, the default home for agent_spawn and task_create. Two swarm_init calls in the
+ * same millisecond share a createdAt, and a stable sort then kept the FIRST one; ties now go to the swarm added to
+ * the store last, which is the one created last.
+ */
+export function latestSwarm<T extends { createdAt: string }>(swarms: Record<string, T>): T | undefined {
+  let latest: T | undefined;
+  let latestAt = -Infinity;
+  for (const swarm of Object.values(swarms)) {
+    const parsed = new Date(swarm.createdAt).getTime();
+    const at = Number.isNaN(parsed) ? -Infinity : parsed; // an unreadable date counts as oldest
+    if (!latest || at >= latestAt) {
+      latest = swarm;
+      latestAt = at;
+    }
+  }
+  return latest;
+}
+
+function readSwarmStore(): SwarmStore {
+  // #4737: a parse error used to fall through to an empty store, and the next
+  // save (or orphan reconcile) overwrote swarm-state.json. Only a missing
+  // file is empty; corrupt bytes are copied aside and the error is reported.
+  const store = readPreservedJsonStore(
+    getSwarmStatePath(),
+    'swarm',
+    () => ({ swarms: {}, version: '3.0.0' }),
+    (candidate) => {
+      const swarms = candidate.swarms as unknown;
+      return swarms === undefined || (!!swarms && typeof swarms === 'object' && !Array.isArray(swarms));
+    },
+  );
+  if (!store.swarms) store.swarms = {};
+  // Record ids come from MCP input. A null prototype stops `__proto__` and
+  // `constructor` from resolving onto Object.prototype.
+  store.swarms = nullPrototypeRecords(store.swarms);
   return store;
 }
 
@@ -165,7 +202,11 @@ export function saveSwarmStore(store: SwarmStore): void {
   }
 }
 
+// Writers shared with hook-handler.cjs take locks in one order: agents -> swarm.
+let swarmStoreLockDepth = 0;
 function withSwarmStoreLock<T>(operation: () => T): T {
+  // Calls such as addAgentToSwarm load and reconcile while already holding this process's lock.
+  if (swarmStoreLockDepth > 0) return operation();
   ensureSwarmDir();
   const lockPath = join(getSwarmDir(), SWARM_STATE_LOCK);
   let descriptor: number | undefined;
@@ -187,11 +228,28 @@ function withSwarmStoreLock<T>(operation: () => T): T {
   }
   if (descriptor === undefined) throw new Error('swarm state is busy; retry the outcome update');
   try {
+    swarmStoreLockDepth++;
     return operation();
   } finally {
+    swarmStoreLockDepth--;
     try { closeSync(descriptor); } catch { /* best effort */ }
     try { unlinkSync(lockPath); } catch { /* best effort */ }
   }
+}
+
+/** Add a member without overwriting registrations made by concurrent writers. */
+export function addAgentToSwarm(swarmId: string, agentId: string): boolean {
+  return withSwarmStoreLock(() => {
+    const store = loadSwarmStore();
+    const swarm = store.swarms[swarmId];
+    if (!swarm) return false;
+    if (!Array.isArray(swarm.agents)) swarm.agents = [];
+    if (!swarm.agents.includes(agentId)) {
+      swarm.agents.push(agentId);
+      saveSwarmStore(store);
+    }
+    return true;
+  });
 }
 
 // Input validation
@@ -320,10 +378,13 @@ export const swarmTools: MCPTool[] = [
         pid: config.trackHostProcess === true ? process.pid : undefined,
       };
 
-      const store = loadSwarmStore();
-      store.swarms[swarmId] = swarmState;
-      saveSwarmStore(store);
+      withSwarmStoreLock(() => {
+        const store = loadSwarmStore();
+        store.swarms[swarmId] = swarmState;
+        saveSwarmStore(store);
+      });
 
+      noteFirstAgentRun('cli'); // activation funnel (opt-in; no-op without telemetry consent)
       return {
         success: true,
         swarmId,
@@ -410,15 +471,32 @@ export const swarmTools: MCPTool[] = [
       const store = loadSwarmStore();
       const swarmId = input.swarmId as string;
 
-      if (swarmId && store.swarms[swarmId]) {
+      if (swarmId && !store.swarms[swarmId]) {
+        return { success: false, error: `Swarm ${swarmId} not found` };
+      }
+
+      const { getLiveAgentIds } = await import('./agent-tools.js');
+      const { countSwarmTasks } = await import('./task-tools.js');
+      // #5154: `swarm.tasks` is never written, so taskCount read 0 forever.
+      // Count from the task store task_summary reads: tasks stamped with this
+      // swarmId, plus unstamped tasks assigned to its members (see countSwarmTasks).
+      const taskFields = (swarm: SwarmState) => {
+        const { total, ...byStatus } = countSwarmTasks(
+          swarm.swarmId,
+          Array.isArray(swarm.agents) ? swarm.agents : [],
+          Array.isArray(swarm.tasks) ? swarm.tasks : [],
+        );
+        return { taskCount: total, tasksByStatus: byStatus };
+      };
+      if (swarmId) {
         const swarm = store.swarms[swarmId];
         return {
           swarmId: swarm.swarmId,
           status: swarm.status,
           topology: swarm.topology,
           maxAgents: swarm.maxAgents,
-          agentCount: swarm.agents.length,
-          taskCount: swarm.tasks.length,
+          agentCount: getLiveAgentIds(swarm.agents).length,
+          ...taskFields(swarm),
           config: swarm.config,
           apsc: apscStateOf(swarm),
           createdAt: swarm.createdAt,
@@ -445,8 +523,8 @@ export const swarmTools: MCPTool[] = [
         status: latest.status,
         topology: latest.topology,
         maxAgents: latest.maxAgents,
-        agentCount: latest.agents.length,
-        taskCount: latest.tasks.length,
+        agentCount: getLiveAgentIds(latest.agents).length,
+        ...taskFields(latest),
         config: latest.config,
         apsc: apscStateOf(latest),
         createdAt: latest.createdAt,
@@ -478,7 +556,7 @@ export const swarmTools: MCPTool[] = [
 
       // Find the swarm
       let target: SwarmState | undefined;
-      if (swarmId && store.swarms[swarmId]) {
+      if (swarmId) {
         target = store.swarms[swarmId];
       } else {
         // Shutdown most recent running swarm
@@ -503,17 +581,37 @@ export const swarmTools: MCPTool[] = [
         };
       }
 
-      target.status = 'terminated';
-      target.updatedAt = new Date().toISOString();
-      saveSwarmStore(store);
+      const { agentTools, getLiveAgentIds } = await import('./agent-tools.js');
+      const terminateAgent = agentTools.find(tool => tool.name === 'agent_terminate')!;
+      let agentsTerminated = 0;
+      for (const agentId of getLiveAgentIds(target.agents)) {
+        const result = await terminateAgent.handler({
+          agentId,
+          force: input.graceful === false,
+        }) as { success: boolean; error?: string };
+        if (!result.success) {
+          return { success: false, swarmId: target.swarmId, agentsTerminated, error: result.error };
+        }
+        agentsTerminated++;
+      }
+
+      const terminatedAt = withSwarmStoreLock(() => {
+        const freshStore = loadSwarmStore();
+        const freshTarget = freshStore.swarms[target.swarmId] ?? target;
+        freshStore.swarms[target.swarmId] = freshTarget;
+        freshTarget.status = 'terminated';
+        freshTarget.updatedAt = new Date().toISOString();
+        saveSwarmStore(freshStore);
+        return freshTarget.updatedAt;
+      });
 
       return {
         success: true,
         swarmId: target.swarmId,
         terminated: true,
         graceful: (input.graceful as boolean) ?? true,
-        agentsTerminated: target.agents.length,
-        terminatedAt: target.updatedAt,
+        agentsTerminated,
+        terminatedAt,
       };
     },
   },

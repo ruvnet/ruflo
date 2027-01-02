@@ -76,3 +76,15 @@ test('#4086 refine closes exact state once only after final gate evidence passes
   assert.match(refine, /\.\.\.state, phase: 5, phaseName: "Completion", status: "complete", completedAt: now, updatedAt: now/);
   assert.match(refine, /never.*6/);
 });
+test('#5440 implement evaluates the Phase 2 gate and waits for Phase 4 to write code', () => {
+  const advance = section('advance');
+  assert.match(advance, /Phase 1 gate.*stakeholder sign-off recorded/);
+  assert.match(advance, /signOff\.approved.*not `true`.*ask the user/);
+  assert.match(advance, /Phase 3 gate.*DDD invariants documented/);
+  const implement = fs.readFileSync(`${root}/skills/sparc-implement/SKILL.md`, 'utf8');
+  assert.match(implement, /Phase 2, 3, or 4/);
+  assert.match(implement, /Evaluate the Phase 2 gate[\s\S]*gate-2-\{feature-slug\}-\{timestamp\}/);
+  assert.match(implement, /On failure, preserve phase, increment `gateAttempts`[\s\S]*report blockers, and stop/);
+  assert.match(implement, /Present architecture[\s\S]*Do not write production code in Phase 3/);
+  assert.match(implement, /Begin implementation.*only when the retrieved state is Phase 4/);
+});

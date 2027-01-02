@@ -58,7 +58,12 @@ const INSTALL_TIMEOUT_MS = 180_000; // npm install can be slow on cold cache
 // Superset of the three per-file regexes. `npm ERR` (from _redblue) is
 // included for everyone: an npm-level failure during a cached install or an
 // npx shim means "upstream unavailable", never a ruflo bug.
-export const DEGRADED_RX = /could not determine executable|404|not installed|MODULE_NOT_FOUND|ENOTFOUND|getaddrinfo|ECONNREFUSED|ETIMEDOUT|npm ERR/i;
+//
+// `404` must be a whole token (`404 Not Found`, `E404`), never three digits
+// inside a longer word (#4930): darwin's `bench verify` reports a tampered
+// suite with both sha256 hex digests on stderr, and a digest containing
+// "404" (~3% of tampered suites) turned exit 1 into degraded exit 0.
+export const DEGRADED_RX = /could not determine executable|\bE?404\b|not installed|MODULE_NOT_FOUND|ENOTFOUND|getaddrinfo|ECONNREFUSED|ETIMEDOUT|npm ERR/i;
 
 /**
  * Classify a finished subprocess as degraded or healthy.
@@ -118,11 +123,9 @@ export function satisfiesTildeRange(version, pinVersion) {
  * `{ fromCwd: false }` (#3366) searches ONLY the ruflo install that owns this
  * plugin. The $CWD walk reaches every ancestor of the tool's working
  * directory, i.e. directories the user's project — or anything above it —
- * controls. That is tolerable for the pre-existing `metaharness` lookup,
- * which this PR does not change, but the two lookups added here (_darwin,
- * _redblue) END IN A SPAWN of the package's bin with MCP-supplied argv, so
- * they stay inside ruflo's own tree and fall back to the pinned cache
- * install instead.
+ * controls. Every lookup that ENDS IN A SPAWN of the package's bin
+ * (_harness, _darwin, _redblue) passes fromCwd:false, so it stays inside
+ * ruflo's own tree and falls back to the pinned cache install instead.
  */
 export function findLocalPackageDir(pkg, pinVersion, { fromCwd = true } = {}) {
   if (process.env.RUFLO_METAHARNESS_SKIP_LOCAL === '1') return null;
@@ -272,10 +275,12 @@ export async function importOptionalLibrary({ specifier, pkg, pinVersion, entryR
  * Build the per-package `emit*DegradedJsonAndExit(reason)` helper. Emits the
  * structured degraded payload and exits 0 — ADR-150 architectural constraint
  * rule #3: ruflo continues to function when MetaHarness is absent.
+ * `extra` (optional) adds diagnostic fields; it never overrides the fixed ones.
  */
 export function makeDegradedEmitter(pkg, pinVersion) {
-  return function emitDegradedAndExit(reason) {
+  return function emitDegradedAndExit(reason, extra = {}) {
     const payload = {
+      ...extra,
       degraded: true,
       reason,
       hint: `Install with \`npm i -D ${pkg}@${pinVersion}\` (pinned range — this plugin never fetches @latest) or verify network access for the one-time cache install.`,

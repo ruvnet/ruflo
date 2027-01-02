@@ -8,6 +8,7 @@ import { MUTABLE_SOURCES, summaryOf } from '../toasts'
 import { UPDATES_MODES, type UpdatesMode } from '../updates'
 import { button, clip, col, row, rule, section, text, THEME, type Ctx } from './common'
 import { own } from '../data/safe'
+import { DESKTOP_ARTS, type DesktopArt } from '../desktop-art'
 
 /** One setting, whatever it belongs to, so a search, a level and "changed only" filter one list. */
 type Item = { id: string; source: string; title: string; haystack: string; level: Level; changed: boolean; rows: () => RenderElement[] }
@@ -64,7 +65,7 @@ function settingRows(ctx: Ctx, o: RowSpec): RenderElement[] {
           ? ctx.kit.Text({ color: THEME.warn, children: ' hidden: set it in /plugin configure' })
           : o.choices.length > 0
             ? row(ctx, chips(ctx, `st-opt-${o.key}`, o.choices, o.current, o.onChoice), `st-chips-${o.key}`)
-            : ctx.kit.Text({ bold: true, color: THEME.info, children: ` ${o.current === '' ? 'n/a' : o.current}` }),
+            : ctx.kit.Text({ weight: 'semibold', color: THEME.info, children: ` ${o.current === '' ? 'n/a' : o.current}` }),
         ...(o.isSecret === true ? [] : asks(ctx, o.key, o.title, o.description, o.current, o.where)),
       ],
       `st-row-${o.key}`,
@@ -209,6 +210,30 @@ function uiItems(ctx: Ctx): Item[] {
         }),
     },
     {
+      id: 'ui-desktop-art',
+      source: 'UI',
+      title: 'Desktop pictures',
+      haystack: `desktop pictures svg vector rich cells graphics animation app editor mobile ${ctx.state.desktopArt}`,
+      level: 'simple',
+      changed: ctx.state.desktopArt !== 'rich',
+      rows: () =>
+        settingRows(ctx, {
+          key: 'ui-desktop-art',
+          title: 'Desktop pictures',
+          description:
+            'where the surface draws vectors (Claude Code Desktop, the editor, the mobile app): rich draws the swarm graph, cost gauge, sparklines and BBS titles as animated vector pictures with hover tooltips; cells draws the terminal’s cell pictures. The terminal is never affected; motion stops with fps 0 and under reduced motion',
+          current: ctx.state.desktopArt,
+          isChanged: ctx.state.desktopArt !== 'rich',
+          choices: DESKTOP_ARTS,
+          defaultText: 'default rich',
+          onChoice: value => ctx.act.desktopArt(value as DesktopArt),
+          fieldKey: 'st-ui-in-desktop-art',
+          fieldLabel: 'desktop pictures',
+          fieldHint: '',
+          where: 'the console’s pictures on Claude Code Desktop',
+        }),
+    },
+    {
       id: 'ui-updates',
       source: 'UI',
       title: 'Updates',
@@ -294,7 +319,7 @@ function rememberedRows(ctx: Ctx): RenderElement[] {
 
   return [
     ...entries.map(([key, label]) =>
-      row(ctx, [ctx.kit.Text({ color: THEME.ok, children: ' ✓ ' }), ctx.kit.Text({ bold: true, children: `${key} ` }), ctx.kit.Text({ dimColor: true, children: clip(`e.g. ${label}`, Math.max(10, ctx.columns - key.length - 24)) }), button(ctx, `st-forget-${key}`, '✕ forget', () => ctx.act.forget(key))], `st-allowed-${key}`),
+      row(ctx, [ctx.kit.Text({ color: THEME.ok, children: ' ✓ ' }), ctx.kit.Text({ weight: 'semibold', children: `${key} ` }), ctx.kit.Text({ dimColor: true, children: clip(`e.g. ${label}`, Math.max(10, ctx.columns - key.length - 24)) }), button(ctx, `st-forget-${key}`, '✕ forget', () => ctx.act.forget(key))], `st-allowed-${key}`),
     ),
     row(ctx, [button(ctx, 'st-forget-all', 'forget all (ask every time again)', () => ctx.act.forget(''))], 'st-allowed-all'),
   ]
@@ -306,7 +331,7 @@ function resultRows(ctx: Ctx): RenderElement[] {
 
   if (outcome === null || ctx.nowMs - outcome.atMs > 120_000 || !/^set /.test(outcome.label)) return []
 
-  return [text(ctx, ` ${outcome.ok ? '✓' : '✗'} ${outcome.label}`, { bold: true, color: outcome.ok ? THEME.ok : THEME.bad }), ...(outcome.detail === '' ? [] : [text(ctx, `   ${clip(outcome.detail, 200)}`, { dimColor: true })])]
+  return [text(ctx, ` ${outcome.ok ? '✓' : '✗'} ${outcome.label}`, { weight: 'semibold', color: outcome.ok ? THEME.ok : THEME.bad }), ...(outcome.detail === '' ? [] : [text(ctx, `   ${clip(outcome.detail, 200)}`, { dimColor: true })])]
 }
 
 /** The search box: a framed field that applies the search on Enter and empties itself; the active search shows as a chip you can clear. */
@@ -326,7 +351,7 @@ function searchRows(ctx: Ctx, query: string, found: number): RenderElement[] {
     )
   }
 
-  if (query !== '') rows.push(row(ctx, [text(ctx, ` search “${clip(query, 40)}” · ${found} found `, { bold: true, color: THEME.ok }), button(ctx, 'st-search-clear', '✕ clear', () => ctx.act.settings.search(''))], 'st-search-chip'))
+  if (query !== '') rows.push(row(ctx, [text(ctx, ` search “${clip(query, 40)}” · ${found} found `, { weight: 'semibold', color: THEME.ok }), button(ctx, 'st-search-clear', '✕ clear', () => ctx.act.settings.search(''))], 'st-search-chip'))
 
   return rows
 }
@@ -382,7 +407,7 @@ export function settingsView(ctx: Ctx): RenderElement {
 
     for (const item of shown) {
       if (item.source !== last) {
-        rows.push(text(ctx, ` ── ${item.source} `, { bold: true, color: THEME.head }))
+        rows.push(text(ctx, ` ── ${item.source} `, { weight: 'semibold', color: THEME.head }))
         last = item.source
       }
 

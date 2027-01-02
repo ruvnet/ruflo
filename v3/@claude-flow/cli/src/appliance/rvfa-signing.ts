@@ -14,6 +14,7 @@ import {
 } from 'node:crypto';
 import { readFile, writeFile, stat, chmod, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { hybridSign, hybridVerify, type HybridKeyPair, type HybridPublicKey, type HybridSignature, type VerifyPolicy } from '../crypto/hybrid-sig.js';
 
 // ── Constants ────────────────────────────────────────────────
 
@@ -36,6 +37,8 @@ export interface SignatureMetadata {
   signedAt: string;
   signedBy?: string;
   scope: 'full' | 'sections';
+  /** ADR-547 phase 3: optional Ed25519 + ML-DSA envelope over the same digest. */
+  hybrid?: HybridSignature;
 }
 
 export interface VerifyResult {
@@ -289,7 +292,7 @@ export class RvfaSigner {
    * @param signedBy   Optional publisher name.
    * @returns The signature metadata that was embedded.
    */
-  async signAppliance(rvfaPath: string, signedBy?: string): Promise<SignatureMetadata> {
+  async signAppliance(rvfaPath: string, signedBy?: string, hybridKey?: HybridKeyPair): Promise<SignatureMetadata> {
     const buf = await readFile(rvfaPath);
     const { header, sectionData, footer } = parseRvfaBinary(buf);
 
@@ -307,6 +310,8 @@ export class RvfaSigner {
       signedBy,
       scope: 'full',
     };
+
+    if (hybridKey) metadata.hybrid = await hybridSign(digest, hybridKey);
 
     // Embed signature in header and rebuild
     header.signature = metadata;
@@ -366,7 +371,10 @@ export class RvfaVerifier {
    * @param rvfaPath  Path to the .rvf appliance file.
    * @returns Verification result with details and any errors.
    */
-  async verifyAppliance(rvfaPath: string): Promise<VerifyResult> {
+  async verifyAppliance(
+    rvfaPath: string,
+    opts?: { hybridPublicKey?: HybridPublicKey; policy?: VerifyPolicy },
+  ): Promise<VerifyResult> {
     const errors: string[] = [];
 
     let buf: Buffer;
@@ -424,6 +432,20 @@ export class RvfaVerifier {
 
     if (!valid) {
       errors.push('Ed25519 signature verification failed: data may be tampered');
+    }
+
+    // Phase 3: when a hybrid public key is supplied, the envelope must satisfy the policy
+    // ('either' during the dual-accept window, 'both' afterwards). Absent a key, behaviour is unchanged.
+    if (opts?.hybridPublicKey) {
+      const policy = opts.policy ?? 'both';
+      const env = sigMeta.hybrid as HybridSignature | undefined;
+      if (!env) {
+        if (policy === 'both') { valid = false; errors.push('Hybrid ML-DSA signature required but absent'); }
+      } else {
+        const r = await hybridVerify(digest, env, opts.hybridPublicKey, policy);
+        if (!r.valid) { valid = false; errors.push(`Hybrid signature rejected: ${r.reason ?? 'invalid'}`); }
+        else if (policy === 'either' && !valid) { valid = true; errors.length = 0; }
+      }
     }
 
     return {

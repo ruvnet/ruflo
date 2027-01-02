@@ -121,6 +121,7 @@ async function getSystemStatus(): Promise<{
     running: number;
     completed: number;
     failed: number;
+    cancelled: number;
   };
   performance: {
     cpuUsage: number;
@@ -167,6 +168,7 @@ async function getSystemStatus(): Promise<{
       running: number;
       completed: number;
       failed: number;
+      cancelled: number;
     }>('task_summary', {});
 
     return {
@@ -220,7 +222,7 @@ async function getSystemStatus(): Promise<{
         backend: 'none',
         performance: { searchTime: 0, cacheHitRate: 0 }
       },
-      tasks: { total: 0, pending: 0, running: 0, completed: 0, failed: 0 },
+      tasks: { total: 0, pending: 0, running: 0, completed: 0, failed: 0, cancelled: 0 },
       performance: {
         cpuUsage: 0,
         memoryUsage: 0,
@@ -289,6 +291,7 @@ function displayStatus(status: Awaited<ReturnType<typeof getSystemStatus>>): voi
       { status: 'Running', count: status.tasks.running },
       { status: 'Completed', count: status.tasks.completed },
       { status: 'Failed', count: status.tasks.failed },
+      { status: 'Cancelled', count: status.tasks.cancelled },
       { status: output.bold('Total'), count: status.tasks.total }
     ]
   });
@@ -355,7 +358,7 @@ function formatHealth(health: string): string {
 const statusAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const watch = ctx.flags.watch as boolean;
   const interval = (ctx.flags.interval as number) || DEFAULT_WATCH_INTERVAL / 1000;
-  const healthCheck = ctx.flags['health-check'] as boolean;
+  const healthCheck = ctx.flags.healthCheck as boolean;
   const cwd = ctx.cwd;
 
   // Check initialization
@@ -580,11 +583,11 @@ const tasksCommand: Command = {
     try {
       const result = await callMCPTool<{
         tasks: Array<{
-          id: string;
+          taskId: string;
           type: string;
           status: string;
           priority: string;
-          agent?: string;
+          assignedTo?: string[];
           progress: number;
           createdAt: string;
         }>;
@@ -614,11 +617,11 @@ const tasksCommand: Command = {
           { key: 'progress', header: 'Progress', width: 10 }
         ],
         data: result.tasks.map(t => ({
-          id: t.id,
+          id: t.taskId,
           type: t.type,
           status: formatHealth(t.status),
           priority: t.priority,
-          agent: t.agent || '-',
+          agent: t.assignedTo?.length ? t.assignedTo.join(', ') : '-',
           progress: `${t.progress}%`
         }))
       });
@@ -745,7 +748,7 @@ export const statusCommand: Command = {
     { command: 'claude-flow status --watch', description: 'Watch mode with live updates' },
     { command: 'claude-flow status --watch -i 5', description: 'Watch mode updating every 5 seconds' },
     { command: 'claude-flow status --health-check', description: 'Run health checks' },
-    { command: 'claude-flow status --json', description: 'Output status as JSON' },
+    { command: 'claude-flow status --format json', description: 'Output status as JSON' },
     { command: 'claude-flow status agents', description: 'Show detailed agent status' },
     { command: 'claude-flow status tasks', description: 'Show detailed task status' },
     { command: 'claude-flow status memory', description: 'Show detailed memory status' }

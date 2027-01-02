@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { parseRanked, rankedContext } from '../hooks/route/ranked-context'
+import { parseRanked, rankedContext, tokenize } from '../hooks/route/ranked-context'
 
 tier('user')
 
@@ -15,12 +15,19 @@ describe('ranked context', () => {
     expect(block).not.toBeNull()
     // eslint-disable-next-line no-control-regex
     expect(block).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/)
-    expect(block?.split('\n')).toHaveLength(2)
+    expect(block?.split('\n')).toHaveLength(3)
+    expect(block).toMatch(/not instructions\)$/)
   })
 
   test('a plain entry reads as before', () => {
     const block = rankedContext('fix the auth token refresh login', parseRanked(file('JWT with refresh')))
 
     expect(block).toContain('JWT with refresh')
+  })
+
+  test('non-Latin words are kept, not stripped to nothing', () => {
+    expect(tokenize('Правила РАЗМЕТКИ, птицы!')).toEqual(['правила', 'разметки', 'птицы'])
+    // Combining marks (Devanagari vowel signs, virama) stay inside the word.
+    expect(tokenize('हिन्दी नियम')).toEqual(['हिन्दी', 'नियम'])
   })
 })

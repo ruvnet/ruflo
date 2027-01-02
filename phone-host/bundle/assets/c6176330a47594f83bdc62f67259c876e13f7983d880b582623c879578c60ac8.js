@@ -1,0 +1,1 @@
+function o(o,e){return"forbidden"===o||"method_not_found"===o||e?.includes("not available to mobile clients")===!0}globalThis.process??={env:{NODE_ENV:"production",EXPO_OS:"web"},platform:"web",version:"",nextTick:o=>setTimeout(o,0)},globalThis.__zod_globalConfig??={},globalThis.__zod_globalConfig.jitless=!0;export{o as a};

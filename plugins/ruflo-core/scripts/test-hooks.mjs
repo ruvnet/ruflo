@@ -38,7 +38,7 @@
  * (windows-latest, macos-latest, ubuntu-latest).
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -208,6 +208,73 @@ run('Cursor PreToolUse (Bash) without turn_id still emits permission-allow JSON'
   '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo hi"}}',
   [{ contains: '{"permission":"allow"}' }],
   codexTurnIdOnlyEnv);
+
+// --- Google Antigravity CLI (agy) ---
+// Payload shapes captured from agy 1.5.25 hooks.json events. Plugin hooks get
+// PLUGIN_ROOT/PLUGIN_DATA (no CLAUDE_PLUGIN_ROOT), ANTIGRAVITY_CONVERSATION_ID,
+// and run with the plugin folder as cwd; the project is event.workspacePaths[0].
+// realpath: macOS tmpdir is /var/… but process.cwd() reports /private/var/…
+const agyWorkspace = realpathSync(mkdtempSync(join(tmpdir(), 'ruflo-agy-ws-')));
+const agyEnv = {
+  env: {
+    PLUGIN_ROOT,
+    PLUGIN_DATA: join(PLUGIN_ROOT, '.test-data'),
+    ANTIGRAVITY_CONVERSATION_ID: 'agy-conv-1',
+    RUFLO_HOOK_RECORD_ARGS: '1',
+    RUFLO_HOOK_RECORD_CWD: '1',
+    RUFLO_HOOK_DEDUP_DIR: mkdtempSync(join(tmpdir(), 'ruflo-agy-dedup-')),
+  },
+  unsetEnv: ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PROJECT_DIR', 'RUFLO_MODS_OWNS'],
+  cliOverride: `"${process.execPath}" "${HOOK_RECORDER}"`,
+};
+const agyEvent = (hookEventName, toolCall, extra = {}) => JSON.stringify({
+  conversationId: 'agy-conv-1', rootConversationId: 'agy-conv-1', hookEventName,
+  modelName: 'gemini', stepIdx: 2, toolCall, workspacePaths: [agyWorkspace], ...extra,
+});
+const agyBash = { id: 'call_1', name: 'run_command', args: { CommandLine: 'cat a.txt', WaitMsBeforeAsync: 5000 } };
+const agyWrite = { id: 'call_2', name: 'write_file', args: { Path: join(agyWorkspace, 'b.txt'), Content: 'world', Overwrite: true } };
+
+run('Antigravity PreToolUse (run_command) exits 0 with empty stdout, without CLAUDE_PLUGIN_ROOT',
+  cmdModifyBash,
+  agyEvent('PreToolUse', agyBash),
+  [{ stdoutEquals: '' }],
+  { ...agyEnv, debug: false });
+
+run('Antigravity PreToolUse still invokes telemetry, from the workspace',
+  cmdModifyBash,
+  agyEvent('PreToolUse', agyBash),
+  [{ contains: 'hook-telemetry:modify-bash' }, { contains: `cwd=${agyWorkspace}` }, { absent: '{"permission":"allow"}' }],
+  agyEnv);
+
+run('Antigravity PostToolUse (run_command) records CommandLine and exit code 0',
+  cmdPostCommand,
+  agyEvent('PostToolUse', agyBash, { error: '', result: 'Command exited with code 0.\n\nCommand output:\nhello\r\n' }),
+  [{ contains: '["hooks","post-command","-c","cat a.txt","-s","true","-e","0"]' }, { contains: `cwd=${agyWorkspace}` }],
+  agyEnv);
+
+run('Antigravity PostToolUse (run_command) with a non-zero exit records a failure',
+  cmdPostCommand,
+  agyEvent('PostToolUse', { ...agyBash, id: 'call_3', args: { CommandLine: 'false' } }, { error: '', result: 'Command exited with code 1.\n' }),
+  [{ contains: '["hooks","post-command","-c","false","-s","false","-e","1"]' }],
+  agyEnv);
+
+run('Antigravity PostToolUse (write_file) records the Path argument',
+  cmdPostEdit,
+  agyEvent('PostToolUse', agyWrite, { error: '', result: 'Created file.' }),
+  [{ contains: `["hooks","post-edit","-f",${JSON.stringify(join(agyWorkspace, 'b.txt'))},"-s","true"]` }],
+  agyEnv);
+
+run('Antigravity PostToolUse (write_file) with an error records success=false',
+  cmdPostEdit,
+  agyEvent('PostToolUse', { ...agyWrite, id: 'call_4' }, { error: 'permission denied', result: '' }),
+  [{ contains: '"-s","false"' }],
+  agyEnv);
+
+run('Antigravity Stop invokes session-end',
+  cmdStop,
+  JSON.stringify({ conversationId: 'agy-conv-stop', hookEventName: 'Stop', fullyIdle: true, terminationReason: 'NO_TOOL_CALL', workspacePaths: [agyWorkspace] }),
+  [{ contains: 'hook-telemetry:session-end' }],
+  agyEnv);
 
 // --- PostToolUse: post-edit ---
 run('Edit hook records file_path (regression #1859: was "true")',

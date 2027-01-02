@@ -10,7 +10,7 @@
  * matching the metaharness / agenticow / testgen contract.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, appendFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -44,6 +44,23 @@ try {
   });
   havePkg = true;
 } catch { havePkg = false; }
+
+describe.skipIf(process.platform === 'win32')('state-file symlink safety', () => {
+  it('refuses a symlinked room log before reading its seq', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentbbs-sym-'));
+    try {
+      const victim = join(dir, 'victim.txt');
+      writeFileSync(victim, 'keep');
+      const log = join(dir, 'room-x.jsonl');
+      symlinkSync(victim, log);
+
+      expect(() => nextSeq(log)).toThrow(/regular file/);
+      expect(readFileSync(victim, 'utf8')).toBe('keep');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('agentbbs MCP tools — structural contract', () => {
   it('exposes the Phase 1 room surface plus the Phase 2 federation surface', () => {
@@ -97,6 +114,15 @@ describe('agentbbs MCP tools — structural contract', () => {
     expect(/^[A-Za-z0-9_.\-:/@#]+$/.test('#sales')).toBe(true);
     expect(/^[A-Za-z0-9_.\-:/@#]+$/.test('finance')).toBe(true);
     expect(/^[A-Za-z0-9_.\-:/@#]+$/.test('hr/onboarding')).toBe(true);
+  });
+
+  it('publish and watch reject a roomId that escapes the .agentbbs dir (..)', async () => {
+    const publish = findTool('federation_bbs_publish');
+    const watch = findTool('federation_bbs_watch');
+    for (const roomId of ['../../../../tmp/x', 'a/../../../tmp/x', '..']) {
+      await expect(publish.handler({ roomId, msgType: 'task-result', payload: {} })).rejects.toThrow(/must not contain \.\./);
+      await expect(watch.handler({ roomId })).rejects.toThrow(/must not contain \.\./);
+    }
   });
 
   it('publish rejects malformed msgType (validation runs before optional-dep check)', async () => {
@@ -266,5 +292,16 @@ describe('agentbbs — dedup + seq optimizations (ADR-164, PeerHello spam fix)',
     appendFileSync(p, JSON.stringify({ envelopeId: 'x1', roomId: 'r', seq: 2, msgType: 'pod-status', payload: {}, timestamp: '2026-09-10T00:10:00.000Z' }) + '\n');
     appendFileSync(p, JSON.stringify({ envelopeId: 'h2', roomId: 'r', seq: 3, msgType: 'PeerHello', payload: {}, timestamp: t2 }) + '\n');
     expect(lastPeerHelloMs(p)).toBe(Date.parse(t2));
+  });
+});
+
+describe('room labels cannot climb out of the BBS directory (#4416 follow-up)', () => {
+  it('refuses a label containing ..', async () => {
+    const { agentbbsTools } = await import('../src/mcp-tools/agentbbs-tools.js');
+    const register = agentbbsTools.find((t) => /register/.test(t.name))!;
+    for (const roomLabel of ['..', '../x', '#a/../../b']) {
+      const result = await register.handler({ roomLabel } as never).catch((e: Error) => ({ error: e.message }));
+      expect(JSON.stringify(result), roomLabel).toContain('must not contain ..');
+    }
   });
 });

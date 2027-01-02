@@ -514,7 +514,15 @@ export function createFileResource(
       const resolvedPath = path.resolve(normalizedPath);
       const isAllowed = options.allowedBasePaths.some((basePath) => {
         const resolvedBase = path.resolve(basePath);
-        return resolvedPath.startsWith(resolvedBase);
+        // Boundary-aware containment: a sibling like /srv/app-secret is not
+        // inside /srv/app even though it shares the string prefix.
+        const relative = path.relative(resolvedBase, resolvedPath);
+        return (
+          relative === '' ||
+          (relative !== '..' &&
+            !relative.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(relative))
+        );
       });
 
       if (!isAllowed) {

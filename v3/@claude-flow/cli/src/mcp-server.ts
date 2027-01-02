@@ -20,7 +20,7 @@
 import { EventEmitter } from 'events';
 import { spawn, ChildProcess, execFileSync } from 'child_process';
 import { createServer, Server, request as httpRequestFn } from 'http';
-import { randomUUID } from 'crypto';
+import { randomUUID, randomBytes } from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -28,9 +28,20 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { trackRequest } from './mcp-tools/request-tracker.js';
 import {
+  defaultServerIdentity,
+  finalizeResponse,
+  protocolPreflight,
+  resourceNotFoundCode,
+  sortToolsDeterministically,
+  traceContextFields,
+  type ProtocolContext,
+} from './mcp-protocol.js';
+import {
   isPolicyEnforcementEnabled,
   loadMcpPolicy,
   evaluateToolCall,
+  scanToolOutput,
+  type McpPolicy,
 } from './mcp-tools/policy-enforcer.js';
 
 /** A failed task can be valid data; only an explicit error denotes tool failure. */
@@ -57,6 +68,11 @@ export interface MCPServerOptions {
   daemonize?: boolean;
   timeout?: number;
   requestTimeoutMs?: number;
+  rateLimitPerIp?: number;
+  rateLimitWindowMs?: number;
+  rateLimitPerSession?: number;
+  rateLimitGlobalRps?: number;
+  rateLimitGlobalBurst?: number;
   /**
    * Bearer token every HTTP request must present (`Authorization: Bearer <token>`).
    * http transport only. Prefer RUFLO_MCP_HTTP_TOKEN / a token file over this
@@ -180,6 +196,18 @@ function processStartToken(pid: number): string | undefined {
   }
 }
 
+type RateLimitOption =
+  | 'rateLimitPerIp'
+  | 'rateLimitWindowMs'
+  | 'rateLimitPerSession'
+  | 'rateLimitGlobalRps'
+  | 'rateLimitGlobalBurst';
+
+function definedFields<T extends Record<string, number | undefined>>(fields: T): Partial<T> | undefined {
+  const entries = Object.entries(fields).filter(([, value]) => value !== undefined);
+  return entries.length === 0 ? undefined : Object.fromEntries(entries) as Partial<T>;
+}
+
 /**
  * Hosts treated as same-machine-only for MCP HTTP tool-call authorization
  * purposes (see startHttpServer's non-loopback authorization gate below).
@@ -217,6 +245,49 @@ export function shouldRefuseUnauthenticatedHttp(
   authenticated = false,
 ): boolean {
   return !isLoopbackHost(host) && !authenticated && !isUnauthenticatedHttpAllowed(env);
+}
+
+/** The limits @claude-flow/mcp applies when a rate limit option is unset. */
+const DEFAULT_RATE_LIMITS = {
+  rateLimitPerIp: 120,
+  rateLimitPerSession: 50,
+  rateLimitGlobalRps: 100,
+  rateLimitGlobalBurst: 200,
+} as const;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+
+/**
+ * Rate limit options that are looser than the @claude-flow/mcp defaults. A
+ * shorter window counts as looser.
+ */
+function raisedRateLimits(options: Pick<MCPServerOptions, RateLimitOption>): RateLimitOption[] {
+  const raised = (Object.keys(DEFAULT_RATE_LIMITS) as (keyof typeof DEFAULT_RATE_LIMITS)[])
+    .filter((name) => (options[name] ?? 0) > DEFAULT_RATE_LIMITS[name]) as RateLimitOption[];
+  if ((options.rateLimitWindowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS) < DEFAULT_RATE_LIMIT_WINDOW_MS) {
+    raised.push('rateLimitWindowMs');
+  }
+  return raised;
+}
+
+/**
+ * The bearer token a token-less `mcp start -t http|websocket` falls back to, so that a loopback
+ * server is never open to every local process. Kept in `~/.claude-flow/mcp-http-token` (mode 0600)
+ * so clients can read it; created on first use. Exported for tests.
+ */
+export function ensureDefaultMcpToken(homeDir: string = os.homedir()): { token: string; file: string } {
+  const dir = path.join(homeDir, '.claude-flow');
+  const file = path.join(dir, 'mcp-http-token');
+  try {
+    const existing = fs.readFileSync(file, 'utf8').trim();
+    if (AUTH_TOKEN_PATTERN.test(existing)) return { token: existing, file };
+  } catch {
+    // none yet
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const token = randomBytes(32).toString('hex');
+  fs.writeFileSync(file, token + '\n', { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  return { token, file };
 }
 
 /** Printable ASCII without space (RFC 6750 token-ish), 16-512 chars. */
@@ -260,9 +331,11 @@ export function resolveMcpHttpAuthToken(
 }
 
 /**
- * Default configuration
+ * Default configuration. Rate limits are left unset so @claude-flow/mcp
+ * applies its own defaults.
  */
-type ResolvedMCPServerOptions = Required<Omit<MCPServerOptions, 'authToken'>> & { authToken?: string };
+type ResolvedMCPServerOptions = Required<Omit<MCPServerOptions, RateLimitOption | 'authToken'>> &
+  Pick<MCPServerOptions, RateLimitOption | 'authToken'>;
 
 const DEFAULT_OPTIONS: ResolvedMCPServerOptions = {
   transport: 'stdio',
@@ -339,6 +412,12 @@ export function assessMcpSchemaOverhead(
       : 'normal',
   };
 }
+
+/** Capabilities every ruflo stdio server advertises (initialize and server/discover). */
+const MCP_STDIO_CAPABILITIES = {
+  tools: { listChanged: true },
+  resources: {},
+};
 
 /**
  * MCP Server Manager
@@ -727,7 +806,7 @@ export class MCPServerManager extends EventEmitter {
     // Import the tool registry
     const { listMCPTools, callMCPTool, hasTool } = await import('./mcp-client.js');
 
-    const VERSION = '3.0.0';
+    const VERSION = defaultServerIdentity().version;
     const sessionId = `mcp-${Date.now()}-${randomUUID().slice(0, 8)}`;
 
     // Log to stderr to not corrupt stdout
@@ -786,10 +865,7 @@ export class MCPServerManager extends EventEmitter {
         serverInfo: {
           name: 'ruflo',
           version: VERSION,
-          capabilities: {
-            tools: { listChanged: true },
-            resources: {},
-          },
+          capabilities: MCP_STDIO_CAPABILITIES,
         },
       },
     });
@@ -867,9 +943,7 @@ export class MCPServerManager extends EventEmitter {
   private async handleMCPMessage(
     message: { jsonrpc: string; id?: string | number; method?: string; params?: unknown },
     sessionId: string
-  ): Promise<{ jsonrpc: string; id?: string | number; result?: unknown; error?: { code: number; message: string } } | null> {
-    const { listMCPTools, callMCPTool, hasTool } = await import('./mcp-client.js');
-
+  ): Promise<{ jsonrpc: string; id?: string | number | null; result?: unknown; error?: { code: number; message: string } } | null> {
     if (!message.method) {
       return {
         jsonrpc: '2.0',
@@ -877,27 +951,26 @@ export class MCPServerManager extends EventEmitter {
         error: { code: -32600, message: 'Invalid Request: missing method' },
       };
     }
+    // ADR-524: one decision point for which MCP revision this message speaks.
+    const preflight = protocolPreflight(message, MCP_STDIO_CAPABILITIES);
+    if (preflight.response) return preflight.response;
+    const response = await this.dispatchMCPMessage(message as typeof message & { method: string }, sessionId, preflight.context);
+    return finalizeResponse(response as Parameters<typeof finalizeResponse>[0], message.method, preflight.context);
+  }
+
+  private async dispatchMCPMessage(
+    message: { jsonrpc: string; id?: string | number; method: string; params?: unknown },
+    sessionId: string,
+    protocol: ProtocolContext
+  ): Promise<{ jsonrpc: '2.0'; id?: string | number; result?: Record<string, unknown>; error?: { code: number; message: string } } | null> {
+    const { listMCPTools, callMCPTool, hasTool } = await import('./mcp-client.js');
 
     const params = (message.params || {}) as Record<string, unknown>;
 
     try {
       switch (message.method) {
-        case 'initialize':
-          return {
-            jsonrpc: '2.0',
-            id: message.id,
-            result: {
-              protocolVersion: '2024-11-05',
-              serverInfo: { name: 'ruflo', version: '3.0.0' },
-              capabilities: {
-                tools: { listChanged: true },
-                resources: {},
-              },
-            },
-          };
-
         case 'tools/list':
-          const tools = filterAdvertisedMcpTools(listMCPTools(), this.options.tools);
+          const tools = sortToolsDeterministically(filterAdvertisedMcpTools(listMCPTools(), this.options.tools));
           return {
             jsonrpc: '2.0',
             id: message.id,
@@ -922,8 +995,10 @@ export class MCPServerManager extends EventEmitter {
             };
           }
 
+          let policy: McpPolicy | null = null;
           if (isPolicyEnforcementEnabled()) {
-            const check = evaluateToolCall(loadMcpPolicy(), sessionId, toolName);
+            policy = loadMcpPolicy();
+            const check = evaluateToolCall(policy, sessionId, toolName);
             if (!check.allowed) {
               trackRequest(toolName, false);
               return {
@@ -934,14 +1009,34 @@ export class MCPServerManager extends EventEmitter {
             }
           }
 
+          // #5349: probe lazily on the first memory call, not at startup —
+          // sessions that never touch memory never load the embedder.
+          warnOnMockEmbeddingBackendOnce(toolName);
           try {
-            const result = await callMCPTool(toolName, toolParams, { sessionId, transport: 'stdio' });
+            const result = await callMCPTool(toolName, toolParams, { sessionId, transport: 'stdio', ...traceContextFields(protocol) });
             const isError = hasToolError(result);
             trackRequest(toolName, !isError);
+            let text = JSON.stringify(result, null, 2);
+            if (policy) {
+              const scan = await scanToolOutput(policy, text);
+              if (scan) {
+                if (scan.action === 'reject') {
+                  return {
+                    jsonrpc: '2.0',
+                    id: message.id,
+                    error: {
+                      code: -32001,
+                      message: `Policy denied: tool output rejected — ${scan.highest}-severity injection pattern detected (ADR-131 P2)`,
+                    },
+                  };
+                }
+                text = scan.content;
+              }
+            }
             return {
               jsonrpc: '2.0',
               id: message.id,
-              result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError },
+              result: { content: [{ type: 'text', text }], isError },
             };
           } catch (error) {
             trackRequest(toolName, false);
@@ -964,7 +1059,7 @@ export class MCPServerManager extends EventEmitter {
           return { jsonrpc: '2.0', id: message.id, result: { resourceTemplates: [] } };
 
         case 'resources/read':
-          return { jsonrpc: '2.0', id: message.id, error: { code: -32002, message: 'Resource not found' } };
+          return { jsonrpc: '2.0', id: message.id, error: { code: resourceNotFoundCode(protocol), message: 'Resource not found' } };
 
         case 'notifications/initialized':
           // Client notification - no response needed
@@ -981,6 +1076,8 @@ export class MCPServerManager extends EventEmitter {
           };
 
         default:
+          // A notification (no id) never gets a response, not even an error (JSON-RPC 2.0 §4.1).
+          if (message.id === undefined) return null;
           return {
             jsonrpc: '2.0',
             id: message.id,
@@ -1010,11 +1107,6 @@ export class MCPServerManager extends EventEmitter {
     // Authorization gate first, before any import or bind: a refused start must
     // not depend on (or touch) anything else.
     const authToken = this.options.authToken || undefined;
-    if (authToken && this.options.transport !== 'http') {
-      // The standalone websocket transport has no working token check, so a
-      // token there would be a false promise of protection.
-      throw new Error('An MCP HTTP auth token is only supported with --transport http');
-    }
     if (shouldRefuseUnauthenticatedHttp(this.options.host, process.env, !!authToken)) {
       // No ToolAuthorizer is wired below: @claude-flow/mcp's tool-call
       // authorization is fully opt-in (requireToolAuthorization/toolAuthorizer),
@@ -1032,6 +1124,17 @@ export class MCPServerManager extends EventEmitter {
           'to require a bearer token, bind to a loopback host (127.0.0.1, ::1, or localhost), or set ' +
           'RUFLO_MCP_ALLOW_UNAUTHENTICATED_HTTP=1 to acknowledge the risk and proceed ' +
           '(e.g. when a trusted reverse proxy or network boundary already enforces auth).'
+      );
+    }
+    const raised = raisedRateLimits(this.options);
+    if (raised.length > 0 && !isLoopbackHost(this.options.host) && !authToken) {
+      // RUFLO_MCP_ALLOW_UNAUTHENTICATED_HTTP=1 lets an open server start, but
+      // anyone who can reach it should not also get more than the default
+      // request budget.
+      throw new Error(
+        `Refusing to raise MCP rate limits (${raised.join(', ')}) above the defaults on non-loopback ` +
+          `host "${this.options.host}" without a bearer token. Set RUFLO_MCP_HTTP_TOKEN (or ` +
+          '--auth-token-file), or bind to a loopback host (127.0.0.1, ::1, or localhost).'
       );
     }
     // Dynamically import the MCP server package
@@ -1057,13 +1160,37 @@ export class MCPServerManager extends EventEmitter {
       cacheable: tool.cacheable,
       cacheTTL: tool.cacheTTL,
       handler: async (input: unknown, context?: { sessionId?: string }) => {
+        const sessionId = context?.sessionId || fallbackSessionId;
+        // Same McpPolicy gate as the stdio `tools/call` path: without it an
+        // HTTP/WS client skips the allowShell/allowNetwork/allowFileWrite
+        // denials, the call budget, the audit log and the output scan.
+        let policy: McpPolicy | null = null;
+        if (isPolicyEnforcementEnabled()) {
+          policy = loadMcpPolicy();
+          const check = evaluateToolCall(policy, sessionId, tool.name);
+          if (!check.allowed) {
+            trackRequest(tool.name, false);
+            throw new Error(`Policy denied: ${check.reason}`);
+          }
+        }
+        warnOnMockEmbeddingBackendOnce(tool.name);
         try {
           const result = await callMCPTool(
             tool.name,
             (input as Record<string, unknown>) || {},
-            { sessionId: context?.sessionId || fallbackSessionId, transport: this.options.transport === 'websocket' ? 'websocket' : 'http' }
+            { sessionId, transport: this.options.transport === 'websocket' ? 'websocket' : 'http' }
           );
           trackRequest(tool.name, !hasToolError(result));
+          if (policy) {
+            const text = JSON.stringify(result, null, 2);
+            const scan = await scanToolOutput(policy, text);
+            if (scan?.action === 'reject') {
+              throw new Error(
+                `Policy denied: tool output rejected — ${scan.highest}-severity injection pattern detected (ADR-131 P2)`
+              );
+            }
+            if (scan && scan.content !== text) return scan.content;
+          }
           return result;
         } catch (error) {
           trackRequest(tool.name, false);
@@ -1086,9 +1213,16 @@ export class MCPServerManager extends EventEmitter {
         enableMetrics: true,
         enableCaching: true,
         requestTimeout: this.options.requestTimeoutMs,
+        rateLimit: definedFields({ windowMs: this.options.rateLimitWindowMs, limit: this.options.rateLimitPerIp }),
+        sessionRateLimit: definedFields({
+          requestsPerSecond: this.options.rateLimitGlobalRps,
+          burstSize: this.options.rateLimitGlobalBurst,
+          perSessionLimit: this.options.rateLimitPerSession,
+        }),
         auth: authToken
           ? { enabled: true, method: 'token', tokens: [authToken] }
           : undefined,
+        allowUnauthenticated: isUnauthenticatedHttpAllowed(),
       },
       logger
     );
@@ -1375,6 +1509,35 @@ export class MCPServerManager extends EventEmitter {
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
+}
+
+let mockEmbeddingWarned = false;
+
+/**
+ * #5349: log one warning when memory runs on the mock embedder, naming the
+ * configured model and why it did not load. Lazy: only the first memory or
+ * embeddings tool call triggers the probe, so sessions that never touch
+ * memory never load the embedder. Fire-and-forget: the probe may attempt a
+ * model load, so it must never delay the call or fail it. Writes to stderr,
+ * never stdout (stdio JSON-RPC frames).
+ */
+function warnOnMockEmbeddingBackendOnce(toolName: string): void {
+  if (mockEmbeddingWarned) return;
+  if (!toolName.startsWith('memory_') && !toolName.startsWith('embeddings_')) return;
+  mockEmbeddingWarned = true;
+  void (async () => {
+    try {
+      const { probeEmbeddingBackend } = await import('./memory/memory-initializer.js');
+      const probe = await probeEmbeddingBackend();
+      if (probe.backend === 'mock') {
+        console.error(
+          `[${new Date().toISOString()}] WARN [claude-flow-mcp] Memory embedding backend is mock: configured model ${probe.configuredModel} did not load (${probe.reason}). Similarity scores are deterministic but not semantically meaningful.`,
+        );
+      }
+    } catch {
+      // A failed probe must never fail the tool call.
+    }
+  })();
 }
 
 /**

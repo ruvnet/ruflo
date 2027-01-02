@@ -37,4 +37,21 @@ describe('OAuth loopback callback routing', () => {
     const server = await CallbackServer.bind();
     await expect(server.awaitCallback(10)).rejects.toBeInstanceOf(CallbackTimeoutError);
   });
+  it('ignores forged callbacks without the expected state and still receives the real one', async () => {
+    const server = await CallbackServer.bind('expected-state');
+    const result = server.awaitCallback(3_000).catch(error => error);
+    try {
+      expect(await send(`${server.redirectUri}?code=forged&state=wrong`)).toBe(400);
+      expect(await send(`${server.redirectUri}?code=forged`)).toBe(400);
+      expect(await send(`${server.redirectUri}?error=access_denied`)).toBe(400);
+      expect(await send(`${server.redirectUri}?code=real&state=expected-state`)).toBe(200);
+      expect(await result).toEqual({ code: 'real', state: 'expected-state', error: null });
+    } finally { await result; }
+  });
+  it('passes through a denial that carries the expected state', async () => {
+    const server = await CallbackServer.bind('s1');
+    const result = server.awaitCallback(3_000);
+    expect(await send(`${server.redirectUri}?error=access_denied&state=s1`)).toBe(200);
+    expect(await result).toEqual({ code: null, state: 's1', error: 'access_denied' });
+  });
 });

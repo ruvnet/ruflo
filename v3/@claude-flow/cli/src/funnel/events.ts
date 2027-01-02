@@ -21,6 +21,7 @@ import { deleteStateFile, funnelStateDir, readStateJson, statePath, writeStateJs
 
 const EVENTS_FILE = 'funnel-events.jsonl';
 const FUNNEL_ID_FILE = 'funnel-id.json';
+export const FUNNEL_DATA_FILES = [FUNNEL_ID_FILE, EVENTS_FILE] as const;
 
 /** Bounded queue: ≤ 1000 events / ≤ 256 KiB — telemetry never grows unbounded. */
 const MAX_QUEUE_BYTES = 256 * 1024;
@@ -44,8 +45,11 @@ const EVENT_NAMES: readonly FunnelEventName[] = [
   'training_share_disabled',
   'advisor_tip_enabled',
   'advisor_tip_disabled',
+  'init_completed',
+  'first_agent_run',
+  'session_active',
 ];
-const SURFACES: readonly FunnelSurface[] = ['statusline', 'init', 'credit_exhaustion'];
+const SURFACES: readonly FunnelSurface[] = ['statusline', 'init', 'credit_exhaustion', 'cli'];
 
 interface FunnelIdRecord {
   id: string;
@@ -73,9 +77,11 @@ export function getFunnelId(now: Date = new Date()): string | null {
 }
 
 /** Opt-out: stop emission, delete the ID and the local queue (ADR-305). */
-export function deleteFunnelData(): void {
-  deleteStateFile(FUNNEL_ID_FILE);
-  deleteStateFile(EVENTS_FILE);
+export function deleteFunnelData(): string[] {
+  const failed: string[] = [];
+  if (!deleteStateFile(FUNNEL_ID_FILE)) failed.push(FUNNEL_ID_FILE);
+  if (!deleteStateFile(EVENTS_FILE)) failed.push(EVENTS_FILE);
+  return failed;
 }
 
 /**

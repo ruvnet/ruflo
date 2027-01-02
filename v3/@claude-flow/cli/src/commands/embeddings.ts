@@ -15,6 +15,7 @@
 
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+import { KNOWN_MODELS, knownDimension, validateEmbeddingModelId } from '../memory/embedding-config.js';
 
 // Dynamic imports for embeddings package
 async function getEmbeddings() {
@@ -135,7 +136,7 @@ const searchCommand: Command = {
     const threshold = rawThreshold === undefined || rawThreshold === null
       ? 0.5
       : parseFloat(String(rawThreshold));
-    const dbPath = ctx.flags['db-path'] as string || '.swarm/memory.db';
+    const dbPath = ctx.flags.dbPath as string || '.swarm/memory.db';
 
     if (!query) {
       output.printError('Query is required');
@@ -178,15 +179,22 @@ const searchCommand: Command = {
 
       // Get all entries with embeddings from database
       // Parameterized query to prevent SQL injection (CRIT-01)
+      // #2982: without ORDER BY, SQLite returns the oldest-inserted rows, so past
+      // the window the newest entries were never scored. Read newest first, with
+      // the same window as the memory bridge (#4397, CLAUDE_FLOW_SEARCH_WINDOW).
+      const { resolveBridgeSearchWindow } = await import('../memory/memory-bridge.js');
+      const searchWindow = resolveBridgeSearchWindow();
       const embeddingSql = namespace !== 'all'
         ? `SELECT id, key, namespace, content, embedding, embedding_dimensions
            FROM memory_entries
            WHERE status = 'active' AND embedding IS NOT NULL AND namespace = ?
-           LIMIT 1000`
+           ORDER BY updated_at DESC
+           LIMIT ${searchWindow}`
         : `SELECT id, key, namespace, content, embedding, embedding_dimensions
            FROM memory_entries
            WHERE status = 'active' AND embedding IS NOT NULL
-           LIMIT 1000`;
+           ORDER BY updated_at DESC
+           LIMIT ${searchWindow}`;
 
       const embeddingStmt = db.prepare(embeddingSql);
       if (namespace !== 'all') {
@@ -449,7 +457,7 @@ const collectionsCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = ctx.flags.action as string || 'list';
-    const dbPath = ctx.flags['db-path'] as string || '.swarm/memory.db';
+    const dbPath = ctx.flags.dbPath as string || '.swarm/memory.db';
 
     output.writeln();
     output.writeln(output.bold('Embedding Collections (Namespaces)'));
@@ -570,7 +578,7 @@ const indexCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = ctx.flags.action as string || 'status';
     const collection = ctx.flags.collection as string;
-    const efConstruction = parseInt(ctx.flags['ef-construction'] as string || '200', 10);
+    const efConstruction = parseInt(ctx.flags.efConstruction as string || '200', 10);
     const m = parseInt(ctx.flags.m as string || '16', 10);
 
     output.writeln();
@@ -717,6 +725,7 @@ const initCommand: Command = {
   description: 'Initialize embedding subsystem with ONNX model and hyperbolic config',
   options: [
     { name: 'model', short: 'm', type: 'string', description: 'ONNX model ID', default: 'all-MiniLM-L6-v2' },
+    { name: 'dimension', type: 'string', description: 'Embedding output dimension (required for unknown models)' },
     { name: 'hyperbolic', type: 'boolean', description: 'Enable hyperbolic (Poincaré ball) embeddings', default: 'true' },
     { name: 'curvature', short: 'c', type: 'string', description: 'Poincaré ball curvature (use --curvature=-1 for negative)', default: '-1' },
     { name: 'download', short: 'd', type: 'boolean', description: 'Download model during init', default: 'true' },
@@ -726,6 +735,7 @@ const initCommand: Command = {
   examples: [
     { command: 'claude-flow embeddings init', description: 'Initialize with defaults' },
     { command: 'claude-flow embeddings init --model all-mpnet-base-v2', description: 'Use higher quality model' },
+    { command: 'claude-flow embeddings init --model owner/model --dimension 768', description: 'Use an unknown model with its output dimension' },
     { command: 'claude-flow embeddings init --no-hyperbolic', description: 'Euclidean only' },
     { command: 'claude-flow embeddings init --curvature=-0.5', description: 'Custom curvature (use = for negative)' },
     { command: 'claude-flow embeddings init --force', description: 'Overwrite existing config' },
@@ -735,6 +745,43 @@ const initCommand: Command = {
     const hyperbolic = ctx.flags.hyperbolic !== false;
     const download = ctx.flags.download !== false;
     const force = ctx.flags.force === true;
+
+    const modelError = validateEmbeddingModelId(model);
+    if (modelError) {
+      output.printError(`Invalid embedding model: ${modelError}`);
+      return { success: false, exitCode: 1 };
+    }
+
+    const dimensionRaw = ctx.flags.dimension;
+    const presetDimension = knownDimension(model);
+    const modelLower = model.toLowerCase();
+    const exactPreset = KNOWN_MODELS.find(({ id }) => {
+      const idLower = id.toLowerCase();
+      return idLower === modelLower || (!model.includes('/') && idLower.split('/').pop() === modelLower);
+    });
+    if (!model.includes('/') && exactPreset === undefined) {
+      output.printError(`Model "${model}" must use owner/name because it is not a known preset`);
+      return { success: false, exitCode: 1 };
+    }
+    let dimension = presetDimension;
+    if (dimensionRaw !== undefined) {
+      const requestedDimension = typeof dimensionRaw === 'string' && /^[1-9][0-9]*$/.test(dimensionRaw)
+        ? Number(dimensionRaw)
+        : dimensionRaw;
+      if (typeof requestedDimension !== 'number' ||
+          !Number.isSafeInteger(requestedDimension) || requestedDimension <= 0) {
+        output.printError('Dimension must be a positive integer');
+        return { success: false, exitCode: 1 };
+      }
+      if (exactPreset !== undefined && requestedDimension !== exactPreset.dimension) {
+        output.printError(`Model "${model}" has a fixed output dimension of ${exactPreset.dimension}`);
+        return { success: false, exitCode: 1 };
+      }
+      dimension = requestedDimension;
+    } else if (dimension === undefined) {
+      output.printError(`--dimension is required for unknown model "${model}"`);
+      return { success: false, exitCode: 1 };
+    }
 
     // Parse curvature - handle both kebab-case and direct value
     const curvatureRaw = ctx.flags.curvature as string || '-1';
@@ -805,7 +852,6 @@ const initCommand: Command = {
 
       // Write embeddings config
       spinner.setText('Writing configuration...');
-      const dimension = model.includes('mpnet') ? 768 : 384;
       const config = {
         model,
         modelPath: modelDir,
@@ -946,7 +992,7 @@ const chunkCommand: Command = {
   name: 'chunk',
   description: 'Chunk text for embedding with overlap',
   options: [
-    { name: 'text', short: 't', type: 'string', description: 'Text to chunk', required: true },
+    { name: 'text', short: 't', type: 'string', description: 'Text to chunk' },
     { name: 'max-size', short: 's', type: 'number', description: 'Max chunk size in chars', default: '512' },
     { name: 'overlap', short: 'o', type: 'number', description: 'Overlap between chunks', default: '50' },
     { name: 'strategy', type: 'string', description: 'Strategy: character, sentence, paragraph, token', default: 'sentence' },
@@ -958,8 +1004,22 @@ const chunkCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const embeddings = await getEmbeddings();
-    const text = ctx.flags.text as string || '';
-    const maxSize = parseInt(ctx.flags['max-size'] as string || '512', 10);
+    let text = ctx.flags.text as string || '';
+    const file = ctx.flags.file as string | undefined;
+    if (file) {
+      try {
+        const fs = await import('fs');
+        text = fs.readFileSync(file, 'utf-8');
+      } catch (err) {
+        output.printError(`Failed to read ${file}: ${err instanceof Error ? err.message : String(err)}`);
+        return { success: false, exitCode: 1 };
+      }
+    }
+    if (!text) {
+      output.printError('Text is required. Use --text or --file');
+      return { success: false, exitCode: 1 };
+    }
+    const maxSize = parseInt(ctx.flags.maxSize as string || '512', 10);
     const overlap = parseInt(ctx.flags.overlap as string || '50', 10);
     const strategy = ctx.flags.strategy as string || 'sentence';
 
@@ -1420,7 +1480,7 @@ const cacheCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = ctx.flags.action as string || 'stats';
-    const dbPath = ctx.flags['db-path'] as string || '.cache/embeddings.db';
+    const dbPath = ctx.flags.dbPath as string || '.cache/embeddings.db';
 
     output.writeln();
     output.writeln(output.bold('Embedding Cache'));
@@ -1640,7 +1700,7 @@ const benchmarkCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const iterations = parseInt(ctx.flags.iterations as string || '10', 10);
-    const batchSize = parseInt(ctx.flags['batch-size'] as string || '5', 10);
+    const batchSize = parseInt(ctx.flags.batchSize as string || '5', 10);
     const full = ctx.flags.full === true;
 
     output.writeln();

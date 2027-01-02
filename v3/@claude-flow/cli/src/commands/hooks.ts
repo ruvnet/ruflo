@@ -3,13 +3,14 @@
  * Self-learning hooks system for intelligent workflow automation
  */
 
-import type { Command, CommandContext, CommandResult } from '../types.js';
+import type { Command, CommandContext, CommandResult, SpinnerOptions } from '../types.js';
 import { validateFeedbackPatterns } from '../memory/feedback-patterns.js';
 import { readCoverageFromDisk } from './coverage-reader.js';
-import { output } from '../output.js';
+import { output, type Spinner } from '../output.js';
 import { select, confirm, input } from '../prompt.js';
 import { callMCPTool, MCPClientError } from '../mcp-client.js';
 import { storeCommand } from './transfer-store.js';
+import { contextPlanCommand } from './context-plan.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -50,6 +51,21 @@ function suggestAgentsForFile(filePath: string): string[] {
   if (lower.includes('api') || lower.includes('route') || lower.includes('controller')) return ['coder', 'tester'];
   if (lower.includes('model') || lower.includes('schema') || lower.includes('entity')) return ['coder', 'tester'];
   return ['tester', 'coder'];
+}
+
+type StatusSpinner = Pick<Spinner, 'start' | 'stop' | 'succeed' | 'fail' | 'setText'>;
+
+const SILENT_SPINNER: StatusSpinner = {
+  start() {}, stop() {}, succeed() {}, fail() {}, setText() {},
+};
+
+/**
+ * Spinner for a command that can also print JSON. A spinner draws its frames and
+ * its result line on stdout, which `--format json` reserves for the document, so
+ * in that mode it stays silent.
+ */
+function createStatusSpinner(ctx: CommandContext, options: SpinnerOptions): StatusSpinner {
+  return ctx.flags.format === 'json' ? SILENT_SPINNER : output.createSpinner(options);
 }
 
 // Hook types
@@ -256,7 +272,13 @@ const postEditCommand: Command = {
         success: boolean;
         recorded: boolean;
         patternId?: string;
-        learningUpdates: {
+        feedback?: {
+          recorded: boolean;
+          controller?: string;
+          updates?: number;
+        };
+        error?: string;
+        learningUpdates?: {
           patternsUpdated: number;
           confidenceAdjusted: number;
           newPatterns: number;
@@ -274,8 +296,19 @@ const postEditCommand: Command = {
       // Surface that explicitly instead of always printing the success line —
       // Windows users were seeing `[OK]` while nothing reached the learning
       // pipeline because absolute paths were rejected upstream.
-      const mcpFailed = result && (result as { success?: boolean }).success === false;
-      const mcpError = (result as { error?: string } | undefined)?.error;
+      //
+      // #5470: `result.success` is the edit outcome being recorded, not
+      // whether recording worked. A recorded negative outcome used to exit 1
+      // (and print "unknown error" in text mode), so exit-status consumers
+      // could mistake a stored result for a failed invocation and retry the
+      // write. Exit 0 only when recording is confirmed — both the top-level
+      // and feedback receipts say recorded, with no error — whatever the
+      // edit outcome was. Validation errors and unconfirmed recording
+      // (including unavailable feedback) still exit 1.
+      const mcpError = result?.error;
+      const recordingConfirmed =
+        result?.recorded === true && result?.feedback?.recorded === true && !mcpError;
+      const mcpFailed = !recordingConfirmed;
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
@@ -283,7 +316,9 @@ const postEditCommand: Command = {
       }
 
       if (mcpFailed) {
-        output.printError(`Post-edit hook failed: ${mcpError || 'unknown error'}`);
+        output.printError(
+          `Post-edit hook failed: ${mcpError || 'edit feedback recording was not confirmed'}`,
+        );
         return { success: false, exitCode: 1 };
       }
 
@@ -727,7 +762,7 @@ const routeCommand: Command = {
       if (result.routing) {
         output.writeln();
         output.writeln(output.bold('Routing Method'));
-        const methodDisplay = result.routing.method.startsWith('semantic')
+        const methodDisplay = result.routing.method.startsWith('semantic') || result.routing.method === 'centroid'
           ? output.success(`${result.routing.method} (${result.routing.backend || 'semantic'})`)
           : 'keyword';
         output.printList([
@@ -1005,9 +1040,11 @@ const pretrainCommand: Command = {
     const embeddingModel = (ctx.flags['embedding-model'] || ctx.flags.embeddingModel || 'Xenova/all-MiniLM-L6-v2') as string;
     const fileTypes = (ctx.flags['file-types'] || ctx.flags.fileTypes || 'ts,js,py,md,json') as string;
 
-    output.writeln();
-    output.writeln(output.bold('Pretraining Intelligence (4-Step Pipeline + Embeddings)'));
-    output.writeln();
+    if (ctx.flags.format !== 'json') {
+      output.writeln();
+      output.writeln(output.bold('Pretraining Intelligence (4-Step Pipeline + Embeddings)'));
+      output.writeln();
+    }
 
     const steps = [
       { name: 'RETRIEVE', desc: 'Top-k memory injection with MMR diversity' },
@@ -1024,7 +1061,7 @@ const pretrainCommand: Command = {
       );
     }
 
-    const spinner = output.createSpinner({ text: 'Starting pretraining...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Starting pretraining...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -1177,7 +1214,7 @@ const buildAgentsCommand: Command = {
 
     output.printInfo(`Building agent configs (focus: ${output.highlight(focus)})`);
 
-    const spinner = output.createSpinner({ text: 'Generating configs...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Generating configs...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -1203,6 +1240,14 @@ const buildAgentsCommand: Command = {
         format: configFormat,
         includePretrained: true,
       });
+
+      // #4558: the tool now rejects an invalid outputDir with { success: false, error }.
+      const failed = result as { success?: boolean; error?: string };
+      if (failed.success === false) {
+        spinner.fail('Agent config generation failed');
+        output.printError(`Build agents error: ${failed.error}`);
+        return { success: false, exitCode: 1 };
+      }
 
       spinner.succeed(`Generated ${result.agents.length} agent configs`);
 
@@ -1284,9 +1329,11 @@ const metricsCommand: Command = {
     const period = ctx.flags.period as string || '24h';
     const v3Dashboard = ctx.flags.v3Dashboard as boolean;
 
-    output.writeln();
-    output.writeln(output.bold(`Learning Metrics Dashboard (${period})`));
-    output.writeln();
+    if (ctx.flags.format !== 'json') {
+      output.writeln();
+      output.writeln(output.bold(`Learning Metrics Dashboard (${period})`));
+      output.writeln();
+    }
 
     try {
       // Call MCP tool for metrics. The tool returns `{ summary, routing,
@@ -1529,7 +1576,7 @@ const transferFromProjectCommand: Command = {
 
     output.printInfo(`Transferring patterns from: ${output.highlight(sourcePath)}`);
 
-    const spinner = output.createSpinner({ text: 'Analyzing source patterns...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Analyzing source patterns...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -2108,7 +2155,9 @@ const sessionEndCommand: Command = {
       const result = await callMCPTool<{
         sessionId: string;
         duration: number;
+        stateSaved?: boolean;
         statePath?: string;
+        stateError?: string;
         summary: {
           tasksExecuted: number;
           tasksSucceeded: number;
@@ -2122,9 +2171,13 @@ const sessionEndCommand: Command = {
         timestamp: Date.now(),
       });
 
+      // #5729: a requested state save that did not land is a failure.
+      const saveRequested = (ctx.flags.saveState ?? true) !== false;
+      const stateFailed = saveRequested && result.stateSaved !== true;
+
       if (ctx.flags.format === 'json') {
         output.printJson(result);
-        return { success: true, data: result };
+        return stateFailed ? { success: false, exitCode: 1, data: result } : { success: true, data: result };
       }
 
       output.writeln();
@@ -2148,9 +2201,13 @@ const sessionEndCommand: Command = {
         ]
       });
 
-      if (result.statePath) {
+      if (result.stateSaved && result.statePath) {
         output.writeln();
         output.writeln(output.dim(`State saved to: ${result.statePath}`));
+      } else if (stateFailed) {
+        output.writeln();
+        output.printError(`Session state was not saved: ${result.stateError ?? 'unknown error'}`);
+        return { success: false, exitCode: 1, data: result };
       }
 
       return { success: true, data: result };
@@ -2334,9 +2391,11 @@ const intelligenceCommand: Command = {
     const enableHnsw = ctx.flags.enableHnsw as boolean ?? true;
     const embeddingProvider = ctx.flags.embeddingProvider as string || 'transformers';
 
-    output.writeln();
-    output.writeln(output.bold('RuVector Intelligence System'));
-    output.writeln();
+    if (ctx.flags.format !== 'json') {
+      output.writeln();
+      output.writeln(output.bold('RuVector Intelligence System'));
+      output.writeln();
+    }
 
     if (reset) {
       const confirmed = await confirm({
@@ -2360,7 +2419,7 @@ const intelligenceCommand: Command = {
       }
     }
 
-    const spinner = output.createSpinner({ text: 'Initializing intelligence system...', spinner: 'dots' });
+    const spinner = createStatusSpinner(ctx, { text: 'Initializing intelligence system...', spinner: 'dots' });
 
     try {
       spinner.start();
@@ -2509,9 +2568,10 @@ const intelligenceCommand: Command = {
       const trainingResult = (mcpResult as { training?: { attempted: boolean; trained: boolean; patternsDistilled?: number; reason?: string } } | null)?.training;
       if (forceTraining) {
         if (trainingResult?.trained && trainingResult.patternsDistilled) {
-          spinner.succeed(
-            `Training cycle completed — distilled ${trainingResult.patternsDistilled} pattern${trainingResult.patternsDistilled === 1 ? '' : 's'}`
-          );
+          const message = `Training cycle completed — distilled ${trainingResult.patternsDistilled} pattern${trainingResult.patternsDistilled === 1 ? '' : 's'}`;
+          spinner.succeed(message);
+          // The document has no field for this; like the warnings below it goes to stderr.
+          if (ctx.flags.format === 'json') output.printInfo(message);
         } else if (trainingResult?.trained) {
           // Ran (SONA/EWC++ distillation pass executed, lastAdaptation
           // moved) but found zero new patterns — deliberately NOT the same
@@ -2802,6 +2862,20 @@ const workerListCommand: Command = {
   }
 };
 
+// Render the status hooks_worker-dispatch actually returned. Only a status that
+// means work finished may read as "completed" (#4196).
+function dispatchStatusLabel(status: string): string {
+  switch (status) {
+    case 'dispatched': return output.highlight('dispatched (background)');
+    case 'queued': return output.highlight('queued (daemon)');
+    case 'no-daemon': return output.warning('no-daemon (not run)');
+    case 'mcp-only': return output.warning('mcp-only (not queued)');
+    case 'synthetic-completed': return output.warning('recorded (no work executed)');
+    case 'completed': return output.success('completed');
+    default: return output.dim(String(status));
+  }
+}
+
 const workerDispatchCommand: Command = {
   name: 'dispatch',
   description: 'Dispatch a background worker for analysis/optimization',
@@ -2845,6 +2919,7 @@ const workerDispatchCommand: Command = {
           capabilities: string[];
         };
         status: string;
+        note?: string;
         error?: string;
       }>('hooks_worker-dispatch', {
         trigger,
@@ -2874,9 +2949,16 @@ const workerDispatchCommand: Command = {
           { field: 'Description', value: result.config.description },
           { field: 'Est. Duration', value: result.config.estimatedDuration },
           { field: 'Capabilities', value: result.config.capabilities.join(', ') },
-          { field: 'Status', value: result.status === 'dispatched' ? output.highlight('dispatched (background)') : output.success('completed') },
+          { field: 'Status', value: dispatchStatusLabel(result.status) },
         ],
       });
+
+      // The tool says why it could not run the worker (e.g. no daemon); show it
+      // rather than letting a recorded-only dispatch read as finished work (#4196).
+      if (result.note) {
+        output.writeln();
+        output.printWarning(result.note);
+      }
 
       if (background) {
         output.writeln();
@@ -2935,6 +3017,7 @@ const workerStatusCommand: Command = {
         }>;
         summary?: {
           total: number;
+          pending: number;
           running: number;
           completed: number;
           failed: number;
@@ -2991,7 +3074,7 @@ const workerStatusCommand: Command = {
 
         if (result.summary) {
           output.writeln();
-          output.writeln(`Total: ${result.summary.total} | Running: ${output.highlight(String(result.summary.running))} | Completed: ${output.success(String(result.summary.completed))} | Failed: ${output.error(String(result.summary.failed))}`);
+          output.writeln(`Total: ${result.summary.total} | Pending: ${String(result.summary.pending ?? 0)} | Running: ${output.highlight(String(result.summary.running))} | Completed: ${output.success(String(result.summary.completed))} | Failed: ${output.error(String(result.summary.failed))}`);
         }
       } else {
         output.writeln();
@@ -3023,8 +3106,8 @@ const workerDetectCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const prompt = ctx.flags['prompt'] as string;
-    const autoDispatch = ctx.flags['auto-dispatch'] as boolean;
-    const minConfidence = parseFloat(ctx.flags['min-confidence'] as string || '0.5');
+    const autoDispatch = (ctx.flags.autoDispatch ?? ctx.flags['auto-dispatch']) as boolean | undefined;
+    const minConfidence = parseFloat(String(ctx.flags.minConfidence ?? ctx.flags['min-confidence'] ?? 0.5) || '0.5');
 
     if (!prompt) {
       output.printError('--prompt is required');
@@ -3050,6 +3133,8 @@ const workerDetectCommand: Command = {
           priority: string;
         }>;
         autoDispatched?: boolean;
+        autoDispatchStatus?: string;
+        note?: string;
         workerIds?: string[];
       }>('hooks_worker-detect', {
         prompt,
@@ -3086,7 +3171,11 @@ const workerDetectCommand: Command = {
 
       if (result.autoDispatched && result.workerIds) {
         output.writeln();
-        output.writeln(output.success('Workers auto-dispatched:'));
+        if (result.autoDispatchStatus === 'synthetic-completed') {
+          output.printWarning(result.note ?? 'No executor ran. Worker records are synthetic placeholders.');
+        } else {
+          output.writeln(output.success('Workers auto-dispatched:'));
+        }
         result.workerIds.forEach(id => {
           output.writeln(`  - ${id}`);
         });
@@ -3199,14 +3288,16 @@ const coverageRouteCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const task = (ctx.flags.task as string) || ctx.args[0];
     const threshold = ctx.flags.threshold as number ?? 80;
-    const useRuvector = !ctx.flags['no-ruvector'];
+    // The parser stores `--no-ruvector` as `ruvector: false` (and
+    // `--no-ruvector=true` as `noRuvector: true`), never under 'no-ruvector'.
+    const useRuvector = ctx.flags.ruvector !== false && !ctx.flags.noRuvector;
 
     if (!task) {
       output.printError('Task description is required. Use --task or -t flag.');
       return { success: false, exitCode: 1 };
     }
 
-    const spinner = output.createSpinner({ text: 'Analyzing coverage and routing task...' });
+    const spinner = createStatusSpinner(ctx, { text: 'Analyzing coverage and routing task...' });
     spinner.start();
 
     // Try reading coverage from disk first
@@ -3421,6 +3512,10 @@ const coverageRouteCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
+      if (ctx.flags.format === 'json') {
+        output.printError('No coverage data found. Run your test suite with coverage first.');
+        return { success: false, exitCode: 1 };
+      }
       spinner.fail('No coverage data found');
       output.writeln();
       output.printWarning('No coverage data found. Run your test suite with coverage first.');
@@ -3478,7 +3573,7 @@ const coverageSuggestCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    const spinner = output.createSpinner({ text: `Analyzing coverage for ${targetPath}...` });
+    const spinner = createStatusSpinner(ctx, { text: `Analyzing coverage for ${targetPath}...` });
     spinner.start();
 
     // Try reading coverage from disk first
@@ -3656,6 +3751,10 @@ const coverageSuggestCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
+      if (ctx.flags.format === 'json') {
+        output.printError('No coverage data found. Run your test suite with coverage first.');
+        return { success: false, exitCode: 1 };
+      }
       spinner.fail('No coverage data found');
       output.writeln();
       output.printWarning('No coverage data found. Run your test suite with coverage first.');
@@ -3704,10 +3803,10 @@ const coverageGapsCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const threshold = ctx.flags.threshold as number ?? 80;
-    const groupByAgent = ctx.flags['group-by-agent'] !== false;
-    const criticalOnly = ctx.flags['critical-only'] as boolean || false;
+    const groupByAgent = (ctx.flags.groupByAgent ?? ctx.flags['group-by-agent']) !== false;
+    const criticalOnly = (ctx.flags.criticalOnly ?? ctx.flags['critical-only']) === true;
 
-    const spinner = output.createSpinner({ text: 'Analyzing project coverage gaps...' });
+    const spinner = createStatusSpinner(ctx, { text: 'Analyzing project coverage gaps...' });
     spinner.start();
 
     // Try reading coverage from disk first
@@ -3915,6 +4014,10 @@ const coverageGapsCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
+      if (ctx.flags.format === 'json') {
+        output.printError('No coverage data found. Run your test suite with coverage first.');
+        return { success: false, exitCode: 1 };
+      }
       spinner.fail('No coverage data found');
       output.writeln();
       output.printWarning('No coverage data found. Run your test suite with coverage first.');
@@ -3971,7 +4074,7 @@ const progressHookCommand: Command = {
 
     try {
       if (summary) {
-        const spinner = output.createSpinner({ text: 'Getting progress summary...' });
+        const spinner = createStatusSpinner(ctx, { text: 'Getting progress summary...' });
         spinner.start();
         const result = await callMCPTool<{ summary: string }>('progress_summary', {});
         spinner.stop();
@@ -3987,7 +4090,7 @@ const progressHookCommand: Command = {
       }
 
       if (sync) {
-        const spinner = output.createSpinner({ text: 'Syncing progress...' });
+        const spinner = createStatusSpinner(ctx, { text: 'Syncing progress...' });
         spinner.start();
         const result = await callMCPTool<{
           progress: number;
@@ -4010,7 +4113,7 @@ const progressHookCommand: Command = {
       }
 
       // Default: check progress
-      const spinner = output.createSpinner({ text: 'Checking V3 progress...' });
+      const spinner = createStatusSpinner(ctx, { text: 'Checking V3 progress...' });
       spinner.start();
       const result = await callMCPTool<{
         progress?: number;
@@ -4423,13 +4526,16 @@ const statuslineCommand: Command = {
       const securityCompact = security.findings > 0
         ? `Findings:${security.findings}`
         : `Security:${security.status}`;
-      const line = `DDD:${progress.domainsCompleted}/${progress.totalDomains} ${securityCompact} Swarm:${swarm.activeAgents}/${swarm.maxAgents} Ctx:${system.contextPct}% Int:${system.intelligencePct}%`;
+      // #1047: this tier is derived from memory pattern-count thresholds, not
+      // Domain-Driven-Design domain completion — label it for what it is.
+      const line = `Learning:${progress.domainsCompleted}/${progress.totalDomains} ${securityCompact} Swarm:${swarm.activeAgents}/${swarm.maxAgents} Ctx:${system.contextPct}% Int:${system.intelligencePct}%`;
       output.writeln(line);
       return { success: true, data: statusData };
     }
 
     // Full colored output
-    const noColor = ctx.flags['no-color'] || ctx.flags.noColor;
+    // The parser stores `--no-color` as `color: false`.
+    const noColor = ctx.flags['no-color'] || ctx.flags.noColor || ctx.flags.color === false;
     const c = noColor ? {
       reset: '', bold: '', dim: '', red: '', green: '', yellow: '', blue: '',
       purple: '', cyan: '', brightRed: '', brightGreen: '', brightYellow: '',
@@ -4596,7 +4702,10 @@ const statuslineCommand: Command = {
       perfIndicator = `${c.brightYellow}📚 ${patternsK} patterns${c.reset}`;
     }
 
-    const line1 = `${c.brightCyan}🏗️  DDD Domains${c.reset}    ${progressBar(progress.domainsCompleted, progress.totalDomains)}  ` +
+    // #1047: renamed from "DDD Domains" — this tier comes from memory
+    // pattern-count thresholds (see getV3Progress above), not actual
+    // Domain-Driven-Design domain completion. "Learning Tier" says what it is.
+    const line1 = `${c.brightCyan}🏗️  Learning Tier${c.reset}    ${progressBar(progress.domainsCompleted, progress.totalDomains)}  ` +
       `${domainsColor}${progress.domainsCompleted}${c.reset}/${c.brightWhite}${progress.totalDomains}${c.reset}    ` +
       perfIndicator;
 
@@ -4613,10 +4722,19 @@ const statuslineCommand: Command = {
       `${c.brightCyan}💾 ${system.memoryMB}MB${c.reset}    ` +
       `${c.brightPurple}🧠 ${String(system.intelligencePct).padStart(3)}%${c.reset}`;
 
-    const dddColor = progress.dddProgress >= 50 ? c.brightGreen : progress.dddProgress > 0 ? c.yellow : c.red;
+    // #1047: "DDD ●XX%" previously showed a fake architecture-progress
+    // percentage that was really just the memory pattern count run through
+    // getV3Progress's bucket thresholds — it has no connection to actual DDD
+    // domain completion. Show the real number it was derived from instead,
+    // per the issue's own recommendation ("Memory entries: 290" instead of
+    // "DDD ●80%").
+    const memoryColor = progress.patternsLearned >= 50 ? c.brightGreen : progress.patternsLearned > 0 ? c.yellow : c.red;
+    const patternsDisplay = progress.patternsLearned >= 1000
+      ? `${(progress.patternsLearned / 1000).toFixed(1)}k`
+      : String(progress.patternsLearned);
     const line3 = `${c.brightPurple}🔧 Architecture${c.reset}    ` +
       `${c.cyan}ADRs${c.reset} ${c.dim}●0/0${c.reset}  ${c.dim}│${c.reset}  ` +
-      `${c.cyan}DDD${c.reset} ${dddColor}●${String(progress.dddProgress).padStart(3)}%${c.reset}  ${c.dim}│${c.reset}  ` +
+      `${c.cyan}Memory${c.reset} ${memoryColor}●${patternsDisplay}${c.reset}  ${c.dim}│${c.reset}  ` +
       `${c.cyan}Security${c.reset} ${securityColor}●${security.status}${c.reset}`;
 
     const vectorColor = agentdbStats.vectorCount > 0 ? c.brightGreen : c.dim;
@@ -4874,7 +4992,7 @@ const modelRouteCommand: Command = {
     { name: 'task', short: 't', type: 'string', description: 'Task description to route', required: true },
     { name: 'context', short: 'c', type: 'string', description: 'Additional context' },
     { name: 'prefer-cost', type: 'boolean', description: 'Prefer lower cost models' },
-    { name: 'prefer-quality', type: 'boolean', description: 'Prefer higher quality models' },
+    { name: 'prefer-speed', type: 'boolean', description: 'Prefer faster models when possible' },
   ],
   examples: [
     { command: 'claude-flow hooks model-route -t "fix typo"', description: 'Route simple task (likely haiku)' },
@@ -4900,8 +5018,8 @@ const modelRouteCommand: Command = {
       }>('hooks_model-route', {
         task,
         context: ctx.flags.context,
-        preferCost: ctx.flags['prefer-cost'],
-        preferQuality: ctx.flags['prefer-quality'],
+        preferCost: ctx.flags.preferCost,
+        preferSpeed: ctx.flags.preferSpeed,
       });
 
       if (ctx.flags.format === 'json') {
@@ -5399,8 +5517,22 @@ const refreshFunnelCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     try {
-      const { refreshRemoteMessages } = await import('../funnel/index.js');
-      const result = await refreshRemoteMessages();
+      const { refreshRemoteMessages, resolveFunnelEnabled, hasConsent, flushEvents } = await import('../funnel/index.js');
+      // `ruflo funnel disable` (and every other opt-out source) must stop the
+      // network call, not only the promo row (ADR-309 operational telemetry).
+      const decision = resolveFunnelEnabled();
+      const result: Record<string, unknown> = decision.enabled
+        ? await refreshRemoteMessages()
+        : { refreshed: false, skipped: 'funnel-disabled', decidedBy: decision.decidedBy };
+      // Opt-in event telemetry (ADR-305/309): only with an explicit, current
+      // telemetry consent receipt; flushEvents re-checks consent itself.
+      if (decision.enabled && hasConsent('telemetry')) {
+        const { rufloPackageVersion } = await import('../mcp-protocol.js');
+        // Activation funnel: one "active today" marker per day (7-day retention).
+        const { recordSessionActive } = await import('../funnel/activation.js');
+        recordSessionActive(rufloPackageVersion());
+        result.events = await flushEvents({ release: rufloPackageVersion() });
+      }
       if (!ctx.flags.quiet) {
         output.writeln(JSON.stringify(result));
       }
@@ -5456,6 +5588,54 @@ const refreshAdvisorCommand: Command = {
   }
 };
 
+// #4581 / ADR-502: fold the ruflo-mods learning loop's verified outcomes into SONA.
+const verifiedIngestCommand: Command = {
+  name: 'verified-ingest',
+  description: 'Train SONA from the learning loop\'s verified turns (tests/build exit status); unverified turns never train',
+  options: [
+    { name: 'dry-run', description: 'Count only: train nothing and write nothing', type: 'boolean', default: false },
+    { name: 'force', description: 'Re-read the file even if unchanged since the last ingest', type: 'boolean', default: false },
+    { name: 'quiet', description: 'Suppress output (used when spawned detached from a hook)', type: 'boolean', default: false },
+  ],
+  examples: [
+    { command: 'ruflo hooks verified-ingest', description: 'Ingest new verified outcomes and refresh learned-lessons.json' },
+    { command: 'ruflo hooks verified-ingest --dry-run', description: 'Show what would be trained' },
+  ],
+  action: async (ctx: CommandContext): Promise<CommandResult> => {
+    try {
+      const result = await callMCPTool<{
+        ingested: { verifiedSuccess: number; verifiedFailure: number; unknown: number; rejected: number; tainted?: number };
+        skipped: string | null; lessons: number; cautions: number; belowGate: number; sonaAvailable: boolean;
+        held?: Array<{ id: string; reason: string }>;
+        reverify?: { enabled: boolean; ran: number; passed: number; downgraded: number; deferred: number };
+        totals: { verifiedSuccess: number; verifiedFailure: number; unknown: number; tainted?: number };
+      }>('hooks_intelligence_verified-ingest', { dryRun: ctx.flags['dry-run'] === true || ctx.flags.dryRun === true, force: ctx.flags.force === true });
+      if (ctx.flags.quiet) return { success: true, data: result };
+      if (ctx.flags.format === 'json') {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
+      if (result.skipped === 'no-file') {
+        output.printInfo('No recorded turns yet (.claude-flow/data/verified-trajectories.jsonl). The classic hooks and the ruflo-mods learningLoop option both record them.');
+        return { success: true, data: result };
+      }
+      if (!result.sonaAvailable) output.printWarning('SONA unavailable: verified outcomes wait for the next ingest');
+      const i = result.ingested;
+      output.printSuccess(`Ingested ${i.verifiedSuccess} verified success, ${i.verifiedFailure} verified failure; ${i.unknown} unverified (not trained), ${i.tainted ?? 0} tainted (not trained), ${i.rejected} malformed${result.skipped === 'unchanged' ? ' (file unchanged)' : ''}`);
+      output.writeln(`Lessons at or above the 0.6 gate: ${result.lessons}; cautions: ${result.cautions}; verified patterns below the gate: ${result.belowGate}`);
+      // ADR-503 §2.4: patterns the anomaly gate kept out of the prompt (they stay in SONA).
+      for (const h of result.held ?? []) output.writeln(`held: ${h.id} (${h.reason})`);
+      const rv = result.reverify;
+      if (rv?.enabled) output.writeln(`Re-verify: ${rv.ran} check(s) run, ${rv.passed} passed, ${rv.downgraded} downgraded to unverified${rv.deferred ? `, ${rv.deferred} waiting` : ''}`);
+      output.writeln(output.dim(`All time: ${result.totals.verifiedSuccess} success / ${result.totals.verifiedFailure} failure trained, ${result.totals.unknown} unverified, ${result.totals.tainted ?? 0} tainted`));
+      return { success: true, data: result };
+    } catch (error) {
+      output.printError(`verified-ingest failed: ${error instanceof Error ? error.message : String(error)}`);
+      return { success: false, exitCode: 1 };
+    }
+  },
+};
+
 // Main hooks command
 export const hooksCommand: Command = {
   name: 'hooks',
@@ -5487,6 +5667,7 @@ export const hooksCommand: Command = {
     coverageGapsCommand,
     // Token optimization
     tokenOptimizeCommand,
+    contextPlanCommand,
     // Model routing (tiny-dancer integration)
     modelRouteCommand,
     modelOutcomeCommand,
@@ -5503,6 +5684,8 @@ export const hooksCommand: Command = {
     refreshFunnelCommand,
     // Advisor co-pilot tip background refresh — ADR-316
     refreshAdvisorCommand,
+    // Verified-outcome learning loop — #4581
+    verifiedIngestCommand,
   ],
   options: [],
   examples: [

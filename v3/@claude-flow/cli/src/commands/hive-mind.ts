@@ -12,9 +12,10 @@ import { select, confirm, input } from '../prompt.js';
 import { callMCPTool, MCPClientError } from '../mcp-client.js';
 import { spawn as childSpawn } from 'child_process';
 import { mkdir, writeFile } from 'fs/promises';
-import { resolveWorkerMcpConfig, currentRufloServer, workCommand } from './hive-mind-worker.js';
+import { resolveWorkerMcpConfig, resolveWorkerModel, currentRufloServer, workCommand } from './hive-mind-worker.js';
 import { join } from 'path';
 import { resolveClaudeLaunchCommand } from '../runtime/claude-command.js';
+import { withHeadlessPlugins } from '../mods/headless-plugins.js';
 import { getHiveTokenForCli } from '../mcp-tools/hive-mind-tools.js';
 
 // Worker type definitions for prompt generation
@@ -189,7 +190,7 @@ async function spawnClaudeCodeInstance(
   objective: string,
   workers: HiveWorker[],
   flags: Record<string, unknown>
-): Promise<{ success: boolean; promptFile?: string; error?: string }> {
+): Promise<{ success: boolean; promptFile?: string; error?: string; missingPlugins?: string[] }> {
   output.writeln();
   output.writeln(output.bold('🚀 Launching Claude Code with Hive Mind Coordination'));
   output.writeln(output.dim('─'.repeat(60)));
@@ -211,6 +212,8 @@ async function spawnClaudeCodeInstance(
 
     spinner.succeed('Hive Mind coordination prompt ready!');
 
+    const { model: workerModel } = resolveWorkerModel(flags);
+
     // Display coordination summary
     output.writeln();
     output.writeln(output.bold('🧠 Hive Mind Configuration'));
@@ -222,6 +225,7 @@ async function spawnClaudeCodeInstance(
       `Worker Count: ${output.highlight(String(workers.length))}`,
       `Worker Types: ${output.highlight(Object.keys(workerGroups).join(', '))}`,
       `Consensus: ${output.highlight((flags.consensus as string) || 'byzantine')}`,
+      `Model: ${output.highlight(workerModel ?? 'Claude Code default')}`,
       `MCP Tools: ${output.success('Full Claude-Flow integration enabled')}`
     ]);
 
@@ -302,6 +306,24 @@ async function spawnClaudeCodeInstance(
         }
       }
 
+      // #1870: without --model the argv is unchanged and Claude Code picks its default.
+      if (workerModel) {
+        claudeArgs.push('--model', workerModel);
+      }
+
+      // ADR-510 §2.2: a non-interactive (-p) run is a headless worker and loads
+      // no marketplace plugins on a fresh config, so stage the worker profile
+      // (default ruflo-mods) as --plugin-dir before the prompt. The interactive
+      // path keeps loading plugins the normal, trusted way.
+      let spawnEnv: NodeJS.ProcessEnv | undefined;
+      let missingPlugins: string[] = [];
+      if (isNonInteractive) {
+        const staged = withHeadlessPlugins(claudeArgs, { ...process.env }, { projectRoot: process.cwd() });
+        claudeArgs.splice(0, claudeArgs.length, ...staged.argv);
+        spawnEnv = staged.env;
+        missingPlugins = staged.missing;
+      }
+
       // Add the prompt as the LAST argument
       claudeArgs.push(hiveMindPrompt);
 
@@ -316,6 +338,7 @@ async function spawnClaudeCodeInstance(
       ], {
         stdio: 'inherit',
         shell: false,
+        ...(spawnEnv ? { env: spawnEnv } : {}),
       });
 
       // Set up SIGINT handler for session management
@@ -377,7 +400,7 @@ async function spawnClaudeCodeInstance(
         claudeProcess.on('error', () => resolve(1));
       });
 
-      return { success: claudeExitCode === 0, promptFile };
+      return { success: claudeExitCode === 0, promptFile, ...(missingPlugins.length > 0 ? { missingPlugins } : {}) };
     } else if (dryRun) {
       output.writeln();
       output.printInfo('Dry run - would execute Claude Code with prompt:');
@@ -394,11 +417,12 @@ async function spawnClaudeCodeInstance(
       output.writeln();
       output.writeln(output.bold('📋 Manual Execution Instructions:'));
       output.writeln(output.dim('─'.repeat(50)));
+      const modelArg = workerModel ? ` --model ${workerModel}` : '';
       output.printList([
         'Install Claude Code: npm install -g @anthropic-ai/claude-code',
-        `Run with saved prompt: claude < ${promptFile}`,
-        `Or copy manually: cat ${promptFile} | claude`,
-        `With auto-permissions: claude --dangerously-skip-permissions < ${promptFile}`
+        `Run with saved prompt: claude${modelArg} < ${promptFile}`,
+        `Or copy manually: cat ${promptFile} | claude${modelArg}`,
+        `With auto-permissions: claude${modelArg} --dangerously-skip-permissions < ${promptFile}`
       ]);
 
       return { success: true, promptFile };
@@ -422,6 +446,13 @@ async function spawnClaudeCodeInstance(
       return { success: false, error: errorMessage };
     }
   }
+}
+
+/** Hive tools answer a refusal with an `error` instead of throwing. Prints it and fails the command. */
+function refused(ctx: CommandContext, result: { error?: unknown }, prefix: string): CommandResult {
+  if (ctx.flags.format === 'json') output.printJson(result);
+  else output.printError(`${prefix}: ${String(result.error)}`);
+  return { success: false, exitCode: 1, data: result };
 }
 
 // Init subcommand
@@ -498,11 +529,15 @@ const initCommand: Command = {
       memoryBackend: ctx.flags.memoryBackend as string || 'hybrid'
     };
 
-    output.writeln();
-    output.writeln(output.bold('Initializing Hive Mind'));
+    // --format json reserves stdout for the document.
+    const json = ctx.flags.format === 'json';
+    if (!json) {
+      output.writeln();
+      output.writeln(output.bold('Initializing Hive Mind'));
+    }
 
-    const spinner = output.createSpinner({ text: 'Setting up hive infrastructure...', spinner: 'dots' });
-    spinner.start();
+    const spinner = json ? undefined : output.createSpinner({ text: 'Setting up hive infrastructure...', spinner: 'dots' });
+    spinner?.start();
 
     try {
       const result = await callMCPTool<{
@@ -512,11 +547,17 @@ const initCommand: Command = {
         queenId: string;
         status: 'initialized' | 'ready';
         config: typeof config;
+        error?: string;
       }>('hive-mind_init', config);
 
-      spinner.succeed('Hive Mind initialized');
+      if (result.error) {
+        spinner?.fail('Failed to initialize');
+        return refused(ctx, result, 'Init error');
+      }
 
-      if (ctx.flags.format === 'json') {
+      spinner?.succeed('Hive Mind initialized');
+
+      if (json) {
         output.printJson(result);
         return { success: true, data: result };
       }
@@ -542,7 +583,7 @@ const initCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
-      spinner.fail('Failed to initialize');
+      spinner?.fail('Failed to initialize');
       if (error instanceof MCPClientError) {
         output.printError(`Init error: ${error.message}`);
       } else {
@@ -601,10 +642,16 @@ const spawnCommand: Command = {
       type: 'string'
     },
     {
+      name: 'model',
+      short: 'm',
+      description: 'Model for the Claude Code worker started by --claude, passed as claude --model (e.g. sonnet, opus, or a full model id; default: the Claude Code default)',
+      type: 'string'
+    },
+    {
       name: 'dangerously-skip-permissions',
-      description: 'Skip permission prompts in Claude Code (use with caution)',
+      description: 'Skip permission prompts in Claude Code (use with caution; requires this explicit flag)',
       type: 'boolean',
-      default: true
+      default: false
     },
     {
       name: 'no-auto-permissions',
@@ -635,6 +682,7 @@ const spawnCommand: Command = {
     { command: 'claude-flow hive-mind spawn -n 3 -r specialist', description: 'Spawn 3 specialists' },
     { command: 'claude-flow hive-mind spawn -t coder -p my-coder', description: 'Spawn coder with custom prefix' },
     { command: 'claude-flow hive-mind spawn --claude -o "Build a REST API"', description: 'Launch Claude Code with objective' },
+    { command: 'claude-flow hive-mind spawn --claude -m sonnet -o "Build a REST API"', description: 'Launch Claude Code on a pinned model' },
     { command: 'claude-flow hive-mind spawn -n 5 --claude -o "Research AI patterns"', description: 'Spawn workers and launch Claude Code' }
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
@@ -645,6 +693,16 @@ const spawnCommand: Command = {
     const prefix = (ctx.flags.prefix as string) || 'hive-worker';
     const launchClaude = ctx.flags.claude as boolean;
     let objective = (ctx.flags.objective as string) || ctx.args.join(' ');
+
+    // #1870: refuse a bad --model before any worker is spawned.
+    const workerModel = resolveWorkerModel(ctx.flags as Record<string, unknown>);
+    if (workerModel.error) {
+      output.printError(workerModel.error);
+      return { success: false, exitCode: 1 };
+    }
+    if (workerModel.model && !launchClaude) {
+      output.printWarning('--model only applies with --claude; ignoring it');
+    }
 
     output.printInfo(`Spawning ${count} ${role} agent(s)...`);
 
@@ -671,8 +729,9 @@ const spawnCommand: Command = {
 
       // Check for errors from MCP tool
       if (!result.success) {
-        output.printError(result.error || 'Failed to spawn workers');
-        return { success: false, exitCode: 1 };
+        if (ctx.flags.format === 'json') output.printJson(result);
+        else output.printError(result.error || 'Failed to spawn workers');
+        return { success: false, exitCode: 1, data: result };
       }
 
       if (ctx.flags.format === 'json' && !launchClaude) {
@@ -1027,12 +1086,15 @@ const taskCommand: Command = {
         assignedTo: string[];
         tags: string[];
         createdAt: string;
+        error?: string;
       }>('task_create', {
         type: 'hive-mind',
         description,
         priority,
         tags: ['hive-mind', consensusTag, timeoutTag],
       });
+
+      if (result.error) return refused(ctx, result, 'Task submission error');
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
@@ -1095,8 +1157,10 @@ const optimizeMemoryCommand: Command = {
 
     output.printInfo('Optimizing hive memory...');
 
-    const spinner = output.createSpinner({ text: 'Analyzing patterns...', spinner: 'dots' });
-    spinner.start();
+    // --format json reserves stdout for the document.
+    const json = ctx.flags.format === 'json';
+    const spinner = json ? undefined : output.createSpinner({ text: 'Analyzing patterns...', spinner: 'dots' });
+    spinner?.start();
 
     try {
       const result = await callMCPTool<{
@@ -1106,14 +1170,20 @@ const optimizeMemoryCommand: Command = {
         removed: number;
         consolidated: number;
         timeMs: number;
+        error?: string;
       }>('hive-mind_optimize-memory', {
         aggressive,
         qualityThreshold: threshold,
       });
 
-      spinner.succeed('Memory optimized');
+      if (result.error) {
+        spinner?.fail('Optimization failed');
+        return refused(ctx, result, 'Optimization error');
+      }
 
-      if (ctx.flags.format === 'json') {
+      spinner?.succeed('Memory optimized');
+
+      if (json) {
         output.printJson(result);
         return { success: true, data: result };
       }
@@ -1140,7 +1210,7 @@ const optimizeMemoryCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
-      spinner.fail('Optimization failed');
+      spinner?.fail('Optimization failed');
       if (error instanceof MCPClientError) {
         output.printError(`Optimization error: ${error.message}`);
       } else {
@@ -1167,7 +1237,8 @@ const joinCommand: Command = {
     }
     try {
       const result = await callMCPTool<{ success: boolean; agentId: string; totalWorkers: number; error?: string }>('hive-mind_join', { agentId, role: ctx.flags.role, hiveToken: getHiveTokenForCli() });
-      if (!result.success) { output.printError(result.error || 'Failed'); return { success: false, exitCode: 1 }; }
+      if (!result.success) return refused(ctx, result, 'Join error');
+      if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       output.printSuccess(`Agent ${agentId} joined hive (${result.totalWorkers} workers)`);
       return { success: true, data: result };
     } catch (error) { output.printError(`Join error: ${error instanceof MCPClientError ? error.message : String(error)}`); return { success: false, exitCode: 1 }; }
@@ -1184,7 +1255,8 @@ const leaveCommand: Command = {
     if (!agentId) { output.printError('Agent ID required.'); return { success: false, exitCode: 1 }; }
     try {
       const result = await callMCPTool<{ success: boolean; agentId: string; remainingWorkers: number; error?: string }>('hive-mind_leave', { agentId, hiveToken: getHiveTokenForCli() });
-      if (!result.success) { output.printError(result.error || 'Failed'); return { success: false, exitCode: 1 }; }
+      if (!result.success) return refused(ctx, result, 'Leave error');
+      if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       output.printSuccess(`Agent ${agentId} left hive (${result.remainingWorkers} remaining)`);
       return { success: true, data: result };
     } catch (error) { output.printError(`Leave error: ${error instanceof MCPClientError ? error.message : String(error)}`); return { success: false, exitCode: 1 }; }
@@ -1239,7 +1311,8 @@ const broadcastCommand: Command = {
     if (!message) { output.printError('Message required. Use --message or -m flag.'); return { success: false, exitCode: 1 }; }
     try {
       const result = await callMCPTool<{ success: boolean; messageId: string; recipients: number; error?: string }>('hive-mind_broadcast', { message, priority: ctx.flags.priority, fromId: ctx.flags.from });
-      if (!result.success) { output.printError(result.error || 'Failed'); return { success: false, exitCode: 1 }; }
+      if (!result.success) return refused(ctx, result, 'Broadcast error');
+      if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       output.printSuccess(`Message broadcast to ${result.recipients} workers (ID: ${result.messageId})`);
       return { success: true, data: result };
     } catch (error) { output.printError(`Broadcast error: ${error instanceof MCPClientError ? error.message : String(error)}`); return { success: false, exitCode: 1 }; }
@@ -1263,6 +1336,7 @@ const memorySubCommand: Command = {
     if (action === 'set' && (!key || value === undefined)) { output.printError('Key and value required for set.'); return { success: false, exitCode: 1 }; }
     try {
       const result = await callMCPTool<Record<string, unknown>>('hive-mind_memory', { action, key, value });
+      if (result.error) return refused(ctx, result, 'Memory error');
       if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       if (action === 'list') {
         const keys = (result.keys as string[]) || [];
@@ -1294,7 +1368,8 @@ const shutdownCommand: Command = {
     {
       name: 'save-state',
       short: 's',
-      description: 'Save state before shutdown',
+      // hive-mind_shutdown has no save step: it always clears workers, pending consensus and shared memory.
+      description: 'Ignored: shutdown always clears workers, pending consensus and shared memory',
       type: 'boolean',
       default: true
     }
@@ -1317,32 +1392,54 @@ const shutdownCommand: Command = {
 
     output.printInfo('Shutting down hive mind...');
 
-    const spinner = output.createSpinner({ text: 'Graceful shutdown in progress...', spinner: 'dots' });
-    spinner.start();
+    const json = ctx.flags.format === 'json';
+    const spinner = json ? undefined : output.createSpinner({ text: 'Graceful shutdown in progress...', spinner: 'dots' });
+    spinner?.start();
 
     try {
       const result = await callMCPTool<{
-        shutdown: boolean;
-        agentsTerminated: number;
-        stateSaved: boolean;
-        shutdownTime: string;
+        success: boolean;
+        initialized?: boolean;
+        workersTerminated: number;
+        consensusCleared?: number;
+        shutdownAt: string;
+        error?: string;
       }>('hive-mind_shutdown', {
         force,
         saveState,
       });
 
-      spinner.succeed('Hive mind shutdown complete');
+      // No hive is running, so there is nothing left to do. Cleanup scripts may shut down twice.
+      if (result.initialized === false) {
+        spinner?.stop();
+        if (json) output.printJson(result);
+        else output.printInfo(String(result.error));
+        return { success: true, data: result };
+      }
+
+      if (result.error) {
+        spinner?.fail('Shutdown failed');
+        return refused(ctx, result, 'Shutdown error');
+      }
+
+      spinner?.succeed('Hive mind shutdown complete');
+
+      if (json) {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
 
       output.writeln();
       output.printList([
-        `Agents terminated: ${result.agentsTerminated}`,
-        `State saved: ${result.stateSaved ? 'Yes' : 'No'}`,
-        `Shutdown time: ${result.shutdownTime}`
+        `Agents terminated: ${result.workersTerminated}`,
+        `Consensus items cleared: ${result.consensusCleared ?? 0}`,
+        'Shared memory: cleared',
+        `Shutdown time: ${result.shutdownAt}`
       ]);
 
       return { success: true, data: result };
     } catch (error) {
-      spinner.fail('Shutdown failed');
+      spinner?.fail('Shutdown failed');
       if (error instanceof MCPClientError) {
         output.printError(`Shutdown error: ${error.message}`);
       } else {

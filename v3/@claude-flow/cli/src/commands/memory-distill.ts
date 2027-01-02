@@ -29,11 +29,12 @@ import * as path from 'path';
 
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+import { anchorToProjectRoot } from '../services/project-root.js';
 import {
-  runDistillation,
+  runDistillationForStores,
+  projectMemoryDbPaths,
   defaultMemoryDbPath,
   type DistillOptions,
-  type DistillReport,
 } from '../services/memory-distillation.js';
 
 // ============================================================================
@@ -65,7 +66,7 @@ const CONSERVATIVE_PRESET = { dedupDistance: 0.1, batchSize: 100 }; // less clus
 
 const DB_OPTION = {
   name: 'db',
-  description: 'Path to the memory DB (default: cwd/.swarm/memory.db)',
+  description: 'Path to the memory DB (default: primary DB of the nearest Ruflo project)',
   type: 'string' as const,
 };
 
@@ -100,7 +101,9 @@ export function resolveDistillConfig(ctx: CommandContext): ResolveResult {
   if (aggressive) cfg = { ...cfg, ...AGGRESSIVE_PRESET };
   if (conservative) cfg = { ...cfg, ...CONSERVATIVE_PRESET };
 
-  // Explicit CLI flags win over the config file and presets.
+  // Explicit CLI flags win over the config file and presets. These options
+  // have no parser defaults (DEFAULT_CONFIG holds them), so a flag that is set
+  // here was given on the command line.
   if (ctx.flags.dryRun === true) cfg.dryRun = true;
   if (typeof ctx.flags.namespace === 'string' && ctx.flags.namespace.length > 0) {
     cfg.namespaces = ctx.flags.namespace.split(',').map((s) => s.trim()).filter(Boolean);
@@ -121,7 +124,7 @@ export function resolveDistillConfig(ctx: CommandContext): ResolveResult {
 }
 
 function resolveDbPath(ctx: CommandContext): string {
-  return (ctx.flags.db as string) || defaultMemoryDbPath(ctx.cwd || process.cwd());
+  return (ctx.flags.db as string) || defaultMemoryDbPath(anchorToProjectRoot(ctx.cwd || process.cwd()));
 }
 
 // ============================================================================
@@ -134,14 +137,14 @@ const runCommand: Command = {
   options: [
     { name: 'dry-run', description: 'Report counts, write nothing', type: 'boolean', default: false },
     { name: 'namespace', description: 'Comma-separated namespace scope (default: all embedded namespaces)', type: 'string' },
-    { name: 'batch-size', description: 'Rows per transaction (default 200)', type: 'number', default: 200 },
-    { name: 'dedup-distance', description: 'Cosine distance for pattern clustering (default 0.12)', type: 'number', default: 0.12 },
+    { name: 'batch-size', description: 'Rows per transaction (default 200)', type: 'number' },
+    { name: 'dedup-distance', description: 'Cosine distance for pattern clustering (default 0.2)', type: 'number' },
     { name: 'max-entries', description: 'Per-invocation work cap (default unbounded)', type: 'number' },
     { name: 'since', description: 'Override the incremental cursor and rescan from this rowid', type: 'number' },
-    { name: 'budget-usd', description: '$0 by default; >0 required to unlock --judge fable (ADR-172)', type: 'number', default: 0 },
-    { name: 'judge', description: "'structural' (default, $0) or 'fable' (requires --budget-usd > 0)", type: 'string', default: 'structural', choices: ['structural', 'fable'] },
-    { name: 'aggressive', description: 'Preset: dedup-distance 0.2, batch-size 500', type: 'boolean' },
-    { name: 'conservative', description: 'Preset: dedup-distance 0.08, batch-size 100', type: 'boolean' },
+    { name: 'budget-usd', description: '$0 by default; >0 required to unlock --judge fable (ADR-172)', type: 'number' },
+    { name: 'judge', description: "'structural' (default, $0) or 'fable' (requires --budget-usd > 0)", type: 'string', choices: ['structural', 'fable'] },
+    { name: 'aggressive', description: 'Preset: dedup-distance 0.3, batch-size 500', type: 'boolean' },
+    { name: 'conservative', description: 'Preset: dedup-distance 0.1, batch-size 100', type: 'boolean' },
     { name: 'config', description: 'Load options from a JSON config file (see: memory distill config)', type: 'string' },
     { ...DB_OPTION },
     { name: 'verbose', short: 'v', description: 'Verbose service logging', type: 'boolean' },
@@ -169,7 +172,15 @@ const runCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    const dbPath = resolveDbPath(ctx);
+    // An explicit --db remains a single-store operation. Without it, cover
+    // both stores the CLI/MCP surfaces can write (#3446): memory.db and the
+    // native AgentDB sibling. An MCP-only project often has only the latter,
+    // which is why the worker used to skip with "target table ... missing".
+    const explicitDb = typeof ctx.flags.db === 'string' && ctx.flags.db.trim()
+      ? path.resolve(ctx.flags.db)
+      : undefined;
+    const dbPaths = explicitDb ? [explicitDb] : projectMemoryDbPaths(anchorToProjectRoot(ctx.cwd || process.cwd()));
+    const dbPath = explicitDb ?? dbPaths[0];
 
     output.writeln();
     output.writeln(output.bold('Memory Distillation (ADR-174)'));
@@ -179,8 +190,7 @@ const runCommand: Command = {
     const spinner = output.createSpinner({ text: 'Distilling memory_entries...', spinner: 'dots' });
     spinner.start();
 
-    const distillOptions: DistillOptions = {
-      dbPath,
+    const distillOptions: Omit<DistillOptions, 'dbPath'> = {
       namespaces: config.namespaces,
       batchSize: config.batchSize,
       maxEntries: config.maxEntries,
@@ -191,23 +201,33 @@ const runCommand: Command = {
       verbose: ctx.flags.verbose === true,
     };
 
-    let report: DistillReport;
+    let outcome: Awaited<ReturnType<typeof runDistillationForStores>>;
     try {
-      report = await runDistillation(distillOptions);
+      outcome = await runDistillationForStores(dbPaths, distillOptions);
     } catch (error) {
       spinner.fail('Distillation failed');
       output.printError(error instanceof Error ? error.message : String(error));
       return { success: false, exitCode: 1 };
     }
+    const report = outcome.report;
 
     if (report.skipped) {
       spinner.succeed('Distillation skipped');
       output.writeln(output.warning(`skipped: ${report.skipped}`));
-      return { success: true, data: { dbPath, config, report } };
+      return { success: true, data: { dbPath, dbPaths, stores: outcome.stores, config, report } };
     }
 
     spinner.succeed(config.dryRun ? 'Dry-run complete' : 'Distillation complete');
     output.writeln();
+
+    for (const store of outcome.stores) {
+      if (store.report.skipped) {
+        output.writeln(output.warning(`${store.dbPath}: ${store.report.skipped}`));
+      }
+    }
+    if (outcome.stores.length > 1) {
+      output.writeln(output.dim(`Stores covered: ${outcome.stores.length}`));
+    }
 
     output.printTable({
       columns: [
@@ -235,7 +255,7 @@ const runCommand: Command = {
       output.printList(provenanceEntries.map(([tier, count]) => `${output.highlight(tier)}: ${count}`));
     }
 
-    return { success: true, data: { dbPath, config, report } };
+    return { success: true, data: { dbPath, dbPaths, stores: outcome.stores, config, report } };
   },
 };
 
@@ -376,8 +396,8 @@ const configCommand: Command = {
   description: 'Print the effective distill config (defaults + --config file + preset + explicit flags) as JSON',
   options: [
     { name: 'config', description: 'Load options from a JSON config file', type: 'string' },
-    { name: 'aggressive', description: 'Preset: dedup-distance 0.2, batch-size 500', type: 'boolean' },
-    { name: 'conservative', description: 'Preset: dedup-distance 0.08, batch-size 100', type: 'boolean' },
+    { name: 'aggressive', description: 'Preset: dedup-distance 0.3, batch-size 500', type: 'boolean' },
+    { name: 'conservative', description: 'Preset: dedup-distance 0.1, batch-size 100', type: 'boolean' },
     { name: 'namespace', description: 'Comma-separated namespace scope', type: 'string' },
     { name: 'batch-size', description: 'Rows per transaction', type: 'number' },
     { name: 'dedup-distance', description: 'Cosine distance for pattern clustering', type: 'number' },

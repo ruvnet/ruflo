@@ -24,9 +24,35 @@ export const SCOPE = 'inference';
 /** RFC 8252 out-of-band sentinel — the OOB/manual-paste flow's `redirect_uri`. */
 export const OOB_REDIRECT_URI = 'urn:ietf:wg:oauth:2.0:oob';
 
+const DEFAULT_AUTH_URL = 'https://auth.cognitum.one';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * Validates a `COGNITUM_AUTH_URL` override. Authorization codes and refresh
+ * tokens are sent to this origin, so it must be `https:`; plain `http:` is
+ * allowed only for a loopback host (local testing). Credentials, a path,
+ * a query or a fragment are refused so the override is a bare origin.
+ */
+export function resolveAuthBaseUrl(override: string | undefined): string {
+  if (!override || !override.trim()) return DEFAULT_AUTH_URL;
+  let url: URL;
+  try {
+    url = new URL(override.trim());
+  } catch {
+    throw new Error('COGNITUM_AUTH_URL is not a valid URL');
+  }
+  const loopback = LOOPBACK_HOSTS.has(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+    throw new Error('COGNITUM_AUTH_URL must use https (plain http is allowed only for a loopback host)');
+  }
+  if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+    throw new Error('COGNITUM_AUTH_URL must be a bare origin, such as https://auth.example.com');
+  }
+  return url.origin;
+}
+
 function authBaseUrl(): string {
-  const override = process.env.COGNITUM_AUTH_URL;
-  return override && override.trim() ? override : 'https://auth.cognitum.one';
+  return resolveAuthBaseUrl(process.env.COGNITUM_AUTH_URL);
 }
 
 export interface TokenResponse {
@@ -35,6 +61,8 @@ export interface TokenResponse {
   account_email?: string;
   refresh_token?: string;
   expires_in?: number;
+  /** Space-separated scopes the server granted (RFC 6749 §5.1), when it says. */
+  scope?: string;
 }
 
 interface OAuthErrorBody {
@@ -67,13 +95,46 @@ export function authorizeUrl(redirectUri: string, state: string, codeChallenge: 
   return url.toString();
 }
 
+/**
+ * Checks a token response's field types instead of trusting a cast. Returns
+ * null when `access_token` is not a non-empty string or any optional field
+ * has the wrong type; a negative or non-finite `expires_in` is refused too.
+ */
+export function validateTokenResponse(body: unknown): TokenResponse | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const b = body as Record<string, unknown>;
+  if (typeof b.access_token !== 'string' || b.access_token.length === 0) return null;
+  const optionalString = (v: unknown) => v === undefined || v === null || typeof v === 'string';
+  if (!optionalString(b.token_type) || !optionalString(b.refresh_token)) return null;
+  if (!optionalString(b.account_email) || !optionalString(b.scope)) return null;
+  if (
+    b.expires_in !== undefined &&
+    b.expires_in !== null &&
+    (typeof b.expires_in !== 'number' || !Number.isFinite(b.expires_in) || b.expires_in < 0)
+  ) {
+    return null;
+  }
+  return {
+    access_token: b.access_token,
+    token_type: typeof b.token_type === 'string' ? b.token_type : 'Bearer',
+    ...(typeof b.refresh_token === 'string' && b.refresh_token ? { refresh_token: b.refresh_token } : {}),
+    ...(typeof b.account_email === 'string' ? { account_email: b.account_email } : {}),
+    ...(typeof b.expires_in === 'number' ? { expires_in: b.expires_in } : {}),
+    ...(typeof b.scope === 'string' ? { scope: b.scope } : {}),
+  };
+}
+
 async function parseTokenResponse(resp: Response): Promise<TokenResponse> {
   if (resp.ok) {
+    let body: unknown;
     try {
-      return (await resp.json()) as TokenResponse;
+      body = await resp.json();
     } catch {
       throw new OAuthError('unexpected response shape from the server', 'unexpected_shape');
     }
+    const token = validateTokenResponse(body);
+    if (!token) throw new OAuthError('unexpected response shape from the server', 'unexpected_shape');
+    return token;
   }
   try {
     const body = (await resp.json()) as OAuthErrorBody;

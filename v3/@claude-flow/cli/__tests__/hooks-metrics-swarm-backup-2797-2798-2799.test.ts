@@ -68,7 +68,7 @@ describe('#2798 memory backup falls back to byte-copy under encryption', () => {
       run(['memory', 'store', '--key', 'k', '--value', 'encrypted note'], wd, env);
       // Confirm the source really is the encrypted RFE1 blob (not native SQLite).
       const header = readFileSync(join(wd, '.swarm', 'memory.db')).subarray(0, 4).toString('latin1');
-      expect(header).toBe('RFE1');
+      expect(header).toBe('RFE2');
       const { stdout } = run(['memory', 'backup'], wd, env);
       expect(stdout).toMatch(/Backed up →/);
       const backups = existsSync(join(wd, '.swarm', 'backups'))

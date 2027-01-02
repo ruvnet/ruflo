@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="234" viewBox="0 0 960 234" role="img" aria-labelledby="title desc">
+<title id="title">Your agents, in your pocket.</title><desc id="desc">Pair a phone with the ruflo CLI. End-to-end encrypted, no desktop app, relay or account.</desc>
+<defs><linearGradient id="heading"><stop stop-color="#e0d4ff"/><stop offset=".55" stop-color="#ac8fff"/><stop offset="1" stop-color="#edbaff"/></linearGradient></defs>
+<style>@media(prefers-reduced-motion:no-preference){.pulse{animation:pulse 2.6s ease-in-out infinite}.flow{animation:flow 2.6s linear infinite}.type{animation:type 5.2s steps(1) infinite}@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}@keyframes flow{0%{stroke-dashoffset:24}100%{stroke-dashoffset:0}}@keyframes type{0%,40%{opacity:0}45%,100%{opacity:1}}}</style>
+<g font-family="Inter,Arial,sans-serif">
+<rect x="0" y="0" width="960" height="234" rx="8" fill="#0c0f14"/>
+<text x="26" y="34" font-size="13" font-weight="700" letter-spacing="1.6" fill="#bca6ff">RUFLO · PHONE CONNECTOR</text>
+<text x="24" y="98" font-size="49" font-weight="700" letter-spacing="-1.8" fill="#f6f4fc">Your agents,</text>
+<text x="24" y="150" font-size="49" font-weight="700" letter-spacing="-1.8" fill="url(#heading)">in your pocket.</text>
+<text x="26" y="196" font-size="17" fill="#b3bdcc">Pair a phone with the CLI. No desktop app, relay or account.</text>
+<!-- computer -->
+<rect x="540" y="58" width="150" height="104" rx="10" fill="#0d0c14" stroke="#3b304f"/>
+<circle cx="555" cy="72" r="3" fill="#ac817c"/><circle cx="566" cy="72" r="3" fill="#c3a66d"/><circle cx="577" cy="72" r="3" fill="#83ae97"/>
+<text x="553" y="100" font-size="13" font-family="ui-monospace,Menlo,monospace" fill="#c6bddd">$ ruflo phone</text>
+<text x="553" y="120" font-size="13" font-family="ui-monospace,Menlo,monospace" fill="#c6bddd">  pair --full</text>
+<rect x="553" y="134" width="44" height="14" rx="3" fill="#191626" stroke="#282631"/><text x="560" y="145" font-size="10" fill="#bca6ff">QR</text>
+<rect x="590" y="174" width="50" height="6" rx="3" fill="#22202a"/>
+<!-- link -->
+<path class="flow" d="M696 110 H770" stroke="#a88bdf" stroke-width="2" stroke-dasharray="6 6" fill="none"/>
+<rect x="702" y="122" width="62" height="20" rx="10" fill="#191626" stroke="#3b304f"/><text x="712" y="136" font-size="11" fill="#c6bddd">E2EE</text>
+<circle class="pulse" cx="733" cy="96" r="4" fill="#b191ff"/>
+<!-- phone -->
+<rect x="780" y="16" width="130" height="204" rx="20" fill="#0d0c14" stroke="#3b304f" stroke-width="1.5"/>
+<rect x="826" y="24" width="38" height="6" rx="3" fill="#22202a"/>
+<rect x="792" y="42" width="106" height="26" rx="7" fill="#191626" stroke="#282631"/><circle cx="804" cy="55" r="3" fill="#b191ff"/><text x="813" y="59" font-size="12" fill="#f6f4fc">Claude</text>
+<rect x="792" y="74" width="106" height="26" rx="7" fill="#121119" stroke="#282631"/><circle cx="804" cy="87" r="3" fill="#83ae97"/><text x="813" y="91" font-size="12" fill="#f6f4fc">Codex</text>
+<rect x="792" y="106" width="106" height="26" rx="7" fill="#121119" stroke="#282631"/><circle cx="804" cy="119" r="3" fill="#c3a66d"/><text x="813" y="123" font-size="12" fill="#f6f4fc">Terminal</text>
+<rect x="792" y="142" width="80" height="20" rx="8" fill="#22202a"/><text x="800" y="156" font-size="10" fill="#b3bdcc">Fix the tests</text>
+<g class="type"><rect x="818" y="168" width="80" height="20" rx="8" fill="#3b2f63"/><text x="826" y="182" font-size="10" fill="#f6f4fc">Done: 70 pass</text></g>
+<rect x="826" y="206" width="38" height="4" rx="2" fill="#3b304f"/>
+</g>
+</svg>

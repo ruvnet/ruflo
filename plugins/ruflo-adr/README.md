@@ -26,7 +26,7 @@ claude --plugin-dir plugins/ruflo-adr
 | `adr-index` | `/adr-index` | Build or rebuild the ADR index and dependency graph in AgentDB (add/update only — never removes) |
 | `adr-review` | `/adr-review [--branch BRANCH]` | Review code changes against accepted ADRs for compliance violations |
 | `adr-verify` | `/adr-verify` | Read back adr-patterns + adr-edges namespaces, surface dangling refs / supersede cycles / Unknown statuses; exits 1 on cycles |
-| `adr-reindex` | `/adr-reindex` | Reconcile a **deleted** ADR file: drop-and-rebuild adr-patterns + adr-edges from what's on disk right now |
+| `adr-reindex` | `/adr-reindex` | Reconcile a **deleted** ADR file: store every current record, then remove only the rows with no source (never empties the index, #5666) |
 
 ## Commands (7 subcommands)
 
@@ -79,7 +79,7 @@ bash plugins/ruflo-adr/scripts/smoke.sh
 ## Architecture Decisions
 
 - [`ADR-0001` — ruflo-adr plugin contract (pinning, namespace coordination, smoke as contract)](./docs/adrs/0001-adr-plugin-pattern.md)
-- [`ADR-0002` — Reconcile deleted ADRs (hard-delete primitive + drop-and-rebuild reindex)](./docs/adrs/0002-reconcile-deleted-adrs.md)
+- [`ADR-0002` — Reconcile deleted ADRs (hard-delete primitive + reindex; amended for store-first, #5666)](./docs/adrs/0002-reconcile-deleted-adrs.md)
 
 ## Related Plugins
 

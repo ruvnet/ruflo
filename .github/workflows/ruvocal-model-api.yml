@@ -1,0 +1,48 @@
+name: RuVocal model API credential gate
+
+# Runs RuVocal's own vitest for the model-API credential tests. The root
+# vitest run (scripts/ci-test-ratchet.mjs) cannot load RuVocal specs: their
+# tsconfig extends .svelte-kit/tsconfig.json, which only exists after
+# `svelte-kit sync` in this package. These two files are therefore listed in
+# scripts/ci-test-excluded.txt, and this workflow is the gate that runs them.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ruflo/src/ruvocal/src/**'
+      - 'ruflo/src/ruvocal/package.json'
+      - 'ruflo/src/ruvocal/package-lock.json'
+      - '.github/workflows/ruvocal-model-api.yml'
+  pull_request:
+    paths:
+      - 'ruflo/src/ruvocal/src/**'
+      - 'ruflo/src/ruvocal/package.json'
+      - 'ruflo/src/ruvocal/package-lock.json'
+      - '.github/workflows/ruvocal-model-api.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  model-api-credentials:
+    name: Model API never serializes provider credentials
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ruflo/src/ruvocal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install RuVocal
+        run: npm ci --no-audit --no-fund
+      - name: Run the credential tests with RuVocal's vitest
+        run: |
+          # RuVocal's config loader expects a .env file to exist; the tests need no values.
+          touch .env
+          npx vitest run --project server \
+            src/lib/server/api/__tests__/publicModel.spec.ts \
+            src/lib/server/api/__tests__/models-routes.spec.ts

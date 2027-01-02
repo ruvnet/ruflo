@@ -90,8 +90,9 @@ const daemonCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const action = (ctx.flags?.action as string) || 'status';
     const port = (ctx.flags?.port as number) || 3847;
-    const pidFile = (ctx.flags?.['pid-file'] as string) || '.claude-flow/daemon.pid';
-    const logFile = (ctx.flags?.['log-file'] as string) || '.claude-flow/daemon.log';
+    // The parser stores `--pid-file` / `--log-file` as `pidFile` / `logFile`.
+    const pidFile = (ctx.flags?.pidFile as string) || '.claude-flow/daemon.pid';
+    const logFile = (ctx.flags?.logFile as string) || '.claude-flow/daemon.log';
     const detach = ctx.flags?.detach !== false;
 
     // Check existing daemon state from PID file

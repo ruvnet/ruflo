@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CodexWorktreeCoordinator } from '../src/worktrees/index.js';
@@ -59,6 +59,24 @@ describe('CodexWorktreeCoordinator', () => {
     git(record.assignments[0]!.path, 'add', 'uncommitted.txt');
     git(record.assignments[0]!.path, 'commit', '-m', 'preserve');
     expect(coordinator.cleanup('run-3')).toEqual({ removed: ['coder'], retained: [] });
+  });
+
+  it('reads back its own registry and refuses paths outside the run directory', () => {
+    const root = repo();
+    const coordinator = new CodexWorktreeCoordinator(root);
+    const record = coordinator.prepare('run-4', [{ id: 'coder' }]);
+    expect(coordinator.status('run-4')).toEqual(record);
+
+    const registry = join(coordinator.registryDir, 'run-4.json');
+    const original = readFileSync(registry, 'utf8');
+    for (const escaped of [`${join(coordinator.worktreeBase, 'run-4')}-other`, join(coordinator.worktreeBase, 'run-4', '..', 'run-5'), root]) {
+      const tampered = { ...record, assignments: [{ ...record.assignments[0]!, path: escaped }] };
+      writeFileSync(registry, JSON.stringify(tampered));
+      expect(() => coordinator.status('run-4')).toThrow(/escapes owned worktree root/);
+    }
+
+    writeFileSync(registry, original);
+    expect(coordinator.cleanup('run-4')).toEqual({ removed: ['coder'], retained: [] });
   });
 
   it.runIf(process.platform !== 'win32')('does not execute repository core.fsmonitor while checking dirtiness', () => {

@@ -23,6 +23,7 @@ const STORAGE_DIR = '.claude-flow';
 const PERF_DIR = 'performance';
 const METRICS_FILE = 'metrics.json';
 const BENCHMARKS_FILE = 'benchmarks.json';
+const MAX_BENCHMARK_ITERATIONS = 10_000;
 
 interface PerfMetrics {
   timestamp: string;
@@ -84,6 +85,10 @@ function savePerfStore(store: PerfStore): void {
   writeFileSync(getPerfPath(), JSON.stringify(store, null, 2), 'utf-8');
 }
 
+function nearestRank(sorted: number[], p: number): number {
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
+}
+
 export const performanceTools: MCPTool[] = [
   {
     name: 'performance_report',
@@ -127,7 +132,7 @@ export const performanceTools: MCPTool[] = [
       const recentLatencies = recent.map(m => m.latency.avg).filter(n => Number.isFinite(n));
       recentLatencies.push(selfLatencyMs);
       const sorted = [...recentLatencies].sort((a, b) => a - b);
-      const pct = (p: number) => sorted.length === 0 ? selfLatencyMs : sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
+      const pct = (p: number) => sorted.length === 0 ? selfLatencyMs : nearestRank(sorted, p / 100);
       const avg = recentLatencies.reduce((s, n) => s + n, 0) / Math.max(1, recentLatencies.length);
 
       // Throughput from real cadence: count metric samples in the last 60s.
@@ -293,14 +298,18 @@ export const performanceTools: MCPTool[] = [
       type: 'object',
       properties: {
         suite: { type: 'string', enum: ['all', 'memory', 'neural', 'swarm', 'io'], description: 'Benchmark suite' },
-        iterations: { type: 'number', description: 'Number of iterations' },
+        iterations: { type: 'integer', minimum: 1, maximum: MAX_BENCHMARK_ITERATIONS, description: 'Number of iterations (maximum 10000)' },
         warmup: { type: 'boolean', description: 'Include warmup phase' },
       },
     },
     handler: async (input) => {
+      const requestedIterations = input.iterations === undefined ? 100 : input.iterations;
+      if (typeof requestedIterations !== 'number' || !Number.isSafeInteger(requestedIterations) || requestedIterations < 1) {
+        return { success: false, error: 'iterations must be a positive safe integer' };
+      }
+      const iterations = Math.min(requestedIterations, MAX_BENCHMARK_ITERATIONS);
       const store = loadPerfStore();
       const suite = (input.suite as string) || 'all';
-      const iterations = (input.iterations as number) || 100;
       const warmup = input.warmup !== false;
 
       // Synthetic data benchmarks — measures actual CPU/memory throughput
@@ -651,14 +660,23 @@ export const performanceTools: MCPTool[] = [
           avg: arr.reduce((s, v) => s + v, 0) / arr.length,
           min: Math.min(...arr),
           max: Math.max(...arr),
-          p50: sorted[Math.floor(sorted.length * 0.5)],
-          p95: sorted[Math.floor(sorted.length * 0.95)],
-          p99: sorted[Math.floor(sorted.length * 0.99)],
+          p50: nearestRank(sorted, 0.5),
+          p95: nearestRank(sorted, 0.95),
+          p99: nearestRank(sorted, 0.99),
         };
       };
 
       const cpuStats = calcStats(cpuHistory, cpuPercent);
       const memStats = calcStats(memHistory, memUsedMB);
+
+      // #4554: latency/throughput used to be fixed literals (45ms, 1250 ops/s).
+      // Report the samples performance_report records (ADR-093 F8), or say none exist.
+      const sampled = (values: number[], unit: string) => {
+        const real = values.filter(n => Number.isFinite(n));
+        return real.length === 0
+          ? { available: false, unit, samples: 0, _real: false, _note: 'No samples recorded yet: run performance_report to record one.' }
+          : { ...calcStats(real, real[real.length - 1]), unit, samples: real.length, _real: true };
+      };
 
       const allMetrics = {
         cpu: {
@@ -678,31 +696,13 @@ export const performanceTools: MCPTool[] = [
           unit: 'MB',
           _real: true,
         },
-        latency: {
-          current: 45,
-          avg: 52,
-          min: 15,
-          max: 250,
-          p50: 48,
-          p95: 150,
-          p99: 220,
-          unit: 'ms',
-        },
-        throughput: {
-          current: 1250,
-          avg: 1100,
-          min: 500,
-          max: 2000,
-          p50: 1050,
-          p95: 1800,
-          p99: 1950,
-          unit: 'ops/s',
-        },
+        latency: sampled(history.map(m => m.latency?.avg), 'ms'),
+        throughput: sampled(history.map(m => m.throughput?.operations), 'ops/s'),
       };
 
       if (metric === 'all') {
         return {
-          _real: true,
+          _real: Object.values(allMetrics).every(m => m._real),
           metrics: allMetrics,
           aggregation,
           historySize: history.length,
@@ -712,9 +712,9 @@ export const performanceTools: MCPTool[] = [
 
       const selectedMetric = allMetrics[metric as keyof typeof allMetrics];
       return {
-        _real: ['cpu', 'memory'].includes(metric),
+        _real: selectedMetric._real,
         metric,
-        value: selectedMetric[aggregation as keyof typeof selectedMetric],
+        value: (selectedMetric as Record<string, unknown>)[aggregation] ?? null,
         unit: selectedMetric.unit,
         details: selectedMetric,
         timestamp: new Date().toISOString(),

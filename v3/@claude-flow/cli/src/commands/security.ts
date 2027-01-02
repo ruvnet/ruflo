@@ -505,7 +505,7 @@ const cveCommand: Command = {
     // If --check CVE-XXXX is given, filter to that specific CVE ID.
     let auditJson: string;
     try {
-      auditJson = execSync('npm audit --json 2>/dev/null', {
+      auditJson = execSync('npm audit --json', {
         encoding: 'utf-8',
         timeout: 30000,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1093,10 +1093,14 @@ const defendCommand: Command = {
     const showStats = ctx.flags.stats as boolean;
     const outputFormat = ctx.flags.output as string || 'text';
     const enableLearning = ctx.flags.learn !== false;
+    // stdout carries only the verdict in JSON mode (#5501).
+    const jsonOutput = outputFormat === 'json';
 
-    output.writeln();
-    output.writeln(output.bold('🛡️ AIDefence - AI Manipulation Defense System'));
-    output.writeln(output.dim('─'.repeat(55)));
+    if (!jsonOutput) {
+      output.writeln();
+      output.writeln(output.bold('🛡️ AIDefence - AI Manipulation Defense System'));
+      output.writeln(output.dim('─'.repeat(55)));
+    }
 
     // Dynamic import of aidefence (allows package to be optional)
     let defender: DefenceEngine;
@@ -1107,12 +1111,18 @@ const defendCommand: Command = {
       // Keep cold npx startup lean (#2561): the full learning engine remains
       // user-installable, while the CLI always ships a deterministic scanner.
       defender = createBuiltinAIDefence();
-      output.writeln(output.dim('Using built-in defense engine (install @claude-flow/aidefence for adaptive learning)'));
+      const fallbackNotice = output.dim('Using built-in defense engine (install @claude-flow/aidefence for adaptive learning)');
+      if (jsonOutput) output.writeErrorln(fallbackNotice);
+      else output.writeln(fallbackNotice);
     }
 
     // Show stats mode
     if (showStats) {
       const stats = await defender.getStats();
+      if (jsonOutput) {
+        output.printJson(stats);
+        return { success: true };
+      }
       output.writeln();
       output.printBox([
         `Detection Count: ${stats.detectionCount}`,
@@ -1130,7 +1140,7 @@ const defendCommand: Command = {
       try {
         const fs = await import('fs/promises');
         textToScan = await fs.readFile(filePath, 'utf-8');
-        output.writeln(output.dim(`Reading file: ${filePath}`));
+        if (!jsonOutput) output.writeln(output.dim(`Reading file: ${filePath}`));
       } catch (err) {
         output.printError(`Failed to read file: ${filePath}`);
         return { success: false, exitCode: 2, message: 'File not found' };
@@ -1138,6 +1148,12 @@ const defendCommand: Command = {
     }
 
     if (!textToScan) {
+      // In JSON mode nothing was scanned, so do not exit 0: a gate that reads
+      // the exit code would otherwise pass input it never saw.
+      if (jsonOutput) {
+        output.printJson({ error: 'no input to scan: pass -i "<text>" or -f <file>' });
+        return { success: false, exitCode: 2, message: 'No input to scan' };
+      }
       output.writeln('Usage: claude-flow security defend -i "<text>" or -f <file>');
       output.writeln();
       output.writeln('Options:');
@@ -1152,7 +1168,7 @@ const defendCommand: Command = {
     }
 
     const spinner = output.createSpinner({ text: 'Scanning for threats...', spinner: 'dots' });
-    spinner.start();
+    if (!jsonOutput) spinner.start();
 
     // Perform scan
     const startTime = performance.now();
@@ -1162,10 +1178,10 @@ const defendCommand: Command = {
       : await defender.detect(textToScan);
     const scanTime = performance.now() - startTime;
 
-    spinner.stop();
+    if (!jsonOutput) spinner.stop();
 
     // JSON output
-    if (outputFormat === 'json') {
+    if (jsonOutput) {
       output.writeln(JSON.stringify({
         safe: result.safe,
         threats: result.threats || [],
@@ -1276,17 +1292,17 @@ const compositionScanCommand: Command = {
     const { scanToolDescriptions } = await import('../security/mcp-composition-inspector.js');
     const result = scanToolDescriptions(tools, { minFragment });
 
+    if (ctx.flags.format === 'json') {
+      output.printJson(result);
+      return { success: true, data: result };
+    }
+
     output.writeln();
     output.printBox(
       `Scanned ${result.stats.toolsScanned} MCP tools; compared ${result.stats.pairsCompared} pairs.\n` +
       `Suspects: ${result.suspects.length}`,
       'MCP Composition Inspector (#2783)'
     );
-
-    if (ctx.flags.format === 'json') {
-      output.printJson(result);
-      return { success: true, data: result };
-    }
 
     if (result.suspects.length === 0) {
       output.writeln();

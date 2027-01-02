@@ -18,6 +18,9 @@ const sources = [
   'cli/src/mcp-tools/types.ts', 'cli-core/src/mcp-tools/types.ts',
 ];
 if (existsSync(join(packageRoot, 'src/memory/stats-file-lock.ts'))) sources.push('cli/src/memory/stats-file-lock.ts');
+if (existsSync(join(packageRoot, 'src/memory/pattern-journal.ts'))) sources.push('cli/src/memory/pattern-journal.ts');
+// #2633: lora-adapter.ts imports the project-root anchor.
+if (existsSync(join(packageRoot, 'src/services/project-root.ts'))) sources.push('cli/src/services/project-root.ts');
 for (const source of sources) {
   const input = join(sourceRoot, source);
   const output = join(compiled, source.replace(/\.ts$/, '.js'));
@@ -147,11 +150,12 @@ describe('cooperating process learning stats transactions (#4217)', () => {
       await Promise.allSettled(children.map(child => child.ended));
     }
   }, 30000);
-  it('refuses an old held lock and retries pending increments exactly once', () => {
+  // #5724: an ownerless lock is recovered only once it is older than the grace
+  // period, so a fresh one is still refused.
+  it('refuses a held lock and retries pending increments exactly once', () => {
     const initial = '{"signalsProcessed":10}';
     const root = project('held', initial);
     mkdirSync(statsPath(root) + '.lock');
-    utimesSync(statsPath(root) + '.lock', new Date(0), new Date(0));
     const result = run('retry', root);
     expect(result.status).toBe(0);
     expect(readFileSync(join(root, 'failed'), 'utf8')).toBe(initial);

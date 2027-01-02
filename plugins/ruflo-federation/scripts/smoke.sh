@@ -7,9 +7,9 @@ step() { printf "→ %s ... " "$1"; }
 ok()   { printf "PASS\n"; PASS=$((PASS+1)); }
 bad()  { printf "FAIL: %s\n" "$1"; FAIL=$((FAIL+1)); }
 
-step "1. plugin.json declares 0.3.6 with new keywords"
+step "1. plugin.json declares 0.4.3 with new keywords"
 v=$(grep -E '"version"' "$ROOT/.claude-plugin/plugin.json" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-if [[ "$v" != "0.3.6" ]]; then bad "expected 0.3.6, got '$v'"; else
+if [[ "$v" != "0.4.3" ]]; then bad "expected 0.4.3, got '$v'"; else
   miss=""
   for k in mcp pii-pipeline audit-log; do
     grep -q "\"$k\"" "$ROOT/.claude-plugin/plugin.json" || miss="$miss $k"
@@ -54,9 +54,13 @@ for mode in HIPAA SOC2 GDPR; do
 done
 [[ -z "$miss" ]] && ok || bad "missing modes:$miss"
 
-step "6. README pins @claude-flow/cli to v3.6"
-grep -qE "@claude-flow/cli.*v3\.6|v3\.6.*claude-flow/cli" "$ROOT/README.md" \
-  && ok || bad "v3.6 pin missing"
+step "6. README and coordinator use the current CLI for memory and hooks"
+miss=""
+for cmd in "memory store" "hooks post-task" "memory search"; do
+  grep -Fq "npx @claude-flow/cli@latest $cmd " "$ROOT/agents/federation-coordinator.md" || miss="$miss $cmd"
+done
+grep -Fq '@claude-flow/cli@latest' "$ROOT/README.md" || miss="$miss README"
+[[ -z "$miss" ]] && ok || bad "missing current CLI:$miss"
 
 step "7. README defers to ruflo-agentdb namespace convention"
 grep -q "ruflo-agentdb" "$ROOT/README.md" \
@@ -92,10 +96,10 @@ for f in options screen guard command status register; do
 done
 [[ $mod_ok -eq 1 ]] && ok || bad "mod hooks incomplete or too long"
 
-step "M2. mod: guard defaults on, and it is the only userConfig option"
+step "M2. mod: guard and piiGuard default on, and they are the only userConfig options"
 node -e '
 const c = require(process.argv[1]).userConfig || {}
-process.exit(c.guard && c.guard.default === "on" && Object.keys(c).length === 1 ? 0 : 1)
+process.exit(c.guard && c.guard.default === "on" && c.piiGuard && c.piiGuard.default === "on" && Object.keys(c).length === 2 ? 0 : 1)
 ' "$ROOT/.claude-plugin/plugin.json" && ok || bad "userConfig defaults wrong"
 
 step "M3. mod: hooks never touch the network or spawn a process"

@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 import { terminalTools } from '../src/mcp-tools/terminal-tools.js';
-import { MAGIC, isEncryptedBlob } from '../src/encryption/vault.js';
+import { MAGIC_V2, isEncryptedBlob } from '../src/encryption/vault.js';
 
 const SAVED_ENV: Record<string, string | undefined> = {};
 function saveEnv(...names: string[]) {
@@ -94,10 +94,10 @@ describe('terminal-tools encryption-at-rest (ADR-096 Phase 3)', () => {
       process.env.CLAUDE_FLOW_ENCRYPTION_KEY = randomBytes(32).toString('hex');
     });
 
-    it('writes a blob that starts with the RFE1 magic', async () => {
+    it('writes a blob that starts with the RFE2 magic (ADR-547)', async () => {
       await runCreate('encrypted-term');
       const onDisk = readFileSync(getStoreFile(workdir));
-      expect(onDisk.subarray(0, 4)).toEqual(MAGIC);
+      expect(onDisk.subarray(0, 4)).toEqual(MAGIC_V2);
       expect(isEncryptedBlob(onDisk)).toBe(true);
     });
 

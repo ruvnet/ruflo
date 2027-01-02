@@ -17,14 +17,13 @@
 
 import type { Command, CommandResult } from '../types.js';
 import { output } from '../output.js';
+import { disableFunnel } from './funnel.js';
 import {
-  deleteFunnelData,
   funnelStateDir,
   getDisclosure,
   getFunnelId,
   hasConsent,
   readConsents,
-  recordDisclosureDeclined,
   recordDisclosureReenabled,
   resolveFunnelEnabled,
 } from '../funnel/index.js';
@@ -64,13 +63,10 @@ const noticesStatusSub: Command = {
 const noticesOffSub: Command = {
   name: 'off',
   description: 'Turn off statusline notices (persistent, user-level)',
-  action: async (): Promise<CommandResult> => {
-    setUserConfigEnabled(false);
-    recordDisclosureDeclined();
-    deleteFunnelData();
-    output.printSuccess('Notices disabled. Local notice data deleted.');
-    return { success: true };
-  },
+  action: async (): Promise<CommandResult> => disableFunnel(
+    'Notices disabled. Local notice data deleted.',
+    { revokeTelemetry: false, label: 'Notices opt-out incomplete' },
+  ),
 };
 
 const noticesOnSub: Command = {

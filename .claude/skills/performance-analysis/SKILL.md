@@ -401,7 +401,7 @@ jobs:
             --threshold 15 \
             --export bottlenecks.json
       - name: Upload Reports
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: performance-reports
           path: |

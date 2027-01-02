@@ -1,0 +1,4 @@
+{
+  "description": "The business pods mod (the guard on business_pod_*, /pods-mod, the status file) depends on Claude Code's function-hook engine and is unsupported on this host, so its guard does not run here; this plugin's skills are unaffected. See plugins/ruflo-business-pods/hooks/hooks.json for the Claude Code manifest.",
+  "hooks": {}
+}

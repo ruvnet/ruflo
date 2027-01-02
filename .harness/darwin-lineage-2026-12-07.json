@@ -1,0 +1,276 @@
+{
+  "adr": "dream-cycle-2026-12-07",
+  "surface": "intelligence",
+  "hypothesis": "HNSWIndex.searchWithFilters escalation parameters (overFetchFactor0/escalationMult/maxAttempts)",
+  "fitnessWeights": {
+    "quality": 0.35,
+    "successRate": 0.2,
+    "latency": 0.15,
+    "costEfficiency": 0.1,
+    "reproducibility": 0.1,
+    "safety": 0.1
+  },
+  "corpus": {
+    "N": 150,
+    "DIM": 12,
+    "K": 6,
+    "taskCount": 10,
+    "taskIds": [
+      "sparse-6pct-111",
+      "vsparse-2pct-111",
+      "sparse-6pct-222",
+      "vsparse-2pct-222",
+      "sparse-6pct-333",
+      "vsparse-2pct-333",
+      "sparse-6pct-444",
+      "vsparse-2pct-444",
+      "sparse-6pct-555",
+      "vsparse-2pct-555"
+    ]
+  },
+  "shippedDefaults": {
+    "overFetchFactor0": 3,
+    "escalationMult": 4,
+    "maxAttempts": 4
+  },
+  "baselineEval": {
+    "candidate": {
+      "overFetchFactor0": 3,
+      "escalationMult": 4,
+      "maxAttempts": 4
+    },
+    "quality": 0.8333333333333334,
+    "successRate": 1,
+    "latency": 0.9222163600000002,
+    "costEfficiency": 0.6,
+    "reproducibility": 1,
+    "safety": 1,
+    "fitness": 0.8899991206666666,
+    "meanMs": 0.3889,
+    "meanCalls": 3
+  },
+  "lineage": [
+    {
+      "candidate": {
+        "overFetchFactor0": 2,
+        "escalationMult": 4,
+        "maxAttempts": 5
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9231223999999998,
+      "costEfficiency": 0.6,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.8901350266666666,
+      "meanMs": 0.3844,
+      "meanCalls": 3,
+      "generation": 1
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 2,
+        "escalationMult": 6,
+        "maxAttempts": 3
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9289169199999995,
+      "costEfficiency": 0.6,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.8910042046666666,
+      "meanMs": 0.3554,
+      "meanCalls": 3,
+      "generation": 1
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 2,
+        "escalationMult": 2,
+        "maxAttempts": 3
+      },
+      "quality": 0.31666666666666665,
+      "successRate": 1,
+      "latency": 0.9462470799999997,
+      "costEfficiency": 0.6,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.7127703953333333,
+      "meanMs": 0.2688,
+      "meanCalls": 3,
+      "generation": 1
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 4,
+        "escalationMult": 6,
+        "maxAttempts": 4
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9448272400000005,
+      "costEfficiency": 0.7,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9033907526666667,
+      "meanMs": 0.2759,
+      "meanCalls": 2.5,
+      "generation": 1
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 5,
+        "escalationMult": 4,
+        "maxAttempts": 5
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9467217200000008,
+      "costEfficiency": 0.7,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9036749246666668,
+      "meanMs": 0.2664,
+      "meanCalls": 2.5,
+      "generation": 2
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 5,
+        "escalationMult": 4,
+        "maxAttempts": 4
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9482538599999992,
+      "costEfficiency": 0.7,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9039047456666665,
+      "meanMs": 0.2587,
+      "meanCalls": 2.5,
+      "generation": 2
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 4,
+        "escalationMult": 4,
+        "maxAttempts": 3
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9491362600000002,
+      "costEfficiency": 0.6799999999999999,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9020371056666666,
+      "meanMs": 0.2543,
+      "meanCalls": 2.6,
+      "generation": 2
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 4,
+        "escalationMult": 6,
+        "maxAttempts": 3
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9444290999999998,
+      "costEfficiency": 0.7,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9033310316666666,
+      "meanMs": 0.2779,
+      "meanCalls": 2.5,
+      "generation": 2
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 5,
+        "escalationMult": 4,
+        "maxAttempts": 5
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9435610000000005,
+      "costEfficiency": 0.7,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9032008166666666,
+      "meanMs": 0.2822,
+      "meanCalls": 2.5,
+      "generation": 3
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 6,
+        "escalationMult": 6,
+        "maxAttempts": 5
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9567544399999997,
+      "costEfficiency": 0.8,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9151798326666667,
+      "meanMs": 0.2162,
+      "meanCalls": 2,
+      "generation": 3
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 6,
+        "escalationMult": 4,
+        "maxAttempts": 3
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.9478602399999991,
+      "costEfficiency": 0.7,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9038457026666665,
+      "meanMs": 0.2607,
+      "meanCalls": 2.5,
+      "generation": 3
+    },
+    {
+      "candidate": {
+        "overFetchFactor0": 4,
+        "escalationMult": 4,
+        "maxAttempts": 5
+      },
+      "quality": 0.8333333333333334,
+      "successRate": 1,
+      "latency": 0.950977640000001,
+      "costEfficiency": 0.6799999999999999,
+      "reproducibility": 1,
+      "safety": 1,
+      "fitness": 0.9023133126666667,
+      "meanMs": 0.2451,
+      "meanCalls": 2.6,
+      "generation": 3
+    }
+  ],
+  "finalWinner": {
+    "candidate": {
+      "overFetchFactor0": 6,
+      "escalationMult": 6,
+      "maxAttempts": 5
+    },
+    "quality": 0.8333333333333334,
+    "successRate": 1,
+    "latency": 0.9567544399999997,
+    "costEfficiency": 0.8,
+    "reproducibility": 1,
+    "safety": 1,
+    "fitness": 0.9151798326666667,
+    "meanMs": 0.2162,
+    "meanCalls": 2,
+    "generation": 3
+  },
+  "promotionNote": "Evidence only — shipped candidate keeps the reasoned (3,4,4) defaults; Darwin winner is NOT auto-applied (STEP 14 promotion gate, same precedent as 2026-11-18 cache-eviction weight)."
+}

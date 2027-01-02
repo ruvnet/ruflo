@@ -11,6 +11,7 @@
  *   funnel earnings   show accrued and paid revenue-share balance
  *   funnel unenroll   revoke local enrollment (funnel itself stays enabled)
  *   funnel id         print the pseudonymous funnel ID, if one exists
+ *   funnel telemetry  opt in or out of anonymous usage telemetry (on | off | status)
  */
 
 import { execFile } from 'node:child_process';
@@ -30,17 +31,62 @@ import {
   promoEligible,
   readConsents,
   recordDisclosureAccepted,
-  recordDisclosureDeclined,
+  recordDisclosureDeclinedPersisted,
   recordDisclosureReenabled,
   resolveFunnelEnabled,
 } from '../funnel/index.js';
-import { hasConsent, recordConsent } from '../funnel/consent.js';
-import { readStateJson, writeStateJson } from '../funnel/state.js';
+import { hasConsent, recordConsent, recordConsentPersisted } from '../funnel/consent.js';
+import { FUNNEL_DATA_FILES } from '../funnel/events.js';
+import { readStateJson, statePath, writeStateJson } from '../funnel/state.js';
 
-function setUserConfigEnabled(enabled: boolean): void {
+function setUserConfigEnabled(enabled: boolean): boolean {
   const cfg = readStateJson<Record<string, unknown>>('funnel.json') ?? {};
   cfg.enabled = enabled;
-  writeStateJson('funnel.json', cfg);
+  return writeStateJson('funnel.json', cfg);
+}
+
+function remainingFunnelDataFiles(): string[] {
+  return FUNNEL_DATA_FILES.filter((name) => fs.existsSync(statePath(name)));
+}
+
+function addUnique(items: string[], item: string): void {
+  if (!items.includes(item)) items.push(item);
+}
+
+function printOptOutError(unfinished: string[], label = 'Funnel opt-out incomplete'): void {
+  output.printError(
+    `${label}: ${unfinished.join('; ')}. State directory: ${funnelStateDir()}`
+  );
+}
+
+export async function disableFunnel(
+  successMessage: string,
+  options: { revokeTelemetry: boolean; label?: string },
+): Promise<CommandResult> {
+  const unfinished: string[] = [];
+  if (!setUserConfigEnabled(false)) unfinished.push('could not save the disabled setting');
+  if (!recordDisclosureDeclinedPersisted().persisted) {
+    unfinished.push('could not record the disclosure decline');
+  }
+  // "All surfaces" includes opt-in event telemetry: revoke it too.
+  if (options.revokeTelemetry && hasConsent('telemetry')) {
+    const decline = recordConsentPersisted('telemetry', false, 'cli-funnel-disable');
+    if (!decline.persisted && hasConsent('telemetry')) {
+      unfinished.push('could not record the telemetry decline; telemetry consent is still granted');
+    }
+  }
+  const failedDeletes = deleteFunnelData(); // opt-out deletes the pseudonymous ID + local event queue
+  for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
+
+  for (const name of remainingFunnelDataFiles()) {
+    addUnique(unfinished, `could not delete ${name}`);
+  }
+  if (unfinished.length > 0) {
+    printOptOutError(unfinished, options.label);
+    return { success: false, exitCode: 1, data: { partial: true, unfinished } };
+  }
+  output.printSuccess(successMessage);
+  return { success: true };
 }
 
 const statusSub: Command = {
@@ -80,12 +126,59 @@ const statusSub: Command = {
 const disableSub: Command = {
   name: 'disable',
   description: 'Disable all funnel surfaces (user-level, persists across projects)',
-  action: async (): Promise<CommandResult> => {
-    setUserConfigEnabled(false);
-    recordDisclosureDeclined();
-    deleteFunnelData(); // opt-out deletes the pseudonymous ID + local event queue
-    output.printSuccess('Funnel disabled. All promotional surfaces are off; local funnel data deleted.');
-    return { success: true };
+  action: async (): Promise<CommandResult> => disableFunnel(
+    'Funnel disabled. All promotional surfaces are off, no funnel.ruv.io requests are made, and local funnel data is deleted.',
+    { revokeTelemetry: true },
+  ),
+};
+
+// ADR-302 consent domain `telemetry` (ADR-305/309): explicit opt-in to the
+// anonymous funnel event stream. Enrollment never toggles it; only this
+// command does. Off by default.
+const telemetrySub: Command = {
+  name: 'telemetry',
+  description: 'Opt in or out of anonymous usage telemetry: telemetry on | off | status',
+  action: async (ctx: CommandContext): Promise<CommandResult> => {
+    const verb = String(ctx.args[0] ?? 'status').toLowerCase();
+    if (verb === 'on') {
+      recordConsent('telemetry', true, 'cli-funnel-telemetry');
+      const id = getFunnelId();
+      output.printSuccess('Telemetry on. Once per session ruflo sends anonymous funnel events (daily-bucketed, no paths, prompts, code or account data) with a random ID that rotates every 90 days.');
+      output.writeln('Turn it off any time with `ruflo funnel telemetry off`; that also deletes the ID and the local event queue.');
+      return { success: true, data: { telemetry: true, id } };
+    }
+    if (verb === 'off') {
+      const unfinished: string[] = [];
+      if (!recordConsentPersisted('telemetry', false, 'cli-funnel-telemetry').persisted) {
+        if (hasConsent('telemetry')) {
+          unfinished.push('could not record the telemetry decline; telemetry consent is still granted');
+        }
+      }
+      const failedDeletes = deleteFunnelData();
+      for (const name of failedDeletes) unfinished.push(`could not delete ${name}`);
+
+      for (const name of remainingFunnelDataFiles()) {
+        addUnique(unfinished, `could not delete ${name}`);
+      }
+      if (unfinished.length > 0) {
+        printOptOutError(unfinished);
+        return {
+          success: false,
+          exitCode: 1,
+          data: { telemetry: hasConsent('telemetry'), partial: true, unfinished },
+        };
+      }
+      output.printSuccess('Telemetry off. The pseudonymous ID and the local event queue are deleted.');
+      return { success: true, data: { telemetry: false } };
+    }
+    if (verb !== 'status') {
+      output.printError(`Unknown telemetry option "${verb}". Use: on | off | status`);
+      return { success: false, exitCode: 1 };
+    }
+    const on = hasConsent('telemetry');
+    output.writeln(`Telemetry: ${on ? 'on (opted in)' : 'off'}`);
+    output.writeln('Without opting in, ruflo makes one anonymous request per session to fetch tips (release + OS only); `ruflo funnel disable` stops that too.');
+    return { success: true, data: { telemetry: on } };
   },
 };
 
@@ -299,8 +392,23 @@ const unenrollSub: Command = {
   action: async (): Promise<CommandResult> => {
     const hadEnrollment = !!getEnrollment();
     const hadConsent = hasConsent('rev-share-payout');
-    recordConsent('rev-share-payout', false, 'cli-funnel-unenroll');
-    deleteEnrollment();
+    const unfinished: string[] = [];
+    const decline = recordConsentPersisted('rev-share-payout', false, 'cli-funnel-unenroll');
+    if (!decline.persisted && hasConsent('rev-share-payout')) {
+      unfinished.push('could not record the rev-share consent decline; rev-share consent is still granted');
+    }
+    const enrollmentDeleted = deleteEnrollment();
+    if (!enrollmentDeleted && getEnrollment()) {
+      unfinished.push('could not delete funnel-payout.json');
+    }
+    if (unfinished.length > 0) {
+      printOptOutError(unfinished, 'Funnel unenroll incomplete');
+      return {
+        success: false,
+        exitCode: 1,
+        data: { previouslyEnrolled: hadEnrollment, previouslyConsented: hadConsent, partial: true, unfinished },
+      };
+    }
     if (hadEnrollment || hadConsent) {
       output.printSuccess('Unenrolled locally. Funnel messages still render; your install just no longer earns.');
       output.writeln('Note: server-side revocation happens on next contact with funnel.ruv.io — the backend endpoint is not yet live (ADR-317 Phase 1).');
@@ -328,7 +436,7 @@ const idSub: Command = {
 export const funnelCommand: Command = {
   name: 'funnel',
   description: 'Control the Cognitum lifecycle funnel surfaces (tips, enrollment, notices)',
-  subcommands: [statusSub, disableSub, enableSub, acceptSub, openSub, enrollSub, earningsSub, unenrollSub, idSub],
+  subcommands: [statusSub, disableSub, enableSub, acceptSub, openSub, enrollSub, earningsSub, unenrollSub, idSub, telemetrySub],
   examples: [
     { command: 'ruflo funnel status', description: 'Effective state + deciding source' },
     { command: 'ruflo funnel accept', description: 'Skip the 24h grace so rotation starts now' },

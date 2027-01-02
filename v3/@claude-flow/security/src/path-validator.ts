@@ -410,10 +410,12 @@ export class PathValidator {
       };
     }
 
-    // Check for hidden files
-    const pathParts = resolvedPath.split(path.sep);
-    if (!this.config.allowHidden) {
-      for (const part of pathParts) {
+    // Check for hidden files beneath the matched prefix. The prefix itself was
+    // chosen by whoever configured the validator, so a project that lives in a
+    // dot-directory (e.g. ~/.local/share/app) is not rejected wholesale (#5704).
+    // This mirrors the blockedNames check below, which also uses relativePath.
+    if (!this.config.allowHidden && relativePath) {
+      for (const part of relativePath.split(path.sep)) {
         if (part.startsWith('.') && part !== '.' && part !== '..') {
           errors.push('Hidden files/directories are not allowed');
           break;
@@ -543,9 +545,9 @@ export class PathValidator {
       };
     }
 
-    const pathParts = resolvedPath.split(path.sep);
-    if (!this.config.allowHidden) {
-      for (const part of pathParts) {
+    // Hidden check beneath the matched prefix only (#5704), as in validate().
+    if (!this.config.allowHidden && relativePath) {
+      for (const part of relativePath.split(path.sep)) {
         if (part.startsWith('.') && part !== '.' && part !== '..') {
           errors.push('Hidden files/directories are not allowed');
           break;

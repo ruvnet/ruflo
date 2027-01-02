@@ -216,7 +216,7 @@ export class CohereProvider extends BaseProvider {
               }
 
               const model = request.model || this.config.model;
-              const pricing = this.capabilities.pricing[model];
+              const pricing = this.pricingFor(model);
 
               yield {
                 type: 'done',
@@ -354,7 +354,7 @@ export class CohereProvider extends BaseProvider {
 
   private transformResponse(data: CohereResponse, request: LLMRequest): LLMResponse {
     const model = request.model || this.config.model;
-    const pricing = this.capabilities.pricing[model];
+    const pricing = this.pricingFor(model);
 
     const inputTokens = data.meta.billed_units.input_tokens;
     const outputTokens = data.meta.billed_units.output_tokens;

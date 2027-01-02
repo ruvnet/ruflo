@@ -91,7 +91,7 @@ Research principles:
 
 ### Neural Learning
 
-After completing tasks, store successful patterns:
+Only after the user accepts the report, record the outcome. If the user declines, skip the `post-task` command:
 ```bash
 npx @claude-flow/cli@latest hooks post-task --task-id "TASK_ID" --success true --store-results true
 npx @claude-flow/cli@latest memory search --query "TASK_TYPE patterns" --namespace patterns

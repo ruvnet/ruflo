@@ -1,6 +1,9 @@
 import type { PluginOptions, Timer } from 'claude-code'
+import { isWindowsPath, trimTrailing } from './data/paths'
+import { isDockColumns } from './dock-width'
 import { guardOptionsOf, type GuardOptions } from './data/wf-alerts'
 import { sessionOptionsOf, type SessionOptions } from './data/sessions-options'
+import { parseFolders, type Folders } from './data/rure-folders'
 import { convoOptionsOf, type ConvoOptions } from './data/wf-targets'
 
 import { emptyAuto, type AutoState } from './data/automate'
@@ -28,7 +31,7 @@ export type NavStyle = 'auto' | 'icons' | 'brief' | 'full'
 export const NAV_STYLES: readonly NavStyle[] = ['auto', 'icons', 'brief', 'full']
 export const NAV_KEY = 'nav-style'
 
-export type ViewId = 'menu' | 'overview' | 'swarm' | 'workflows' | 'hive' | 'claims' | 'federation' | 'plugins' | 'learning' | 'metaharness' | 'memory' | 'cost' | 'timeline' | 'approvals' | 'events' | 'room' | 'missions' | 'xruv' | 'terminal' | 'skills' | 'agent' | 'secure' | 'perf' | 'automate' | 'neural' | 'vector' | 'evolve' | 'devtools' | 'sandbox' | 'market' | 'settings' | 'themes' | 'whatsnew' | 'adrs'
+export type ViewId = 'menu' | 'overview' | 'swarm' | 'workflows' | 'hive' | 'claims' | 'federation' | 'plugins' | 'learning' | 'metaharness' | 'memory' | 'cost' | 'timeline' | 'approvals' | 'events' | 'room' | 'missions' | 'xruv' | 'terminal' | 'skills' | 'agent' | 'secure' | 'perf' | 'automate' | 'neural' | 'vector' | 'evolve' | 'devtools' | 'sandbox' | 'market' | 'settings' | 'themes' | 'whatsnew' | 'adrs' | 'rure'
 
 /**
  * The views in tab order, each with its hotkey and the inline height it asks for. Digits are the first nine; the three
@@ -72,6 +75,7 @@ export const VIEWS: readonly { id: ViewId; key: string; label: string; short: st
   { id: 'sandbox', key: '', label: 'Sandbox', short: 'Sbx', icon: '🧫', blurb: 'isolated places to try things: tmux sessions, RVF copy-on-write branches, RVM', rows: 40 },
   { id: 'market', key: 'm', label: 'Plugin Catalog', short: 'Cat', icon: '📦', blurb: 'every ruflo plugin, mod and skill: what it ships, install, enable, disable, update, view and use', rows: 50 },
   { id: 'adrs', key: '', label: 'ADRs', short: 'ADR', icon: '📐', blurb: 'your project’s Architecture Decision Records: find, propose, accept and supersede them, attach them to a mission so Claude and the swarm follow what was decided', rows: 44 },
+  { id: 'rure', key: '', label: 'ruRE', short: 'RE', icon: '🔬', blurb: 'static reverse engineering of a file in your project: a JS/Electron app, a native binary, a .NET assembly or EVM bytecode. It parses and never runs the file', rows: 40 },
   { id: 'whatsnew', key: '', label: 'What’s new', short: 'New', icon: '🆕', blurb: 'what changed in your ruflo plugins, newest first: from each plugin’s own CHANGELOG, breaking changes pinned until you dismiss them', rows: 40 },
   { id: 'themes', key: '', label: 'Theme Studio', short: 'Themes', icon: '◈', blurb: 'theme selection, color picker, animated palettes and Claude or Codex theme generator', rows: 50 },
   { id: 'settings', key: 's', label: 'Settings', short: 'Set', icon: '⚙️', blurb: 'simple to advanced settings: plugin options, ruflo config, updates, and the AI terminal’s model and budget, each edited in place', rows: 50 },
@@ -92,7 +96,16 @@ export const viewOf = (word: string): ViewId | null => {
  * `$.store` is the plugin's, not the folder's: the key carries the working directory, so a view chosen in one project
  * never follows the person into another (the ruflo-swarm leak).
  */
-export const storeKeyOf = (cwd: string): string => `ruflo-console/ui:${cwd}`
+export const storeKeyOf = (cwd: string): string => `ruflo-console/ui:${workspaceKeyOf(cwd)}`
+
+/**
+ * The working directory as a store-key part. A POSIX folder is the string itself (today's keys, byte for byte). A Windows folder (drive-lettered
+ * or a share) is one folder however it is spelled, so it is folded: lower case, `/` for `\`, no trailing separator (`c:\users\me\` and
+ * `C:\Users\me` share a key).
+ */
+function workspaceKeyOf(cwd: string): string {
+  return isWindowsPath(cwd) ? trimTrailing(cwd).replace(/\\/g, '/').toLowerCase() : cwd
+}
 
 /** How actions reach the ruflo CLI: each a fixed argv prefix. Only `npx` may download. */
 export const CLI_PREFIXES = {
@@ -106,6 +119,7 @@ export type CliChoice = keyof typeof CLI_PREFIXES
 
 export type Options = GuardOptions & ConvoOptions & SessionOptions & {
   cli: CliChoice
+  sharedMcp: boolean
   /** How often the disk is re-read while the pane or band shows (seconds, 2-60). */
   refreshSeconds: number
   /** The animation's frame cap while the pane is shown and focused (0 turns motion off; at most 12). */
@@ -122,20 +136,22 @@ export type Options = GuardOptions & ConvoOptions & SessionOptions & {
   boot: boolean
   /** ADR-474: keep the Events and Timeline history in `.claude-flow/console/` (events.jsonl, lanes.jsonl). On by default; masked text only. */
   eventsPersist: boolean
+  /** ADR-499: outside folders ruRE may read, alias -> absolute folder. Set only by the person (a plugin option); empty by default. */
+  rureFolders: Folders
+  /** #4861: PII the mission screen finds blocks guidance (on, default) or is only reported (off); a secret always blocks. */ piiGuard: boolean
 }
-
 const num = (value: unknown, fallback: number, lo: number, hi: number): number => {
   const n = typeof value === 'number' ? value : Number(value)
 
   return Number.isFinite(n) ? Math.min(Math.max(Math.round(n), lo), hi) : fallback
 }
 
-/** The options as the settings hold them, each one checked: a value the plugin does not know is its default. */
 export function optionsOf(raw: PluginOptions | undefined): Options {
   const value = (raw ?? {}) as Record<string, unknown>
 
   return {
     cli: typeof value.cli === 'string' && Object.hasOwn(CLI_PREFIXES, value.cli) ? (value.cli as CliChoice) : 'npx-offline',
+    sharedMcp: value.sharedMcp === true || value.sharedMcp === 'true',
     refreshSeconds: num(value.refreshSeconds, 3, 2, 60),
     fps: num(value.fps, 8, 0, 12),
     bar: value.bar === 'on' || value.bar === 'off' ? value.bar : 'auto',
@@ -144,6 +160,8 @@ export function optionsOf(raw: PluginOptions | undefined): Options {
     look: value.look === 'plain' || value.look === 'orbital' ? value.look : 'bbs',
     boot: value.boot !== false,
     eventsPersist: value.eventsPersist !== false && value.eventsPersist !== 'false',
+    rureFolders: parseFolders(value.rureFolders),
+    piiGuard: value.piiGuard !== false && value.piiGuard !== 'false' && value.piiGuard !== 'off',
     ...guardOptionsOf(raw),
     ...convoOptionsOf(raw),
     ...sessionOptionsOf(raw),
@@ -171,10 +189,10 @@ export type TermLine = { kind: 'in' | 'head' | 'out' | 'err' | 'sys' | 'tool' | 
 /** A conversation kept per project: codex's thread id, claude's session id, so a follow-up resumes it. */
 export type TermSessions = { codex?: string; claude?: string }
 
-export const termStoreKeyOf = (cwd: string): string => `ruflo-console/term:${cwd}`
+export const termStoreKeyOf = (cwd: string): string => `ruflo-console/term:${workspaceKeyOf(cwd)}`
 
 /** What an action did: what ran, how it exited, whether the disk shows the change, and anything it printed to show. */
-export type Outcome = { label: string; ok: boolean; verified: 'yes' | 'no' | 'n/a'; detail: string; atMs: number; lines?: string[]; /** A confirm card that nobody answered within PENDING_TTL_MS and was cleared unrun (the Room shows it briefly). */ expired?: boolean }
+export type Outcome = { label: string; ok: boolean; verified: 'yes' | 'no' | 'n/a'; detail: string; atMs: number; lines?: string[]; /** Sent but not answered yet (a slash command waits for the turn to end): Claude's tools say Queued, not Done. */ queued?: boolean; /** A confirm card that nobody answered within PENDING_TTL_MS and was cleared unrun (the Room shows it briefly). */ expired?: boolean }
 
 /** One module seen registering since the console loaded, as the engine's scan named it. */
 export type ModSeen = { name: string; provenance: string; isLoaded: boolean; reason?: string; atMs: number }
@@ -233,8 +251,8 @@ export type State = {
   curveGrewAtMs: number
   /** Kinds of action the person said never to ask about again, with a sample label (saved; Settings forgets them). */
   allowed: Map<string, string>
-  /** The main nav's style, saved across sessions. */
-  nav: NavStyle
+  /** The main nav's style, and (ADR-546) whether a surface that draws Svg gets native vector pictures or the cells: both saved. */
+  nav: NavStyle; desktopArt: 'rich' | 'cells'
   /** Whether to check for a newer published ruflo-console: ask first (the default), update without asking, or never check. Kept in the plugin's store. */
   updates: UpdatesMode
   /** The Toasts setting (ADR-477): which levels draw and which sources are muted. Kept in the plugin's store and mirrored to a file the other plugins read. */
@@ -268,7 +286,7 @@ export type State = {
   sections: Set<string>
   /** What one-shot entry fields hold while typed (cleared on Enter), by field key. */
   fieldText: Map<string, string>
-  /** The dock width asked for (RUFLO_CONSOLE_COLUMNS, 40 to 400); 0 leaves the engine's share. A request: a dragged width wins. */
+  /** The dock width asked for (RUFLO_CONSOLE_COLUMNS, 40 to 400); 0 leaves the engine's share. The person's own choice (/ruflo width) is stored and comes back; this env var wins for the session. */
   dockColumns: number
   pane: { isOpen: boolean; isShown: boolean; isFocused: boolean; columns: number; rows: number; placement: 'dock' | 'inline'; isClosedByPerson: boolean; autoTried: boolean; autoReason: string; /** When the pane last opened: the BBS boot screen plays from here. */ bootAtMs: number; /** When the boot ended: the menu's entry plays from here (0: not yet). */ menuAtMs: number; /** When the page was last switched: its title strikes in from here (0: not since the pane opened). */ viewAtMs: number }
   /** The size of each Raster as last mounted, by key: a blit of any other size is refused, so none is sent. Empty where the surface draws Svg. */
@@ -331,7 +349,7 @@ export type State = {
   /** The Self-Evolution view: the flywheel files as last read, and what its checks answered. */
   evolve: EvolveState
   /** The Dev Tools view: what is typed in its fields (its runs share the lab result panel, ids dt-*). */
-  devtools: { fields: DevFields; /** Whether tmux is on this machine, from a probe when the Sandbox page opens. */ tmux: 'unknown' | 'present' | 'missing' }
+  devtools: { fields: DevFields; /** Whether tmux is on this machine, from a probe when the Sandbox page opens. */ tmux: 'unknown' | 'present' | 'missing'; /** Whether @ruvector/rvagent-wasm is installed, from a probe when Dev Tools opens (ADR-532). */ rvagentWasm: 'unknown' | 'present' | 'missing' }
   timers: Map<string, Timer>
   stats: { renders: number[]; refreshes: number[]; frames: number[] }
   /** The Workflows page: the last read of Claude Code's run folders, the cursor, the inspector tab (wf-state.ts). */
@@ -372,7 +390,7 @@ export function newState(raw: PluginOptions | undefined): State {
     eventFilter: 'all',
     curveGrewAtMs: 0,
     dockColumns: 0,
-    nav: 'auto',
+    nav: 'auto', desktopArt: 'rich',
     updates: 'ask',
     toastPrefs: { mode: 'all', muted: [] },
     toastLog: [],
@@ -415,7 +433,7 @@ export function newState(raw: PluginOptions | undefined): State {
     auto: emptyAuto(),
     vector: emptyVector(),
     evolve: emptyEvolve(),
-    devtools: { fields: emptyFields(), tmux: 'unknown' },
+    devtools: { fields: emptyFields(), tmux: 'unknown', rvagentWasm: 'unknown' },
     timers: new Map(),
     stats: { renders: [], refreshes: [], frames: [] },
     wf: emptyWf(),
@@ -433,16 +451,15 @@ export function push<T>(series: T[], value: T, max = 120): void {
 }
 
 /** What is written to `$.store`: the person's choices only. */
-export type Persisted = { view: ViewId; isClosedByPerson: boolean }
+export type Persisted = { view: ViewId; isClosedByPerson: boolean; /** The dock width the person chose (/ruflo width), 40 to 400; absent for the engine's share. */ dockColumns?: number }
 
 export function restore(state: State, value: unknown): void {
   const held = value !== null && typeof value === 'object' ? (value as Partial<Persisted>) : {}
 
-  if (typeof held.view === 'string' && VIEWS.some(view => view.id === held.view)) {
-    state.view = held.view
-  }
+  if (typeof held.view === 'string' && VIEWS.some(view => view.id === held.view)) state.view = held.view
 
   state.pane.isClosedByPerson = held.isClosedByPerson === true
+  if (state.dockColumns === 0 && isDockColumns(held.dockColumns)) state.dockColumns = held.dockColumns // the env var, read first, wins
 }
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/

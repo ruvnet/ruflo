@@ -21,8 +21,7 @@
 // is hundreds of MCP round-trips. spawnSync over the CLI is materially faster
 // and avoids shell-quoting pitfalls in the ADR titles.
 
-import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { findAdrs, parseAdr } from './lib/parse-adrs.mjs';
 import {
   adrRecordKey,
@@ -33,6 +32,7 @@ import {
   uniqueEdges,
 } from './lib/index-records.mjs';
 import { spawnCliSync } from './lib/ruflo-cli.mjs';
+import { projectRoot } from './lib/project-root.mjs';
 
 // #2781 (Jordi-Izquierdo-DDS): CLI_CORE=1 previously routed writes through
 // `@claude-flow/cli-core@alpha`, whose JsonMemoryBackend lives in a different
@@ -52,22 +52,8 @@ if (process.env.CLI_CORE === '1') {
 
 const ROOT = resolve(process.env.ADR_ROOT || process.cwd());
 
-// ADR_ROOT limits which files are scanned; it is not necessarily the project
-// root from which the memory CLI resolves .swarm/memory.db. Prefer the nearest
-// repository/runtime marker, then a package root for projects without Git.
-function projectRoot(scanRoot) {
-  if (process.env.ADR_DB_ROOT) return resolve(process.env.ADR_DB_ROOT);
-  let dir = scanRoot;
-  let packageRoot;
-  while (true) {
-    if (existsSync(join(dir, '.git')) || existsSync(join(dir, '.swarm'))) return dir;
-    if (!packageRoot && existsSync(join(dir, 'package.json'))) packageRoot = dir;
-    const parent = dirname(dir);
-    if (parent === dir) return packageRoot || scanRoot;
-    dir = parent;
-  }
-}
-
+// ADR_ROOT limits which files are scanned; DB_ROOT is the project that owns
+// the memory (lib/project-root.mjs, #3097).
 const DB_ROOT = projectRoot(ROOT);
 
 function memoryStore(namespace, key, value) {

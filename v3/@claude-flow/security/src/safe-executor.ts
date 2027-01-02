@@ -19,9 +19,11 @@
 
 import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
-import * as path from 'path';
+import { classifyEntry, matchesAllowlist, programName, resolveCommand } from './command-resolver.js';
 
 const execFileAsync = promisify(execFile);
+
+import { readOnlyViolation } from './read-only-policy.js';
 
 export interface ExecutorConfig {
   /**
@@ -65,6 +67,14 @@ export interface ExecutorConfig {
    * Default: false
    */
   allowSudo?: boolean;
+
+  /**
+   * Read-only mode. Every call must match a read-only argument policy
+   * (see read-only-policy.ts), commands without a policy are refused, and
+   * allowCommand() cannot widen the allowlist.
+   * Default: false
+   */
+  readOnly?: boolean;
 }
 
 export interface ExecutionResult {
@@ -166,13 +176,14 @@ export class SafeExecutor {
 
   constructor(config: ExecutorConfig) {
     this.config = {
-      allowedCommands: config.allowedCommands,
+      allowedCommands: [...config.allowedCommands],
       blockedPatterns: config.blockedPatterns ?? DEFAULT_BLOCKED_PATTERNS,
       timeout: config.timeout ?? 30000,
       maxBuffer: config.maxBuffer ?? 10 * 1024 * 1024, // 10MB
       cwd: config.cwd ?? process.cwd(),
       env: config.env ?? process.env,
       allowSudo: config.allowSudo ?? false,
+      readOnly: config.readOnly ?? false,
     };
 
     // Compile blocked patterns for performance
@@ -201,9 +212,15 @@ export class SafeExecutor {
       );
     }
 
+    // Entries must be bare names or absolute paths; a relative path would
+    // name a different file depending on the working directory.
+    for (const entry of this.config.allowedCommands) {
+      this.assertValidEntry(entry);
+    }
+
     // Check for dangerous commands in allowlist
     const dangerousAllowed = this.config.allowedCommands.filter(
-      cmd => DANGEROUS_COMMANDS.includes(path.basename(cmd))
+      cmd => DANGEROUS_COMMANDS.includes(programName(cmd))
     );
 
     if (dangerousAllowed.length > 0) {
@@ -221,15 +238,9 @@ export class SafeExecutor {
    * @throws SafeExecutorError if command is not allowed
    */
   private validateCommand(command: string): void {
-    const basename = path.basename(command);
-
-    // Check if command is allowed
-    const isAllowed = this.config.allowedCommands.some(allowed => {
-      const allowedBasename = path.basename(allowed);
-      return command === allowed || basename === allowedBasename;
-    });
-
-    if (!isAllowed) {
+    // Bare names match bare entries; paths match only identical absolute
+    // entries. A path is never accepted on the strength of its basename.
+    if (!matchesAllowlist(command, this.config.allowedCommands)) {
       throw new SafeExecutorError(
         `Command not in allowlist: ${command}`,
         'COMMAND_NOT_ALLOWED',
@@ -238,11 +249,43 @@ export class SafeExecutor {
     }
 
     // Check for sudo
-    if (!this.config.allowSudo && (command === 'sudo' || basename === 'sudo')) {
+    if (!this.config.allowSudo && programName(command) === 'sudo') {
       throw new SafeExecutorError(
         'Sudo commands are not allowed',
         'SUDO_NOT_ALLOWED',
         command
+      );
+    }
+  }
+
+  /**
+   * Resolves an allowlisted command to the absolute file to run, using only
+   * trusted PATH entries (absolute, outside the working directory). Running
+   * the resolved path stops the OS from searching the working directory or
+   * a project-controlled PATH entry itself.
+   */
+  private resolveExecutable(command: string, args: string[]): string {
+    const resolved = resolveCommand(command, {
+      cwd: this.config.cwd,
+      env: this.config.env,
+    });
+    if (!resolved) {
+      throw new SafeExecutorError(
+        `Command not found in trusted PATH: ${command}`,
+        'COMMAND_NOT_FOUND',
+        command,
+        args
+      );
+    }
+    return resolved;
+  }
+
+  private assertValidEntry(entry: string): void {
+    if (classifyEntry(entry) === 'invalid') {
+      throw new SafeExecutorError(
+        `Allowlist entries must be a bare command name or an absolute path: ${entry}`,
+        'INVALID_ALLOWLIST_ENTRY',
+        entry
       );
     }
   }
@@ -290,6 +333,19 @@ export class SafeExecutor {
   }
 
   /**
+   * In read-only mode, refuses any call that is not on the read-only policy.
+   *
+   * @throws SafeExecutorError with code READ_ONLY_VIOLATION
+   */
+  private validateReadOnly(command: string, args: string[]): void {
+    if (!this.config.readOnly) return;
+    const reason = readOnlyViolation(programName(command), args);
+    if (reason !== null) {
+      throw new SafeExecutorError(reason, 'READ_ONLY_VIOLATION', command, args);
+    }
+  }
+
+  /**
    * Sanitizes a single argument.
    *
    * @param arg - Argument to sanitize
@@ -321,10 +377,13 @@ export class SafeExecutor {
 
     // Validate arguments
     this.validateArguments(args);
+    this.validateReadOnly(command, args);
+
+    const executable = this.resolveExecutable(command, args);
 
     try {
       // Execute command WITHOUT shell
-      const { stdout, stderr } = await execFileAsync(command, args, {
+      const { stdout, stderr } = await execFileAsync(executable, args, {
         cwd: this.config.cwd,
         env: this.config.env,
         timeout: this.config.timeout,
@@ -388,9 +447,12 @@ export class SafeExecutor {
 
     // Validate arguments
     this.validateArguments(args);
+    this.validateReadOnly(command, args);
+
+    const executable = this.resolveExecutable(command, args);
 
     // Spawn process WITHOUT shell
-    const childProcess = spawn(command, args, {
+    const childProcess = spawn(executable, args, {
       cwd: this.config.cwd,
       env: this.config.env,
       timeout: this.config.timeout,
@@ -445,9 +507,17 @@ export class SafeExecutor {
    * @param command - Command to add
    */
   allowCommand(command: string): void {
-    const basename = path.basename(command);
+    if (this.config.readOnly) {
+      throw new SafeExecutorError(
+        `Cannot widen the allowlist of a read-only executor: ${command}`,
+        'READ_ONLY_VIOLATION',
+        command
+      );
+    }
 
-    if (DANGEROUS_COMMANDS.includes(basename)) {
+    this.assertValidEntry(command);
+
+    if (DANGEROUS_COMMANDS.includes(programName(command))) {
       throw new SafeExecutorError(
         `Cannot allow dangerous command: ${command}`,
         'DANGEROUS_COMMAND'
@@ -466,11 +536,7 @@ export class SafeExecutor {
    * @returns True if command is allowed
    */
   isCommandAllowed(command: string): boolean {
-    const basename = path.basename(command);
-    return this.config.allowedCommands.some(allowed => {
-      const allowedBasename = path.basename(allowed);
-      return command === allowed || basename === allowedBasename;
-    });
+    return matchesAllowlist(command, this.config.allowedCommands);
   }
 
   /**
@@ -524,11 +590,16 @@ export function createCliExecutor(): SafeExecutor {
 
 /**
  * Factory function to create a read-only executor.
- * Only allows commands that read without modifying.
+ * Only allows commands that read without modifying: each call must match the
+ * argument policy in read-only-policy.ts (e.g. `find` without -delete/-exec,
+ * `git` read subcommands only), and the allowlist cannot be widened.
  *
+ * @param options - Optional working directory and environment
  * @returns Configured SafeExecutor for read operations
  */
-export function createReadOnlyExecutor(): SafeExecutor {
+export function createReadOnlyExecutor(
+  options: Pick<ExecutorConfig, 'cwd' | 'env'> = {},
+): SafeExecutor {
   return new SafeExecutor({
     allowedCommands: [
       'git',
@@ -542,5 +613,8 @@ export function createReadOnlyExecutor(): SafeExecutor {
       'echo',
     ],
     timeout: 10000,
+    readOnly: true,
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
   });
 }

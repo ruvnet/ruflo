@@ -65,7 +65,7 @@ export function resultRows(ctx: Ctx, prefixes: readonly string[]): RenderElement
     return [frameResult(ctx, rows, running !== null ? 'run' : 'idle')]
   }
 
-  rows.push(text(ctx, ` ${result.label}`, { bold: true, color: result.ok ? THEME.ok : THEME.bad }))
+  rows.push(text(ctx, ` ${result.label}`, { weight: 'semibold', color: result.ok ? THEME.ok : THEME.bad }))
   if (result.note !== undefined) rows.push(text(ctx, ` ${result.note}`, { color: /money|models/i.test(result.note) ? THEME.bad : THEME.warn }))
 
   const top = Math.max(0, Math.min(state.select.item, result.lines.length - RESULT_ROWS))
@@ -111,7 +111,7 @@ function workerRows(ctx: Ctx): RenderElement[] {
       borderColor: lit.color,
       key: `worker-${name}`,
       children: [
-        ctx.kit.Text({ bold: true, color: lit.color, wrap: 'truncate-end', children: clip(`${lit.glyph} ${name.toUpperCase()}`, width - 2) }),
+        ctx.kit.Text({ weight: 'semibold', color: lit.color, wrap: 'truncate-end', children: clip(`${lit.glyph} ${name.toUpperCase()}`, width - 2) }),
         ctx.kit.Text({ color: THEME.info, wrap: 'truncate-end', children: clip(WORKER_ABOUT[name], width - 2) }),
         ctx.kit.Text({ dimColor: true, wrap: 'truncate-end', children: clip(`${lit.line}${record?.lastRunMs !== undefined ? ` · ${ago(record.lastRunMs, nowMs)}` : ''}`, width - 2) }),
         ctx.kit.Button({ key: `run-auto-worker-${name}`, label: '▸ run', plain: true, onPress: () => void ctx.act.run(`auto-worker-${name}`) }),
@@ -141,12 +141,12 @@ function taskCard(ctx: Ctx, task: TaskRecord, width: number): RenderElement {
     flexDirection: 'column',
     key: `task-${task.id}`,
     children: [
-      ctx.kit.Text({ bold: true, color: THEME.head, wrap: 'truncate-end', children: clip(`${task.type} · ${task.status}`, width - 2) }),
+      ctx.kit.Text({ weight: 'semibold', color: THEME.head, wrap: 'truncate-end', children: clip(`${task.type} · ${task.status}`, width - 2) }),
       ctx.kit.Text({ color: THEME.info, wrap: 'truncate-end', children: clip(task.description || task.id, width - 2) }),
       ...(task.assignedTo.length > 0 ? [ctx.kit.Text({ dimColor: true, wrap: 'truncate-end', children: clip(`→ ${task.assignedTo.join(', ')}`, width - 2) })] : []),
       ctx.kit.Box({
         flexDirection: 'row',
-        children: taskVerbs(task.status).map(verb => ctx.kit.Button({ key: `run-auto-task-${verb}-${task.id}`, label: `▸ ${verb === 'assign' ? `→${clip(agent?.name ?? agent?.type ?? 'agent', 10)}` : verb} `, plain: true, dimColor: verb === 'assign' && agent === null, onPress: () => void ctx.act.run(`auto-task-${verb}-${task.id}`) })),
+        children: (ctx.state.options.sharedMcp ? ['status', ...taskVerbs(task.status)] : taskVerbs(task.status)).map(verb => ctx.kit.Button({ key: `run-auto-task-${verb}-${task.id}`, label: `▸ ${verb === 'assign' ? `→${clip(agent?.name ?? agent?.type ?? 'agent', 10)}` : verb} `, plain: true, dimColor: verb === 'assign' && agent === null, onPress: () => void ctx.act.run(`auto-task-${verb}-${task.id}`) })),
       }),
     ],
   })
@@ -158,9 +158,9 @@ function kanbanRows(ctx: Ctx): RenderElement[] {
   const agent = selection(ctx.state).agent
   const width = Math.max(16, Math.floor((ctx.columns - 2) / 3))
   const lanes = (['pending', 'running', 'done'] as const).map(lane => ({ lane, tasks: tasks.filter(task => laneOf(task.status) === lane) }))
-  const rows: RenderElement[] = [rule(ctx, 'Tasks', `${lanes.map(lane => `${lane.tasks.length} ${lane.lane}`).join(' · ')} · tasks/store.json`)]
+  const rows: RenderElement[] = [rule(ctx, 'Tasks', `${lanes.map(lane => `${lane.tasks.length} ${lane.lane}`).join(' · ')} · ${ctx.state.options.sharedMcp ? 'Ruflo MCP' : 'tasks/store.json'}`)]
 
-  rows.push(row(ctx, [text(ctx, ` assign goes to: ${agent === null ? 'no agent on disk (spawn one in Swarm)' : `${agent.name ?? agent.type} (${agent.status}) `}`, { color: THEME.info }), ...(agent !== null ? [button(ctx, 'task-agent-next', 'next agent', ctx.act.agentNext, { hotkey: 'a' })] : [])], 'task-agent'))
+  rows.push(row(ctx, [text(ctx, ` assign goes to: ${agent === null ? (ctx.state.options.sharedMcp ? 'no shared agent selected' : 'no agent on disk (spawn one in Swarm)') : `${agent.name ?? agent.type} (${agent.status}) `}`, { color: THEME.info }), ...(agent !== null ? [button(ctx, 'task-agent-next', 'next agent', ctx.act.agentNext, { hotkey: 'a' })] : [])], 'task-agent'))
   rows.push(
     ctx.kit.Box({
       flexDirection: 'row',
@@ -174,7 +174,7 @@ function kanbanRows(ctx: Ctx): RenderElement[] {
           borderColor: lane === 'running' ? THEME.warn : lane === 'done' ? THEME.ok : THEME.info,
           key: `lane-${lane}`,
           children: [
-            ctx.kit.Text({ bold: true, color: THEME.head, children: `${lane.toUpperCase()} (${list.length})` }),
+            ctx.kit.Text({ weight: 'semibold', color: THEME.head, children: `${lane.toUpperCase()} (${list.length})` }),
             ...(list.length === 0 ? [ctx.kit.Text({ dimColor: true, children: '(none)' })] : list.slice(0, 6).map(task => taskCard(ctx, task, width))),
             ...(list.length > 6 ? [ctx.kit.Text({ dimColor: true, children: `+${list.length - 6} more` })] : []),
           ],
@@ -192,7 +192,7 @@ const STATUS_COLOR = (status: string): string => (status === 'running' ? THEME.w
 
 function workflowRows(ctx: Ctx): RenderElement[] {
   const { workflows, templates } = ctx.state.auto
-  const rows: RenderElement[] = [rule(ctx, 'Workflows', workflows === null ? 'not listed yet' : `${workflows.length} listed · workflows/store.json`)]
+  const rows: RenderElement[] = [rule(ctx, 'Workflows', workflows === null ? 'not listed yet' : `${workflows.length} listed · ${ctx.state.options.sharedMcp ? 'Ruflo MCP' : 'workflows/store.json'}`)]
 
   rows.push(strip(ctx, 'wf-strip', [{ id: 'auto-wf-list', label: 'list', cost: 'read' }, { id: 'auto-wf-templates', label: 'templates', cost: 'read' }]))
   if (workflows === null) rows.push(text(ctx, ' ▸ list reads them (workflow_list): each row then gets status, run ($$), pause, resume, cancel', { dimColor: true }))
@@ -202,7 +202,7 @@ function workflowRows(ctx: Ctx): RenderElement[] {
       row(
         ctx,
         [
-          ctx.kit.Text({ bold: true, color: THEME.head, children: clip(` ${workflow.name} `, 28).padEnd(28, '.') }),
+          ctx.kit.Text({ weight: 'semibold', color: THEME.head, children: clip(` ${workflow.name} `, 28).padEnd(28, '.') }),
           ctx.kit.Text({ color: STATUS_COLOR(workflow.status), children: ` ${workflow.status} · ${workflow.steps} step${workflow.steps === 1 ? '' : 's'} ` }),
           ...workflowVerbs(workflow.status).map(verb => ctx.kit.Button({ key: `run-auto-wf-${verb}-${workflow.id}`, label: ` ▸ ${verb === 'run' ? 'run $$' : verb}`, plain: true, dimColor: verb !== 'run', onPress: () => void ctx.act.run(`auto-wf-${verb}-${workflow.id}`) })),
         ],
@@ -216,7 +216,8 @@ function workflowRows(ctx: Ctx): RenderElement[] {
   }
 
   rows.push(field(ctx, 'auto-wf-new', 'new workflow', 'the prompt for its one task step, for the agent picked on the board'))
-  rows.push(field(ctx, 'auto-wf-validate', 'validate', 'a workflow file in the project, e.g. workflows/build.json', 'check'))
+  if (ctx.state.options.sharedMcp) rows.push(text(ctx, 'unsupported · workflow_validate requires a file on the MCP server', { dimColor: true }))
+  else rows.push(field(ctx, 'auto-wf-validate', 'validate', 'a workflow file in the project, e.g. workflows/build.json', 'check'))
 
   return rows
 }
@@ -239,7 +240,7 @@ function autopilotRows(ctx: Ctx): RenderElement[] {
 
 function sessionRows(ctx: Ctx): RenderElement[] {
   const sessions = ctx.state.auto.sessions
-  const rows: RenderElement[] = [rule(ctx, 'Sessions', sessions === null ? 'not listed yet' : `${sessions.length} saved`)]
+  const rows: RenderElement[] = [rule(ctx, ctx.state.options.sharedMcp ? 'Local Ruflo session files' : 'Sessions', sessions === null ? 'not listed yet' : `${sessions.length} saved`)]
 
   rows.push(strip(ctx, 'ses-strip', [{ id: 'auto-ses-list', label: 'list', cost: 'read' }, { id: 'auto-ses-current', label: 'current', cost: 'read' }]))
 
@@ -248,7 +249,7 @@ function sessionRows(ctx: Ctx): RenderElement[] {
       row(
         ctx,
         [
-          ctx.kit.Text({ bold: true, color: THEME.head, children: clip(` ${session.name} `, 30).padEnd(30, '.') }),
+          ctx.kit.Text({ weight: 'semibold', color: THEME.head, children: clip(` ${session.name} `, 30).padEnd(30, '.') }),
           ctx.kit.Text({ color: THEME.info, children: ` ${session.savedAtMs !== undefined ? ago(session.savedAtMs, ctx.nowMs) : 'n/a'} ` }),
           ...(['restore', 'export', 'delete'] as const).map(verb => ctx.kit.Button({ key: `run-auto-ses-${verb}-${session.id}`, label: ` ▸ ${verb}`, plain: true, dimColor: verb !== 'export', onPress: () => void ctx.act.run(`auto-ses-${verb}-${session.id}`) })),
         ],

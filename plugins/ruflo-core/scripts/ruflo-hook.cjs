@@ -239,6 +239,24 @@ function resolveNpmShim(shimPath) {
 }
 
 /**
+ * Android/Termux: a bin shim whose shebang is `#!/usr/bin/env node` fails to
+ * exec when termux-exec is not active (there is no /usr/bin/env), and npm .bin
+ * symlinks can lack an execute bit. Launch JS entrypoints with the current
+ * node binary instead.
+ */
+function resolveNodeScript(file) {
+  try {
+    const real = fs.realpathSync(file);
+    const ext = path.extname(real).toLowerCase();
+    if (['.js', '.mjs', '.cjs'].includes(ext)) return real;
+    const first = fs.readFileSync(real, 'utf8').split('\n', 1)[0];
+    return /^#!.*\bnode\b/.test(first) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Decide how to run `bin` without a shell. Returns {command, args}, or null
  * when no shell-free invocation could be identified (Windows shim that is
  * not an npm package entry) — the caller then falls back to the escaped
@@ -249,6 +267,10 @@ function resolveInvocation(bin, binArgs, options = {}) {
   const platform = options.platform || process.platform;
   const commandPath = resolveCommandPath(bin, env, platform);
   if (!commandPath) return null;
+  if (platform === 'android') {
+    const script = resolveNodeScript(commandPath);
+    if (script) return { command: process.execPath, args: [script, ...binArgs] };
+  }
   if (platform === 'win32' && /\.(?:cmd|bat|ps1)$/i.test(commandPath)) {
     const npmBin = resolveNpmShim(commandPath);
     return npmBin ? { command: npmBin.command, args: [...npmBin.args, ...binArgs] } : null;
@@ -437,25 +459,46 @@ function invokeCli(hookSubcommand, hookArgs, stdinData) {
   }
 }
 
-/** Read all of stdin synchronously. Returns '' on any failure (best effort). */
-function readStdinRaw() {
+/**
+ * Read all of stdin synchronously. Returns '' on any failure (best effort).
+ * One streaming decoder for the whole event (#5473): decoding each read on
+ * its own turned a character split across reads into replacement characters
+ * that still parsed as JSON, so post-edit recorded a corrupted path. Fatal
+ * decoding makes malformed or truncated input return '' instead, and a read
+ * error discards the partial event rather than acting on it.
+ *
+ * Two read errors are not failures. On Windows, reading a closed pipe throws
+ * EOF at the end of input, so EOF ends the read like a 0-byte read does.
+ * A non-blocking stdin throws EAGAIN while the host is still writing; wait
+ * briefly and read again (bounded, about 2 s in total).
+ */
+function readStdinRaw(readSync = fs.readSync, sleepMs = sleepSync) {
   try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const chunk = Buffer.alloc(64 * 1024);
     let buf = '';
-    let bytesRead;
-    while (true) {
+    let waits = 0;
+    for (;;) {
+      let bytesRead;
       try {
-        bytesRead = fs.readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
-        if (bytesRead === 0) break;
-        buf += chunk.slice(0, bytesRead).toString('utf8');
-      } catch {
-        break;
+        bytesRead = readSync(0 /* STDIN_FILENO */, chunk, 0, chunk.length, null);
+      } catch (err) {
+        const code = err && err.code;
+        if (code === 'EOF') break;
+        if (code === 'EAGAIN' && waits < 200) { waits++; sleepMs(10); continue; }
+        throw err;
       }
+      if (bytesRead === 0) break;
+      buf += decoder.decode(chunk.subarray(0, bytesRead), { stream: true });
     }
-    return buf;
+    return buf + decoder.decode();
   } catch {
     return '';
   }
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** Parse stdinData as JSON, returning {} on any parse failure. */
@@ -522,6 +565,112 @@ function isCodexPluginHost(event) {
 }
 
 /**
+ * Google Antigravity CLI (`agy`). Its hooks.json events are not Claude Code
+ * shaped: a tool call arrives as `toolCall: {id, name, args}` with the
+ * built-in tool names (`run_command`, `write_file`, ...) and PascalCase args
+ * (`CommandLine`, `Path`), the output as `result`, the session as
+ * `conversationId`. agy sets ANTIGRAVITY_CONVERSATION_ID for every hook it
+ * runs; plugin hooks also get PLUGIN_ROOT/PLUGIN_DATA (not CLAUDE_PLUGIN_ROOT)
+ * and run with the plugin's own folder as cwd. Verified on agy 1.5.25.
+ */
+function isAntigravityHost(event, env = process.env) {
+  if (envValue(env, 'ANTIGRAVITY_CONVERSATION_ID')) return true;
+  return !!(event && typeof event === 'object' && event.toolCall && typeof event.toolCall === 'object' &&
+    typeof event.conversationId === 'string' && typeof event.hookEventName === 'string');
+}
+
+/** File-path argument names agy's file tools use. */
+const ANTIGRAVITY_PATH_ARGS = ['Path', 'TargetFile', 'AbsolutePath', 'FilePath', 'File'];
+
+/**
+ * Map an agy hook event onto the Claude Code fields the rest of this shim
+ * reads (tool_input.command / file_path, tool_response.exit_code, session_id).
+ * A failed tool becomes PostToolUseFailure, which agy has no separate event for.
+ */
+function normalizeAntigravityEvent(event) {
+  const call = event?.toolCall && typeof event.toolCall === 'object' ? event.toolCall : {};
+  const args = call.args && typeof call.args === 'object' ? call.args : {};
+  const toolInput = {};
+  if (typeof args.CommandLine === 'string') toolInput.command = args.CommandLine;
+  const filePath = ANTIGRAVITY_PATH_ARGS.map((k) => args[k]).find((v) => typeof v === 'string' && v);
+  if (filePath) toolInput.file_path = filePath;
+  const result = typeof event?.result === 'string' ? event.result : '';
+  const error = typeof event?.error === 'string' ? event.error : '';
+  const exitMatch = /Command exited with code (-?\d+)/.exec(result);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : (error ? 1 : 0);
+  let hookEventName = event?.hookEventName;
+  if (hookEventName === 'PostToolUse' && (error || exitCode !== 0)) hookEventName = 'PostToolUseFailure';
+  const workspace = Array.isArray(event?.workspacePaths) ? event.workspacePaths.find((p) => typeof p === 'string') : undefined;
+  return {
+    hook_event_name: hookEventName,
+    session_id: event?.conversationId,
+    ...(call.id ? { tool_use_id: call.id } : {}),
+    ...(call.name ? { tool_name: call.name } : {}),
+    tool_input: toolInput,
+    tool_response: { exit_code: exitCode },
+    ...(error ? { error: /^Exit code \d/.test(error) ? error : `Exit code ${exitCode || 1}: ${error}` } : {}),
+    ...(workspace ? { cwd: workspace } : {}),
+    host: 'antigravity',
+  };
+}
+
+/**
+ * Command Code host. Hook payloads are close to Claude Code's but use
+ * `tool_display_name` (SHELL / READ / WRITE / EDIT) and canonical tool names
+ * (`shell_command`, `read_file`, `write_file`, `edit_file`), a string
+ * `tool_response`, and every hook process gets COMMANDCODE_PROJECT_DIR /
+ * COMMANDCODE_SESSION_ID / COMMANDCODE_HOOK_EVENT. Tool inputs already carry
+ * `command` / `file_path`. Output JSON follows Command Code's own schema: for
+ * PreToolUse, empty stdout is "no opinion" (allow) — the Cursor-shaped
+ * `{"permission":"allow"}` would only trigger a schema warning.
+ */
+function isCommandCodeHost(event, env = process.env) {
+  if (event && typeof event === 'object' && typeof event.tool_display_name === 'string') {
+    return ['SHELL', 'READ', 'WRITE', 'EDIT'].includes(event.tool_display_name);
+  }
+  if (!envValue(env, 'COMMANDCODE_HOOK_EVENT')) return false;
+  // Antigravity and Codex payloads have their own shapes (and env markers);
+  // do not claim them even when a COMMANDCODE_* variable leaks into the env.
+  return !(event && typeof event === 'object' && (event.toolCall || event.turn_id));
+}
+
+/**
+ * Map a Command Code hook event onto the Claude Code fields the rest of this
+ * shim reads (tool_input.command / file_path, tool_response.exit_code,
+ * session_id). Command Code sends tool output as a string with no exit code —
+ * telemetry is best-effort, so a string output counts as success.
+ */
+function normalizeCommandCodeEvent(event, env = process.env) {
+  const input = event && typeof event === 'object' ? event : {};
+  const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const toolName = typeof input.tool_name === 'string' ? input.tool_name : '';
+  const canonicalTool = toolName === 'shell_command' ? 'Bash'
+    : toolName === 'write_file' ? 'Write'
+    : toolName === 'edit_file' ? 'Edit'
+    : toolName === 'read_file' ? 'Read'
+    : toolName;
+  const rawResponse = input.tool_response;
+  const toolResponse = rawResponse && typeof rawResponse === 'object' && !Array.isArray(rawResponse)
+    ? rawResponse
+    : { exit_code: 0 };
+  const projectDir = envValue(env, 'COMMANDCODE_PROJECT_DIR') || envValue(env, 'COMMANDCODE_CWD');
+  const sessionId = input.session_id || envValue(env, 'COMMANDCODE_SESSION_ID');
+  const hookEventName = input.hook_event_name || envValue(env, 'COMMANDCODE_HOOK_EVENT');
+  return {
+    ...(hookEventName ? { hook_event_name: hookEventName } : {}),
+    ...(sessionId ? { session_id: sessionId } : {}),
+    ...(typeof input.tool_use_id === 'string' ? { tool_use_id: input.tool_use_id } : {}),
+    ...(canonicalTool ? { tool_name: canonicalTool } : {}),
+    tool_input: toolInput,
+    tool_response: toolResponse,
+    ...(input.transcript_path ? { transcript_path: input.transcript_path } : {}),
+    ...(projectDir ? { cwd: projectDir } : {}),
+    ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+    host: 'commandcode',
+  };
+}
+
+/**
  * PreCompact guidance text — matches the bash `echo` lines verbatim.
  * Not a CLI call at all; pure stdout guidance for the transcript/context.
  */
@@ -565,6 +714,59 @@ function commandRecordingOff(env = process.env) {
     .some((v) => v !== undefined && off.has(String(v).trim().toLowerCase()));
 }
 
+/**
+ * #5469: Codex apply_patch events carry only tool_input.command (the patch
+ * text) and no file_path/path, so post-edit used to exit without recording
+ * anything. Recover the affected files from the patch file headers. The
+ * command text is data only: it is never executed, and body lines are never
+ * interpreted (an added line starting "+*** Add File:" is content, not a
+ * header). Parsing is all-or-nothing: a patch that does not match the
+ * grammar (Begin/End envelope, Add/Update/Delete File headers, a Move to
+ * directly after its Update File) yields no files, so a malformed or
+ * unrelated command records nothing instead of a guessed edit. A move
+ * records the destination, where the file now is. Duplicates collapse to
+ * one entry, in patch order.
+ */
+function applyPatchFiles(command) {
+  if (typeof command !== 'string') return [];
+  const lines = command.split(/\r?\n/);
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start].trim() === '') start++;
+  while (end > start && lines[end - 1].trim() === '') end--;
+  if (lines[start] !== '*** Begin Patch' || lines[end - 1] !== '*** End Patch') return [];
+  const files = [];
+  let section = null;
+  let movePending = false;
+  for (const line of lines.slice(start + 1, end - 1)) {
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
+    if (header) {
+      const file = header[2].trim();
+      if (!file || /[\u0000-\u001f\u007f]/.test(file)) return [];
+      section = header[1].toLowerCase();
+      movePending = section === 'update';
+      files.push(file);
+      continue;
+    }
+    if (line.startsWith('*** Move to:')) {
+      const file = line.slice('*** Move to:'.length).trim();
+      if (!movePending || !file || /[\u0000-\u001f\u007f]/.test(file)) return [];
+      files[files.length - 1] = file;
+      movePending = false;
+      continue;
+    }
+    if (line === '*** End of File') {
+      if (section !== 'update') return [];
+      movePending = false;
+      continue;
+    }
+    if (line.startsWith('***')) return []; // unknown or malformed header
+    if (!section && line.trim() !== '') return []; // content before the first file
+    movePending = false;
+  }
+  return [...new Set(files)];
+}
+
 function main() {
   const [subcommand] = process.argv.slice(2);
   if (!subcommand) done(); // no subcommand — no-op, same as bash version
@@ -589,8 +791,24 @@ function main() {
     done();
   }
 
-  const stdinData = readStdinRaw();
-  const event = parseEventJson(stdinData);
+  let stdinData = readStdinRaw();
+  let event = parseEventJson(stdinData);
+  const antigravity = isAntigravityHost(event);
+  const commandcode = !antigravity && isCommandCodeHost(event);
+  if (antigravity) {
+    event = normalizeAntigravityEvent(event);
+    stdinData = JSON.stringify(event);
+    // agy runs plugin hooks inside the plugin folder; the project is the
+    // event's workspace (projectCwd() still checks it is an absolute dir).
+    if (!envValue(process.env, 'CLAUDE_PROJECT_DIR') && event.cwd) process.env.CLAUDE_PROJECT_DIR = event.cwd;
+  } else if (commandcode) {
+    event = normalizeCommandCodeEvent(event);
+    stdinData = JSON.stringify(event);
+    if (!envValue(process.env, 'CLAUDE_PROJECT_DIR')) {
+      const projectDir = envValue(process.env, 'COMMANDCODE_PROJECT_DIR') || envValue(process.env, 'COMMANDCODE_CWD');
+      if (projectDir && path.isAbsolute(projectDir)) process.env.CLAUDE_PROJECT_DIR = projectDir;
+    }
+  }
 
   if ((subcommand === 'post-edit' || subcommand === 'session-end') &&
       !claimSideEffectEvent(subcommand, stdinData, event)) {
@@ -617,13 +835,15 @@ function main() {
     done();
   }
   if (subcommand === 'post-edit') {
-    const file = event?.tool_input?.file_path ?? event?.tool_input?.path;
-    if (!file) done(); // bash version: `[ -z "$FILE" ] && exit 0`
+    const explicit = event?.tool_input?.file_path ?? event?.tool_input?.path;
+    // An explicit path keeps the old behaviour exactly. Without one, a Codex
+    // apply_patch event still names its files in the patch headers (#5469);
+    // anything else (no path, no well-formed patch) stays a no-op.
+    const files = explicit ? [String(explicit)] : applyPatchFiles(event?.tool_input?.command);
+    if (!files.length) done(); // bash version: `[ -z "$FILE" ] && exit 0`
     // Documented flags: -f <file> -s <success>. A failed edit (PostToolUseFailure) records success=false.
-    const editArgs = event?.hook_event_name === 'PostToolUseFailure'
-      ? ['-f', String(file), '-s', 'false']
-      : ['-f', String(file), '-s', 'true'];
-    invokeCli('post-edit', editArgs, stdinData);
+    const success = event?.hook_event_name === 'PostToolUseFailure' ? 'false' : 'true';
+    for (const file of files) invokeCli('post-edit', ['-f', file, '-s', success], stdinData);
     done();
   }
 
@@ -631,7 +851,10 @@ function main() {
   // Codex unconditional allow is exit 0 with empty stdout (#2816).
   if (subcommand === 'modify-bash' || subcommand === 'modify-file') {
     invokeCli(subcommand, [], stdinData);
-    if (!isCodexPluginHost(event)) {
+    // agy reads `{"decision": ...}`; empty stdout is its "no opinion" allow.
+    // Command Code and Codex also read empty stdout as allow; only Cursor and
+    // Claude Code want the Cursor-shaped permission verdict.
+    if (!antigravity && !commandcode && !isCodexPluginHost(event)) {
       process.stdout.write('{"permission":"allow"}');
     }
     done();
@@ -654,4 +877,4 @@ if (process.env.RUFLO_HOOK_UNIT_TEST !== '1') {
   main();
 }
 
-module.exports = { acquireSlot, backgroundEnabled, commandRecordingOff, escapeCmdArg, projectCwd, invokeHook, npxPrefix, resolveCommandPath, resolveInvocation, resolveNpmShim };
+module.exports = { acquireSlot, applyPatchFiles, backgroundEnabled, commandRecordingOff, escapeCmdArg, isAntigravityHost, isCommandCodeHost, normalizeAntigravityEvent, normalizeCommandCodeEvent, projectCwd, invokeHook, npxPrefix, readStdinRaw, resolveCommandPath, resolveInvocation, resolveNodeScript, resolveNpmShim };

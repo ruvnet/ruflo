@@ -73,8 +73,8 @@ mcp__claude-flow__memory_search {
 ### Using NPX CLI (Fallback)
 ```bash
 # Store mode-specific context
-npx @claude-flow/cli@latest memory store "docs-writer_context" "important decisions" --namespace docs-writer
+npx @claude-flow/cli@latest memory store --key "docs-writer_context" --value "important decisions" --namespace docs-writer
 
 # Query previous work
-npx @claude-flow/cli@latest memory query "docs-writer" --limit 5
+npx @claude-flow/cli@latest memory search --query "docs-writer" --limit 5
 ```

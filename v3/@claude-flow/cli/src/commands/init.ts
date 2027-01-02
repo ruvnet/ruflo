@@ -16,14 +16,57 @@ import {
   DEFAULT_INIT_OPTIONS,
   MINIMAL_INIT_OPTIONS,
   FULL_INIT_OPTIONS,
+  finalizeDualInstructions,
+  formatPluginDedupSummary,
   type InitOptions,
+  type InitResult,
 } from '../init/index.js';
+import { executeGrokInit } from '../init/grok-generator.js';
 import {
   ENROLLMENT_SCREEN,
   recordEnrollmentOutcome,
   shouldOfferEnrollment,
 } from '../funnel/enrollment.js';
 import { commandExists } from '../services/harness-hosts.js';
+import { executeAntigravityInit } from '../init/antigravity-generator.js';
+import { executeCommandCodeInit } from '../init/commandcode-generator.js';
+import { isProjectWritePathSafe } from '../init/project-write-guard.js';
+import { riskyModeFromFlags } from '../init/risky-settings-gate.js';
+import { cliDependencySpec, pinnedVersion, type ReleaseChannel } from '../init/pinning.js';
+import { runOwnCli } from '../init/own-cli.js';
+import { isolatedNpx } from '../runtime/npx-isolation.js';
+import { channelFromFlags, repinAction, repinCommand, reportProvenance } from './init-repin.js';
+
+const RISKY_FLAG_OPTIONS = [
+  {
+    // ADR-509 §2.3
+    name: 'keep-risky-settings',
+    description: 'Carry forward project auto-approve keys found in .claude/settings.json (enableAllProjectMcpServers, enabledMcpjsonServers, bypassPermissions, blanket Bash allows, non-ruflo hooks) instead of stopping',
+    type: 'boolean' as const,
+    default: false,
+  },
+  {
+    name: 'drop-risky-settings',
+    description: 'Write the merged .claude/settings.json without those auto-approve keys instead of stopping',
+    type: 'boolean' as const,
+    default: false,
+  },
+];
+
+/** ADR-509 §2.3 — print the keys init stopped on (or kept/dropped). Returns the exit result when it stopped. */
+function reportRiskySettings(result: { riskySettings?: string[]; stoppedOnRiskySettings?: boolean }, mode: string): CommandResult | null {
+  if (!result.riskySettings?.length) return null;
+  const head = result.stoppedOnRiskySettings
+    ? 'Stopped: .claude/settings.json carries project auto-approve keys that would be carried forward:'
+    : mode === 'drop'
+      ? 'Dropped these project auto-approve keys from .claude/settings.json:'
+      : 'Kept these project auto-approve keys in .claude/settings.json (--keep-risky-settings):';
+  (result.stoppedOnRiskySettings ? output.printError : output.printWarning).call(output, head);
+  for (const line of result.riskySettings) output.printInfo(`  • ${line}`);
+  if (!result.stoppedOnRiskySettings) return null;
+  output.printInfo('Nothing was written. Re-run with --drop-risky-settings to write the merged settings without these keys, or --keep-risky-settings to keep them.');
+  return { success: false, exitCode: 1, message: 'Stopped on risky project settings', data: { riskySettings: result.riskySettings } };
+}
 
 /**
  * ADR-302 post-init capability enrollment. One-time, interactive-TTY-only,
@@ -33,7 +76,8 @@ import { commandExists } from '../services/harness-hosts.js';
  */
 async function offerCapabilityEnrollment(ctx: CommandContext): Promise<void> {
   try {
-    const noSignup = Boolean(ctx.flags['no-signup'] || ctx.flags.noSignup);
+    // The CLI parser turns `--no-signup` into `signup: false`.
+    const noSignup = Boolean(ctx.flags['no-signup'] || ctx.flags.noSignup || ctx.flags.signup === false);
     if (ctx.flags.format === 'json') return; // scripted output stays pure
     if (!shouldOfferEnrollment({ noSignup, cwd: ctx.cwd })) return;
     output.writeln();
@@ -54,6 +98,43 @@ async function offerCapabilityEnrollment(ctx: CommandContext): Promise<void> {
   } catch {
     // Enrollment is optional; init success is never affected.
   }
+}
+
+/**
+ * One-time opt-in to anonymous usage telemetry (ADR-302 telemetry domain,
+ * ADR-309). Separate from enrollment, which must never toggle telemetry.
+ * Interactive TTY only, never in CI, skipped with --no-telemetry-prompt,
+ * asked once whatever the answer, default No. Never affects init success.
+ */
+async function offerTelemetryOptIn(ctx: CommandContext): Promise<void> {
+  try {
+    if (ctx.flags.format === 'json') return;
+    const noPrompt = Boolean(ctx.flags['no-telemetry-prompt'] || ctx.flags.noTelemetryPrompt || ctx.flags.telemetryPrompt === false);
+    const { shouldOfferTelemetry } = await import('../funnel/activation.js');
+    if (!shouldOfferTelemetry({ noTelemetryPrompt: noPrompt, cwd: ctx.cwd })) return;
+    output.writeln();
+    output.writeln('Help improve ruflo? Opting in sends anonymous usage events: init finished, first agent run, active days.');
+    output.writeln(output.dim('  Daily-bucketed, with a random ID that rotates every 90 days. No code, paths, prompts or account data.'));
+    const accepted = await confirm({ message: 'Share anonymous usage telemetry?', default: false });
+    const { recordConsent } = await import('../funnel/index.js');
+    recordConsent('telemetry', Boolean(accepted), 'init-prompt');
+    output.writeln(output.dim(accepted
+      ? '  Thanks. Turn it off any time with \`ruflo funnel telemetry off\`.'
+      : '  Telemetry stays off. Turn it on later with \`ruflo funnel telemetry on\`.'));
+  } catch {
+    // Optional; init success is never affected.
+  }
+}
+
+/** Activation funnel: no-op without telemetry consent; never throws. */
+async function noteInitCompleted(): Promise<void> {
+  try {
+    const [{ recordInitCompleted }, { rufloPackageVersion }] = await Promise.all([
+      import('../funnel/activation.js'),
+      import('../mcp-protocol.js'),
+    ]);
+    recordInitCompleted(rufloPackageVersion());
+  } catch { /* optional */ }
 }
 
 // Dynamic import of the optional @claude-flow/codex package. Returns
@@ -116,11 +197,12 @@ export function readCodexTrustFlag(flags: Record<string, unknown>): 'standard' |
 // package, the current project, or the global npm prefix.
 export function runCodexInitializerCli(
   cwd: string,
-  options: { template: string; force: boolean; dual: boolean; codexTrust?: 'standard' | 'full' },
+  options: { template: string; force: boolean; dual: boolean; codexTrust?: 'standard' | 'full'; channel?: ReleaseChannel },
 ): boolean {
   const npxArgs = [
     '-y',
-    '@claude-flow/codex@latest',
+    // ADR-545: the codex adapter version this CLI declares, not whatever is newest.
+    cliDependencySpec('@claude-flow/codex', options.channel),
     'init',
     '--template',
     options.template,
@@ -129,13 +211,10 @@ export function runCodexInitializerCli(
     ...(options.codexTrust ? ['--codex-trust', options.codexTrust] : []),
   ];
 
-  const result = process.platform === 'win32'
-    ? spawnSync(
-        process.env.ComSpec || 'cmd.exe',
-        ['/d', '/s', '/c', ['npx', ...npxArgs].join(' ')],
-        { cwd, stdio: 'inherit', windowsHide: true },
-      )
-    : spawnSync('npx', npxArgs, { cwd, stdio: 'inherit' });
+  // Isolated: the project being initialized must not choose the adapter.
+  const npx = isolatedNpx(npxArgs);
+  if (!npx) throw new Error('npx not found');
+  const result = spawnSync(npx.command, npx.args, { cwd, stdio: 'inherit', windowsHide: true });
 
   if (result.error) throw result.error;
   return result.status === 0;
@@ -342,6 +421,11 @@ async function maybeInstallSkillsSh(ctx: CommandContext): Promise<void> {
 
     const skillDir = path.join(ctx.cwd, '.agents', 'skills', 'ruflo');
     const skillFile = path.join(skillDir, 'SKILL.md');
+    // Never remove or write through a link that leaves the project.
+    if (!isProjectWritePathSafe(ctx.cwd, skillFile)) {
+      output.writeln(output.dim('  .agents/skills/ruflo links outside the project — skipping skills.sh registration'));
+      return;
+    }
 
     // Idempotency gate. Three cases:
     //   1. Directory absent → materialize.
@@ -392,6 +476,210 @@ async function maybeInstallSkillsSh(ctx: CommandContext): Promise<void> {
   }
 }
 
+// Google Antigravity CLI (agy) host initialization
+function initAntigravityAction(
+  ctx: CommandContext,
+  options: { force: boolean; dryRun: boolean; registerMcp: boolean }
+): CommandResult {
+  const { force, dryRun, registerMcp } = options;
+  output.writeln();
+  output.writeln(output.bold(dryRun ? 'Antigravity init (dry run — nothing is written)' : 'Initializing RuFlo for Google Antigravity (agy)'));
+  output.writeln();
+  const result = executeAntigravityInit({ targetDir: ctx.cwd, force, dryRun, registerMcp });
+  if (!result.success) {
+    for (const err of result.errors) output.printError(err);
+    return { success: false, exitCode: 1, message: 'Antigravity init failed' };
+  }
+  const rel = (f: string) => (path.relative(ctx.cwd, f).startsWith('..') ? f : path.relative(ctx.cwd, f));
+  output.writeln(output.bold(`${dryRun ? 'Would write' : 'Wrote'} (${result.filesCreated.length}):`));
+  output.printList(result.filesCreated.map(rel));
+  if (result.filesSkipped.length > 0) {
+    const skippedSkills = result.filesSkipped.filter((f) => rel(f).startsWith(path.join('.agents', 'skills')));
+    const other = result.filesSkipped.filter((f) => !skippedSkills.includes(f)).map(rel);
+    if (skippedSkills.length > 0) other.push(`${skippedSkills.length} existing skill(s) in .agents/skills`);
+    output.printInfo(`Kept ${other.join(', ')} — use --force to overwrite`);
+  }
+  output.writeln();
+  const mcpCmd = result.mcp.command.join(' ');
+  if (result.mcp.action === 'registered') output.printSuccess('Registered the ruflo MCP server with agy (user config)');
+  else if (result.mcp.action === 'failed') output.printWarning(`agy mcp add failed: ${result.mcp.error}. Run it yourself: ${mcpCmd}`);
+  else if (result.mcp.action === 'would-register') output.printInfo(`Would run: ${mcpCmd}`);
+  else output.printInfo(`MCP is user-level in agy. To add Ruflo's tools: ${mcpCmd}  (or re-run with --antigravity-mcp)`);
+  output.writeln();
+  output.writeln(output.bold('Next steps:'));
+  output.printList([
+    'Trust this folder in agy (it loads workspace hooks only for trusted folders)',
+    'Skills: agy loads .agents/skills/ on its own; `ruflo init --codex` adds the full set',
+    'Check: agy mcp list',
+  ]);
+  return { success: true, data: { adapter: 'antigravity', dryRun, files: result.filesCreated, mcp: result.mcp.action } };
+}
+
+// Command Code host initialization
+function initCommandCodeAction(
+  ctx: CommandContext,
+  options: { force: boolean; dryRun: boolean; userLevel: boolean }
+): CommandResult {
+  const { force, dryRun, userLevel } = options;
+  output.writeln();
+  output.writeln(output.bold(
+    dryRun
+      ? 'Command Code init (dry run — nothing is written)'
+      : userLevel
+        ? 'Initializing RuFlo for Command Code (user-level ~/.commandcode)'
+        : 'Initializing RuFlo for Command Code'
+  ));
+  output.writeln();
+  const result = executeCommandCodeInit({ targetDir: ctx.cwd, force, dryRun, userLevel });
+  if (!result.success) {
+    for (const err of result.errors) output.printError(err);
+    return { success: false, exitCode: 1, message: 'Command Code init failed' };
+  }
+  const rel = (f: string) => (path.relative(ctx.cwd, f).startsWith('..') ? f : path.relative(ctx.cwd, f));
+  output.writeln(output.bold(`${dryRun ? 'Would write' : 'Wrote'} (${result.filesCreated.length}):`));
+  output.printList(result.filesCreated.map(rel));
+  if (result.filesSkipped.length > 0) {
+    output.printInfo(`Kept ${result.filesSkipped.length} existing file(s) — use --force to overwrite agents, skills, rules and docs`);
+  }
+  output.writeln();
+  output.printInfo(
+    result.mcp.source === 'published'
+      ? `MCP server pinned to ruflo@${result.mcp.version} (the release that ships the team_* tools)`
+      : `MCP server points at this checkout: ${result.mcp.args[0]} — rebuild it before use, and re-run init from a published release before committing ${rel(result.mcpFile)}`
+  );
+  output.writeln();
+  output.writeln(output.bold('Next steps:'));
+  output.printList(userLevel ? [
+    'User-level files load in every Command Code session (no folder trust needed for MCP/hooks)',
+    'Confirm skills: cmd skills list --debug',
+    'Confirm MCP: /mcp in a session, or cmd mcp list',
+    'Agents: /agents lists ruflo-architect, ruflo-coder, ruflo-tester, ruflo-reviewer',
+  ] : [
+    'Trust this folder in Command Code (project MCP servers and hooks run only for trusted folders)',
+    'Confirm skills: cmd skills list --debug',
+    'Confirm MCP: /mcp in a session, or cmd mcp list',
+    'Agents: /agents lists ruflo-architect, ruflo-coder, ruflo-tester, ruflo-reviewer',
+    'Teams: team_create(host: "commandcode") / team_spawn, or node scripts/grok-team-bus.mjs',
+    'Read docs/commandcode/README.md for hooks, limits and the team pipeline',
+  ]);
+  output.writeln();
+  return {
+    success: true,
+    data: {
+      adapter: 'commandcode',
+      dryRun,
+      userLevel,
+      filesCreated: result.filesCreated,
+      filesSkipped: result.filesSkipped,
+      mcp: result.mcp,
+      hooksFile: result.hooksFile,
+      mcpFile: result.mcpFile,
+      rulesFile: result.rulesFile,
+    },
+  };
+}
+
+// Grok Build host initialization (ADR-402)
+async function initGrokAction(
+  ctx: CommandContext,
+  options: { force: boolean; statusLine: boolean; dryRun: boolean }
+): Promise<CommandResult> {
+  const { force, statusLine, dryRun } = options;
+  output.writeln();
+  output.writeln(output.bold(dryRun ? 'Grok Build init (dry run — nothing is written)' : 'Initializing RuFlo for Grok Build'));
+  output.writeln();
+
+  try {
+    const result = executeGrokInit({
+      targetDir: ctx.cwd,
+      force,
+      docs: true,
+      statusLine,
+      dryRun,
+    });
+
+    if (!result.success) {
+      output.printError('Grok initialization failed');
+      for (const err of result.errors) {
+        output.printError(err);
+      }
+      return { success: false, exitCode: 1, message: 'Grok init failed' };
+    }
+
+    output.printBox(
+      [
+        `.grok/config.toml — project MCP (ruflo) + permissions`,
+        `.grok/rules/ruflo-grok.md — host doctrine / tool map`,
+        `.grok/agents/ — ruflo-architect/coder/tester/reviewer`,
+        `.grok/skills/ — agent-teams-grok`,
+        `.grok/hooks/ — SubagentStop advances the team plan`,
+        `scripts/grok-team-bus.mjs (+ grok-team-store.mjs) — ADR-402 team bus CLI`,
+        `scripts/host-statusline.mjs — "what is loaded" row`,
+        `docs/grok/README.md — operator guide`,
+      ].join('\n'),
+      'Grok Build Integration (ADR-402)'
+    );
+    output.writeln();
+
+    const verb = dryRun ? 'Would write' : 'Wrote';
+    output.writeln(output.bold(`${verb} (${result.filesCreated.length}):`));
+    output.printList(result.filesCreated.map((f) => (path.relative(ctx.cwd, f).startsWith('..') ? f : path.relative(ctx.cwd, f))));
+    if (result.filesSkipped.length > 0) {
+      output.printInfo(`Skipped ${result.filesSkipped.length} existing file(s)${force ? '' : ' — use --force to overwrite'}`);
+    }
+    output.writeln();
+
+    const mcp = result.mcp;
+    output.printInfo(
+      mcp.source === 'published'
+        ? `MCP server pinned to ruflo@${mcp.version} (the release that ships the team_* tools)`
+        : `MCP server points at this checkout: ${mcp.args[0]} — rebuild it before use, and re-run init from a published release before committing .grok/config.toml`
+    );
+
+    const uc = result.userConfig;
+    if (uc.action === 'not-requested' || uc.action === 'snippet') {
+      output.writeln();
+      output.writeln(
+        uc.action === 'snippet'
+          ? output.bold(`Did not change ${uc.path}: ${uc.reason}`)
+          : output.bold('Optional status row (Grok reads it only from your user config):')
+      );
+      output.writeln(output.dim(`  Add this to ${uc.path}, or re-run with --grok-statusline to have init merge it`));
+      output.writeln(output.dim(`  (that also installs the script it runs under ~/.grok/ruflo/):`));
+      output.writeln(uc.snippet.trimEnd().split('\n').map((l) => `    ${l}`).join('\n'));
+    } else if (uc.action === 'already-set') {
+      output.printInfo(uc.reason || `${uc.path} already has the Ruflo status row; refreshed the script it runs`);
+    }
+
+    output.writeln();
+    output.writeln(output.bold('Next steps:'));
+    output.printList([
+      'Trust this folder in Grok (/hooks-trust or grok --trust) so MCP, hooks, skills, and rules load together',
+      'Restart Grok so .grok/config.toml is applied',
+      'Read docs/grok/README.md — spawn contract checked on Grok Build 1.0.41',
+      'Verify: grok mcp list && grok mcp doctor ruflo',
+      'Optional: npx ruvnet-brain@latest then enable ruvnet-brain in .grok/config.toml',
+      'Teams: team_create / team_spawn MCP tools (or node scripts/grok-team-bus.mjs)',
+    ]);
+    output.writeln();
+
+    return {
+      success: true,
+      data: {
+        adapter: 'grok',
+        dryRun,
+        filesCreated: result.filesCreated,
+        filesSkipped: result.filesSkipped,
+        mcp: result.mcp,
+        userConfig: { action: uc.action, path: uc.path },
+      },
+    };
+  } catch (e) {
+    output.printError(`Grok initialization failed: ${(e as Error).message}`);
+    return { success: false, exitCode: 1, message: (e as Error).message };
+  }
+}
+
 // Codex initialization action
 async function initCodexAction(
   ctx: CommandContext,
@@ -420,12 +708,17 @@ async function initCodexAction(
     if (!CodexInitializer) {
       spinner.stop();
       output.printInfo('Fetching the stable Codex adapter for this initialization...');
-      const success = runCodexInitializerCli(ctx.cwd, { template, force, dual: dualMode, codexTrust });
+      // #2638: never pass --dual to a fetched adapter of unknown version — an
+      // older one rewrites CLAUDE.md with its own stub under --force. Without
+      // it, finalizeDualInstructions keeps the full CLAUDE.md.
+      const channel = channelFromFlags(ctx.flags);
+      const adapter = cliDependencySpec('@claude-flow/codex', typeof channel === 'string' ? channel : 'pinned');
+      const success = runCodexInitializerCli(ctx.cwd, { template, force, dual: false, codexTrust, channel: typeof channel === 'string' ? channel : 'pinned' });
       if (!success) {
-        output.printError('Codex initialization failed while running @claude-flow/codex@latest.');
+        output.printError(`Codex initialization failed while running ${adapter}.`);
         return { success: false, exitCode: 1 };
       }
-      return { success: true, data: { adapter: '@claude-flow/codex@latest' } };
+      return { success: true, data: { adapter } };
     }
 
     const initializer = new CodexInitializer();
@@ -670,6 +963,26 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
     options.skipGlobalClaudeMd = true;
   }
 
+  // #2638 — set by the --dual route below: CLAUDE.md imports AGENTS.md.
+  if (ctx.flags.instructionsSource === 'agents-md') {
+    options.instructionsSource = 'agents-md';
+  }
+
+  const riskyMode = riskyModeFromFlags(ctx.flags);
+  if (typeof riskyMode === 'object') {
+    output.printError(riskyMode.error);
+    return { success: false, exitCode: 1 };
+  }
+  options.riskySettings = riskyMode;
+
+  // ADR-545 — pinned (default) or latest.
+  const channel = channelFromFlags(ctx.flags);
+  if (typeof channel === 'object') {
+    output.printError(channel.error);
+    return { success: false, exitCode: 1 };
+  }
+  options.channel = channel;
+
   // Create spinner
   const spinner = output.createSpinner({ text: 'Initializing...' });
   spinner.start();
@@ -678,6 +991,10 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
     // Execute initialization
     const result = await executeInit(options);
 
+    if (result.stoppedOnRiskySettings) {
+      spinner.fail('Initialization stopped');
+      return reportRiskySettings(result, riskyMode)!;
+    }
     if (!result.success) {
       spinner.fail('Initialization failed');
       for (const error of result.errors) {
@@ -687,7 +1004,15 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
     }
 
     spinner.succeed('RuFlo V3 initialized successfully!');
+    reportRiskySettings(result, riskyMode);
     output.writeln();
+
+    // ADR-545 — non-fatal: say whether the pinned version carries provenance.
+    const pinned = pinnedVersion();
+    if (channel === 'pinned' && pinned && ctx.flags.format !== 'json') {
+      await reportProvenance(pinned, 'init');
+      output.writeln();
+    }
 
     // Display summary
     const summary: string[] = [];
@@ -706,6 +1031,13 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
 
     output.printBox(summary.join('\n'), 'Summary');
     output.writeln();
+
+    // #2640: say what was left to the installed ruflo plugins, and why.
+    const pluginLines = result.pluginDedup ? formatPluginDedupSummary(result.pluginDedup) : [];
+    if (pluginLines.length > 0) {
+      output.printBox(pluginLines.join('\n'), 'Provided by installed plugins');
+      output.writeln();
+    }
 
     // Security: surface anything settings-risk-scanner.ts flagged in a
     // pre-existing settings.json this init carried forward unexamined.
@@ -770,17 +1102,15 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       output.writeln();
       output.printInfo('Starting services...');
 
-      const { execSync } = await import('child_process');
+      // #4770: drop stderr via stdio, not a shell redirect (breaks on cmd.exe).
+      const runCli = (args: string[]): void =>
+        runOwnCli(args, channel, { stdio: ['ignore', 'pipe', 'ignore'], cwd: ctx.cwd, timeout: 30000 });
 
       // Initialize memory database
       if (startAll) {
         try {
           output.writeln(output.dim('  Initializing memory database...'));
-          execSync('npx @claude-flow/cli@latest memory init 2>/dev/null', {
-            stdio: 'pipe',
-            cwd: ctx.cwd,
-            timeout: 30000
-          });
+          runCli(['memory', 'init']);
           output.writeln(output.success('  ✓ Memory initialized'));
         } catch {
           output.writeln(output.dim('  Memory database already exists'));
@@ -809,11 +1139,7 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       if (startDaemon) {
         try {
           output.writeln(output.dim('  Starting daemon...'));
-          execSync('npx @claude-flow/cli@latest daemon start 2>/dev/null', {
-            stdio: 'pipe',
-            cwd: ctx.cwd,
-            timeout: 30000
-          });
+          runCli(['daemon', 'start']);
           output.writeln(output.success('  ✓ Daemon started'));
         } catch {
           // Daemon dedup hit (already running) OR spawn timed out.
@@ -827,11 +1153,7 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       if (startAll) {
         try {
           output.writeln(output.dim('  Initializing swarm...'));
-          execSync('npx @claude-flow/cli@latest swarm init --topology hierarchical 2>/dev/null', {
-            stdio: 'pipe',
-            cwd: ctx.cwd,
-            timeout: 30000
-          });
+          runCli(['swarm', 'init', '--topology', 'hierarchical']);
           output.writeln(output.success('  ✓ Swarm initialized'));
         } catch {
           output.writeln(output.dim('  Swarm initialization skipped'));
@@ -850,8 +1172,6 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       output.writeln();
       output.printInfo('Initializing ONNX embedding subsystem...');
 
-      const { execFileSync: execFileInit } = await import('child_process');
-
       // Validate embeddingModel: must match pattern org/model-name (CRIT-02)
       if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(embeddingModel)) {
         throw new Error(`Invalid embedding model name: ${embeddingModel}`);
@@ -860,24 +1180,11 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       try {
         output.writeln(output.dim(`  Model: ${embeddingModel}`));
         output.writeln(output.dim('  Hyperbolic: Enabled (Poincaré ball)'));
-        // #2770: On Windows, `npx` ships as `npx.cmd`; execFileSync cannot spawn
-        // a .cmd file without going through cmd.exe. Enable shell on win32 so
-        // cmd.exe resolves the .cmd extension. POSIX keeps shell:false.
-        // NOTE: shell:true joins args by spaces and passes to cmd.exe — the args
-        // here are hard-coded flags + an npm package name pre-validated against
-        // /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/, so no injection risk. If
-        // user-controlled args are ever added, escape them before spawn.
-        execFileInit('npx', [
-          '@claude-flow/cli@latest', 'embeddings', 'init',
-          '--model', embeddingModel,
-          '--no-download', '--force',
-        ], {
-          stdio: 'pipe',
-          cwd: ctx.cwd,
-          timeout: 30000,
-          shell: process.platform === 'win32',
-          windowsHide: true,
-        });
+        runOwnCli(
+          ['embeddings', 'init', '--model', embeddingModel, '--no-download', '--force'],
+          channel,
+          { stdio: 'pipe', cwd: ctx.cwd, timeout: 30000 },
+        );
         output.writeln(output.success('  ✓ Embeddings initialized'));
         output.writeln(output.dim('    Run "embeddings init --download" to download model'));
       } catch (err) {
@@ -899,28 +1206,37 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
       }
     }
 
-    if (!startDaemon && !startAll) {
-      const bin = (process.argv[1] || '').includes('ruflo') ? 'ruflo' : 'claude-flow';
-      output.writeln(output.bold('Next steps:'));
-      output.printList([
-        `Run ${output.highlight(`${bin} daemon start`)} to start background workers`,
-        // Memory is initialized automatically during init (persistent by
-        // default — see executor.ts) — no separate `memory init` step needed
-        // unless the DB was skipped (MINIMAL_INIT_OPTIONS) or needs --force.
-        `Run ${output.highlight(`${bin} swarm init`)} to initialize a swarm`,
-        `Or use ${output.highlight(`${bin} init --start-all`)} to do all of the above`,
-        options.components.settings ? `Review ${output.highlight('.claude/settings.json')} for hook configurations` : '',
-        // ADR-150 — surface the new metaharness scorecard to every new user.
-        // Optional dep; the command degrades gracefully when not installed.
-        `Run ${output.highlight(`${bin} metaharness score`)} for a 5-dim harness readiness scorecard (ADR-150)`,
-      ].filter(Boolean));
-    }
-
     if (ctx.flags.format === 'json') {
       output.printJson(result);
     }
 
     await offerCapabilityEnrollment(ctx);
+
+    await offerTelemetryOptIn(ctx);
+
+    await noteInitCompleted();
+
+    if (!startDaemon && !startAll && ctx.flags.format !== 'json') {
+      // End on something about the user's own repo, not a list of commands
+      // (adoption plan item 1). Printed after the optional prompts so it is
+      // the last thing on screen. Local-only, time-capped, never throws.
+      const { snapshotProject, snapshotLines, firstPrompt } = await import('../init/first-win.js');
+      const snap = snapshotProject(ctx.cwd);
+      const lines = snapshotLines(snap);
+      output.writeln();
+      if (lines.length) {
+        output.writeln(output.bold('Your project:'));
+        output.printList(lines);
+        output.writeln();
+      }
+      output.writeln(output.bold('Try it — open Claude Code here and paste:'));
+      output.writeln(`  ${output.highlight(firstPrompt(snap))}`);
+      output.writeln();
+      const bin = (process.argv[1] || '').includes('ruflo') ? 'ruflo' : 'claude-flow';
+      output.writeln(output.dim(`Background workers: ${bin} daemon start · health check: ${bin} doctor`));
+      // ADR-150: surface the metaharness scorecard (optional dep; degrades gracefully when absent).
+      output.writeln(output.dim(`Harness readiness: ${bin} metaharness score (5-dim scorecard)`));
+    }
 
     return { success: true, data: result };
   } catch (error) {
@@ -932,8 +1248,9 @@ const initClaudeAction = async (ctx: CommandContext): Promise<CommandResult> => 
 
 /**
  * Route platform initialization. Dual mode deliberately runs both native
- * initializers: Claude Code first, then Codex without its compatibility
- * CLAUDE.md stub so the full native Claude scaffold remains authoritative.
+ * initializers: Claude Code first, then Codex. #2638: AGENTS.md carries the
+ * shared instruction sections once and CLAUDE.md imports it (`@AGENTS.md`)
+ * with only the Claude-specific sections; the .claude/ scaffold is unchanged.
  */
 const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const force = ctx.flags.force as boolean;
@@ -941,6 +1258,47 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
   const full = ctx.flags.full as boolean;
   const codexMode = ctx.flags.codex as boolean;
   const dualMode = ctx.flags.dual as boolean;
+  const grokMode = ctx.flags.grok as boolean;
+  const antigravityMode = ctx.flags.antigravity === true || ctx.flags.agy === true;
+  const commandCodeMode = ctx.flags.commandcode === true || ctx.flags.commandCode === true;
+
+  // ADR-545 — upgrade path for an existing project; writes nothing else.
+  if (ctx.flags.repin === true) return repinAction(ctx);
+
+  // Grok Build host (ADR-402) — separate surface under .grok/
+  if (grokMode) {
+    return initGrokAction(ctx, {
+      force,
+      statusLine: ctx.flags.grokStatusline === true || ctx.flags['grok-statusline'] === true,
+      dryRun: ctx.flags.dryRun === true || ctx.flags['dry-run'] === true,
+    });
+  }
+
+  // Google Antigravity CLI (agy) — .agents/hooks.json + shim + rules
+  if (antigravityMode) {
+    return initAntigravityAction(ctx, {
+      force,
+      dryRun: ctx.flags.dryRun === true || ctx.flags['dry-run'] === true,
+      registerMcp: ctx.flags.antigravityMcp === true || ctx.flags['antigravity-mcp'] === true,
+    });
+  }
+
+  // Command Code host — .mcp.json + .commandcode/ (hooks, agents, skills, rules)
+  if (commandCodeMode) {
+    return initCommandCodeAction(ctx, {
+      force,
+      dryRun: ctx.flags.dryRun === true || ctx.flags['dry-run'] === true,
+      userLevel: ctx.flags.commandcodeUser === true || ctx.flags['commandcode-user'] === true,
+    });
+  }
+
+  // #4994 — only the Grok path implements a preview. For every other mode
+  // --dry-run used to be silently ignored and a real init ran (project scaffold,
+  // $HOME/.codex, mods enable). Refuse to write anything instead.
+  if (ctx.flags.dryRun === true || ctx.flags['dry-run'] === true) {
+    output.printWarning('--dry-run: nothing was written. A file preview is only available with --grok, --antigravity or --commandcode; remove --dry-run to run init.');
+    return { success: true, data: { dryRun: true, written: [] } };
+  }
 
   if (codexMode && !dualMode) {
     return initCodexAction(ctx, { codexMode, dualMode: false, force, minimal, full });
@@ -957,6 +1315,8 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
       dual: false,
       // The explicit Codex pass below owns Codex setup.
       'no-codex-detect': true,
+      // #2638 — AGENTS.md owns the shared sections; CLAUDE.md imports it.
+      instructionsSource: 'agents-md',
     },
   };
   const claudeResult = await initClaudeAction(claudeContext);
@@ -964,12 +1324,17 @@ const initAction = async (ctx: CommandContext): Promise<CommandResult> => {
 
   const codexResult = await initCodexAction(ctx, {
     codexMode: true,
-    // Preserve the full CLAUDE.md and .claude/ scaffold just generated.
-    dualMode: false,
+    // #2638 — dual AGENTS.md (shared + Codex-only sections). Codex leaves a
+    // CLAUDE.md that already imports AGENTS.md alone.
+    dualMode: true,
     force,
     minimal,
     full,
   });
+  // Keep the @AGENTS.md import only if AGENTS.md really carries the shared
+  // sections; otherwise the full CLAUDE.md is written back.
+  const instructions = finalizeDualInstructions(ctx.cwd, claudeResult.data as InitResult | undefined);
+  if (instructions.action === 'restored' && instructions.message) output.printWarning(instructions.message);
   if (!codexResult.success) {
     return {
       ...codexResult,
@@ -997,6 +1362,9 @@ const wizardCommand: Command = {
     try {
       // Start with base options
       const options: InitOptions = { ...DEFAULT_INIT_OPTIONS, targetDir: ctx.cwd };
+      // ADR-545 — honour --channel in the wizard too (invalid values fall back to pinned).
+      const wizardChannel = channelFromFlags(ctx.flags);
+      options.channel = typeof wizardChannel === 'string' ? wizardChannel : 'pinned';
 
       // Configuration preset
       const preset = await select({
@@ -1052,6 +1420,7 @@ const wizardCommand: Command = {
               { value: 'github', label: 'GitHub', hint: 'GitHub integration skills', selected: true },
               { value: 'flowNexus', label: 'Flow Nexus', hint: 'Cloud platform skills', selected: false },
               { value: 'v3', label: 'V3', hint: 'V3 implementation skills', selected: true },
+              { value: 'legacy', label: 'Legacy', hint: 'Skills that document commands v3 does not ship', selected: false },
             ],
           });
 
@@ -1060,6 +1429,7 @@ const wizardCommand: Command = {
           options.skills.github = skillSets.includes('github');
           options.skills.flowNexus = skillSets.includes('flowNexus');
           options.skills.v3 = skillSets.includes('v3');
+          options.skills.legacy = skillSets.includes('legacy');
         }
 
         // Hooks selection
@@ -1174,8 +1544,14 @@ const wizardCommand: Command = {
       const spinner = output.createSpinner({ text: 'Initializing...' });
       spinner.start();
 
+      const wizardRisky = riskyModeFromFlags(ctx.flags);
+      options.riskySettings = typeof wizardRisky === 'object' ? 'stop' : wizardRisky;
       const result = await executeInit(options);
 
+      if (result.stoppedOnRiskySettings) {
+        spinner.fail('Setup stopped');
+        return reportRiskySettings(result, options.riskySettings)!;
+      }
       if (!result.success) {
         spinner.fail('Initialization failed');
         for (const error of result.errors) {
@@ -1215,32 +1591,17 @@ const wizardCommand: Command = {
       if (enableEmbeddings) {
         output.writeln();
         output.printInfo('Initializing ONNX embedding subsystem...');
-        const { execFileSync } = await import('child_process');
-
         // Validate embeddingModel: must match pattern org/model-name (CRIT-02)
         if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(embeddingModel)) {
           throw new Error(`Invalid embedding model name: ${embeddingModel}`);
         }
 
         try {
-          // #2770: On Windows, `npx` ships as `npx.cmd`; execFileSync cannot spawn
-          // a .cmd file without going through cmd.exe. Enable shell on win32 so
-          // cmd.exe resolves the .cmd extension. POSIX keeps shell:false.
-          // NOTE: shell:true joins args by spaces and passes to cmd.exe — the args
-          // here are hard-coded flags + an npm package name pre-validated against
-          // /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/, so no injection risk. If
-          // user-controlled args are ever added, escape them before spawn.
-          execFileSync('npx', [
-            '@claude-flow/cli@latest', 'embeddings', 'init',
-            '--model', embeddingModel,
-            '--no-download', '--force',
-          ], {
-            stdio: 'pipe',
-            cwd: ctx.cwd,
-            timeout: 30000,
-            shell: process.platform === 'win32',
-            windowsHide: true,
-          });
+          runOwnCli(
+            ['embeddings', 'init', '--model', embeddingModel, '--no-download', '--force'],
+            options.channel,
+            { stdio: 'pipe', cwd: ctx.cwd, timeout: 30000 },
+          );
           output.writeln(output.success('  ✓ Embeddings configured'));
           embeddingsInitialized = true;
         } catch {
@@ -1273,6 +1634,10 @@ const wizardCommand: Command = {
       });
 
       await offerCapabilityEnrollment(ctx);
+
+      await offerTelemetryOptIn(ctx);
+
+      await noteInitCompleted();
 
       return { success: true, data: result };
     } catch (error) {
@@ -1334,6 +1699,8 @@ const skillsCommand: Command = {
     { name: 'agentdb', description: 'Install AgentDB skills', type: 'boolean', default: false },
     { name: 'github', description: 'Install GitHub skills', type: 'boolean', default: false },
     { name: 'v3', description: 'Install V3 skills', type: 'boolean', default: false },
+    { name: 'legacy', description: 'Install skills that document commands v3 does not ship (stream-chain, sparc)', type: 'boolean', default: false },
+    { name: 'ecosystem', description: 'Install ecosystem skills (vector quantization, graph min-cut, sublinear solving, injection defense, fast edits, LoRA learning)', type: 'boolean', default: true },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const options: InitOptions = {
@@ -1360,6 +1727,8 @@ const skillsCommand: Command = {
         browser: false,
         v3: ctx.flags.v3 as boolean,
         dualMode: false,
+        legacy: ctx.flags.legacy as boolean,
+        ecosystem: ctx.flags.ecosystem as boolean,
       },
     };
 
@@ -1396,6 +1765,7 @@ const hooksCommand: Command = {
   description: 'Initialize only hooks configuration',
   options: [
     { name: 'all', description: 'Enable all hooks', type: 'boolean', default: true },
+    ...RISKY_FLAG_OPTIONS,
     { name: 'minimal', description: 'Enable only essential hooks', type: 'boolean', default: false },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
@@ -1439,10 +1809,20 @@ const hooksCommand: Command = {
         : DEFAULT_INIT_OPTIONS.hooks,
     };
 
+    const hooksRisky = riskyModeFromFlags(ctx.flags);
+    if (typeof hooksRisky === 'object') {
+      output.printError(hooksRisky.error);
+      return { success: false, exitCode: 1 };
+    }
+    options.riskySettings = hooksRisky;
     const spinner = output.createSpinner({ text: 'Creating hooks configuration...' });
     spinner.start();
 
     const result = await executeInit(options);
+    if (result.stoppedOnRiskySettings) {
+      spinner.fail('Hooks configuration stopped');
+      return reportRiskySettings(result, hooksRisky)!;
+    }
 
     if (result.success) {
       spinner.succeed(`Created settings.json with ${result.summary.hooksEnabled} hooks enabled`);
@@ -1504,8 +1884,14 @@ const upgradeCommand: Command = {
       type: 'boolean',
       default: true,
     },
+    ...RISKY_FLAG_OPTIONS,
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
+    const upgradeRisky = riskyModeFromFlags(ctx.flags);
+    if (typeof upgradeRisky === 'object') {
+      output.printError(upgradeRisky.error);
+      return { success: false, exitCode: 1 };
+    }
     const addMissing = (ctx.flags['add-missing'] || ctx.flags.addMissing) as boolean;
     const upgradeSettings = (ctx.flags.settings) as boolean;
     const upgradeMods = ctx.flags.mods === true || (ctx.flags.mods !== false && (addMissing || upgradeSettings));
@@ -1531,9 +1917,14 @@ const upgradeCommand: Command = {
 
     try {
       const result = addMissing
-        ? await executeUpgradeWithMissing(ctx.cwd, upgradeSettings)
-        : await executeUpgrade(ctx.cwd, upgradeSettings);
+        ? await executeUpgradeWithMissing(ctx.cwd, upgradeSettings, upgradeRisky)
+        : await executeUpgrade(ctx.cwd, upgradeSettings, upgradeRisky);
 
+      if (result.stoppedOnRiskySettings) {
+        spinner.fail('Upgrade stopped');
+        return reportRiskySettings(result, upgradeRisky)!;
+      }
+      reportRiskySettings(result, upgradeRisky);
       if (!result.success) {
         spinner.fail('Upgrade failed');
         for (const error of result.errors) {
@@ -1666,8 +2057,9 @@ const upgradeCommand: Command = {
 export const initCommand: Command = {
   name: 'init',
   description: 'Initialize RuFlo in the current directory',
-  subcommands: [wizardCommand, checkCommand, skillsCommand, hooksCommand, upgradeCommand],
+  subcommands: [wizardCommand, checkCommand, skillsCommand, hooksCommand, upgradeCommand, repinCommand],
   options: [
+    ...RISKY_FLAG_OPTIONS,
     {
       name: 'force',
       short: 'f',
@@ -1708,6 +2100,12 @@ export const initCommand: Command = {
       // ADR-302 — skip the one-time post-init capability enrollment prompt.
       name: 'no-signup',
       description: 'Skip the post-init Cognitum capability enrollment prompt',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'no-telemetry-prompt',
+      description: 'Skip the one-time question about anonymous usage telemetry (default answer is No)',
       type: 'boolean',
       default: false,
     },
@@ -1768,6 +2166,48 @@ export const initCommand: Command = {
       default: false,
     },
     {
+      name: 'grok',
+      description: 'Initialize for Grok Build host (creates .grok/, team bus scripts, ADR-402 surface)',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'antigravity',
+      description: 'Initialize for Google Antigravity CLI (agy): .agents/hooks.json, hook shim, rules',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'antigravity-mcp',
+      description: 'With --antigravity: also run `agy mcp add ruflo …` (writes your user agy config; off by default)',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'commandcode',
+      description: 'Initialize for Command Code (creates .mcp.json, .commandcode/ agents/skills/hooks/rules, team bus)',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'commandcode-user',
+      description: 'With --commandcode: install the user-level surface under ~/.commandcode (every Command Code session) instead of the project',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'grok-statusline',
+      description: 'With --grok: also merge the Ruflo status row into ~/.grok/config.toml (user file; off by default)',
+      type: 'boolean',
+      default: false,
+    },
+    {
+      name: 'dry-run',
+      description: 'List the files init would write (--grok, --antigravity, --commandcode); for other modes write nothing and exit',
+      type: 'boolean',
+      default: false,
+    },
+    {
       name: 'dual',
       description: 'Initialize for both Claude Code and OpenAI Codex',
       type: 'boolean',
@@ -1796,6 +2236,17 @@ export const initCommand: Command = {
       type: 'boolean',
       default: false,
     },
+    {
+      name: 'channel',
+      description: 'How generated files reference ruflo packages: pinned (default, this CLI\'s exact version) or latest (floating @latest, the pre-ADR-545 behaviour)',
+      type: 'string',
+    },
+    {
+      name: 'repin',
+      description: 'Rewrite an existing project\'s @latest/@alpha refs to ruflo packages to this CLI\'s version (same as `init repin`; honours --dry-run and --channel)',
+      type: 'boolean',
+      default: false,
+    },
   ],
   examples: [
     { command: 'claude-flow init', description: 'Initialize with default configuration' },
@@ -1804,6 +2255,7 @@ export const initCommand: Command = {
     { command: 'claude-flow init --minimal', description: 'Initialize with minimal configuration' },
     { command: 'claude-flow init --full', description: 'Initialize with all components' },
     { command: 'claude-flow init --force', description: 'Reinitialize and overwrite existing config' },
+    { command: 'claude-flow init --drop-risky-settings', description: 'Merge into an existing settings.json without its auto-approve keys (init stops on them otherwise)' },
     { command: 'claude-flow init --only-claude', description: 'Only create Claude Code integration' },
     { command: 'claude-flow init --skip-claude', description: 'Only create V3 runtime' },
     { command: 'claude-flow init wizard', description: 'Interactive setup wizard' },
@@ -1816,10 +2268,22 @@ export const initCommand: Command = {
     { command: 'claude-flow init upgrade --verbose', description: 'Show detailed upgrade info' },
     { command: 'claude-flow init --codex', description: 'Initialize for OpenAI Codex (AGENTS.md)' },
     { command: 'claude-flow init --codex --full', description: 'Codex init with all canonical packaged skills' },
+    { command: 'claude-flow init --antigravity', description: 'Initialize for Google Antigravity CLI (agy hooks + rules)' },
+    { command: 'claude-flow init --antigravity --antigravity-mcp', description: 'Also register the ruflo MCP server with agy' },
+    { command: 'claude-flow init --grok', description: 'Initialize for Grok Build (.grok/, team bus, ADR-402)' },
+    { command: 'claude-flow init --grok --force', description: 'Overwrite existing Grok host files' },
+    { command: 'claude-flow init --grok --dry-run', description: 'Show what init --grok would write' },
+    { command: 'claude-flow init --grok --grok-statusline', description: 'Also add the Ruflo status row to ~/.grok/config.toml' },
+    { command: 'claude-flow init --commandcode', description: 'Initialize for Command Code (.mcp.json, .commandcode/ agents/skills/hooks/rules, team bus)' },
+    { command: 'claude-flow init --commandcode --commandcode-user', description: 'Install the Command Code surface at user level (~/.commandcode, every session)' },
+    { command: 'claude-flow init --commandcode --dry-run', description: 'Show what init --commandcode would write' },
+    { command: 'claude-flow init --commandcode --force', description: 'Overwrite existing Command Code agents, skills, rules and docs' },
     { command: 'claude-flow init --dual', description: 'Initialize for both Claude Code and Codex' },
     { command: 'claude-flow init --no-codex-detect', description: 'Skip auto-configuring OpenAI Codex even if it is installed' },
     { command: 'claude-flow init --no-skills-sh', description: 'Skip the post-init skills.sh registration' },
     { command: 'claude-flow init --all-agents', description: 'Install all agent categories (~89 agents; ADR-128 opt-in)' },
+    { command: 'claude-flow init --channel latest', description: 'Write floating @latest refs instead of pinning this version (ADR-545)' },
+    { command: 'claude-flow init --repin --dry-run', description: 'Show which refs in an existing project would be pinned' },
   ],
   action: initAction,
 };

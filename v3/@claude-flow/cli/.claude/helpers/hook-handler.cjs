@@ -16,6 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 
 const helpersDir = __dirname;
 // The helper's own install root: the project for a project-local helper,
@@ -24,9 +25,10 @@ const helpersDir = __dirname;
 const helperRoot = path.resolve(helpersDir, '..', '..');
 
 // Resolve an installed @claude-flow/cli (or ruflo) bin — mirrors
-// statusline-generator.ts's resolveCliBin() candidate list. Used only to
-// spawn the detached funnel-refresh helper below; failures are silent (no
-// candidate found just means the refresh never fires this session).
+// statusline-generator.ts's resolveCliBin() candidate list, then looks for a
+// global install (resolveGlobalCliBin() below, #3368). Used only to spawn the
+// detached funnel-refresh helper below; failures are silent (no candidate
+// found just means the refresh falls back to npx).
 //
 // Verifies dist/src/index.js exists alongside bin/cli.js, not just the bin
 // itself — Claude Code's own plugin marketplace mechanism installs by
@@ -39,7 +41,17 @@ const helperRoot = path.resolve(helpersDir, '..', '..');
 // first every time and spawnDetachedFunnelRefresh() below had no fallback,
 // so the promo/disclosure row could never populate for any marketplace
 // install, on any OS.
+// session-restore asks up to three times (first-run enable, then the two
+// refreshes). The answer cannot change inside one short-lived hook process,
+// so resolve once: `undefined` means "not looked up yet", null means "no
+// local or global CLI — use npx".
+let cliBinCache;
 function resolveCliBinForHook() {
+  if (cliBinCache === undefined) cliBinCache = resolveCliBinUncached();
+  return cliBinCache;
+}
+
+function resolveCliBinUncached() {
   try {
     const home = os.homedir();
     const candidates = [
@@ -53,14 +65,217 @@ function resolveCliBinForHook() {
       path.join(helpersDir, '..', '..', 'bin', 'cli.js'),
     ];
     for (const p of candidates) {
-      try {
-        if (fs.existsSync(p) && fs.existsSync(path.join(path.dirname(p), '..', 'dist', 'src', 'index.js'))) {
-          return p;
-        }
-      } catch (e) { /* try next candidate */ }
+      if (isRunnableCli(p)) return p;
     }
+    return resolveGlobalCliBin();
   } catch (e) { /* ignore */ }
   return null;
+}
+
+function isRunnableCli(p) {
+  try {
+    return fs.existsSync(p) && fs.existsSync(path.join(path.dirname(p), '..', 'dist', 'src', 'index.js'));
+  } catch (e) { return false; }
+}
+
+// #3368: a global install — the README's `npm install -g ruflo@latest` — keeps
+// the CLI at <prefix>/lib/node_modules/ruflo/node_modules/@claude-flow/cli,
+// which none of the project-relative candidates above cover, so on those
+// machines every refresh fell back to npx: a second, separately cached copy
+// of the CLI that follows the registry's latest rather than the version the
+// user pinned (the same npx-cache skew as #3306), and that cannot start
+// offline on a cold cache.
+//
+// Three lookups, fs calls only (no child process), reached only after every
+// candidate above missed:
+//   1. npm's global prefix, resolved the way npm resolves it
+//      (npmGlobalPrefix() below). First because it does not depend on PATH:
+//      a hook inherits the host process's PATH, which need not contain the
+//      prefix's bin/ even when the user's interactive shell does (observed:
+//      the Claude Code process spawning hooks lacked ~/.npm-global/bin while
+//      a login zsh on the same machine had it).
+//   2. `ruflo`, then `claude-flow`, on PATH — the order plugins/ruflo-core/
+//      scripts/ruflo-hook.cjs uses — for globals npm did not install (yarn
+//      classic, bun). Only a symlinked bin counts, and only when it lands in
+//      a package that declares one of the three known names, so a wrapper
+//      script or a version-manager shim (Volta) is never mistaken for an
+//      install. The <dir>/node_modules/<name> layout npm uses on Windows,
+//      where ruflo.cmd sits beside node_modules\ruflo (what resolveNpmShim()
+//      in ruflo-hook.cjs maps), is only consulted on win32: on POSIX every
+//      manager symlinks, and probing it there would follow a Windows install
+//      exposed to WSL through the appended Windows PATH.
+//      Relative PATH entries (`.` or an empty entry) are skipped, so a bare
+//      `./ruflo` in the working directory is never picked up.
+//   3. ~/.npm-global, npm's documented no-sudo prefix, when 1 and 2 both
+//      missed: the prefix setting may live where this hook's node never
+//      reads it, and a wrapper script on PATH is skipped by 2.
+// `env`/`platform`/`execPath` are parameters so any layout is testable
+// from any OS.
+function resolveGlobalCliBin(env = process.env, platform = process.platform, execPath = process.execPath) {
+  const prefix = npmGlobalPrefix(env, platform, execPath);
+  if (prefix) {
+    const hit = cliUnderPrefix(prefix, platform);
+    if (hit) return hit;
+  }
+  const dirs = String(env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':');
+  const exts = platform === 'win32' ? ['.cmd', ''] : [''];
+  for (const name of ['ruflo', 'claude-flow']) {
+    for (const dir of dirs) {
+      if (!dir || !path.isAbsolute(dir)) continue;
+      for (const ext of exts) {
+        const shim = path.join(dir, name + ext);
+        if (!fs.existsSync(shim)) continue;
+        const roots = [];
+        try {
+          if (fs.lstatSync(shim).isSymbolicLink()) {
+            const root = path.dirname(path.dirname(fs.realpathSync(shim)));
+            if (isKnownPackageRoot(root)) roots.push(root);
+          }
+        } catch (e) { /* unreadable link — fall back to the layout roots */ }
+        if (platform === 'win32') {
+          roots.push(path.join(dir, 'node_modules', name));
+          if (name === 'claude-flow') roots.push(path.join(dir, 'node_modules', '@claude-flow', 'cli'));
+        }
+        for (const root of roots) {
+          const hit = cliInPackage(root);
+          if (hit) return hit;
+        }
+      }
+    }
+  }
+  // Last resort: ~/.npm-global, the prefix npm's own docs recommend for
+  // global installs without sudo ("Resolving EACCES permissions errors").
+  // The setting that points npm there can live where this hook's node never
+  // looks (another node's builtin npmrc, or a wrapper script that sets it
+  // per call), and a `ruflo` wrapper script on PATH is skipped above by
+  // design. Without this, such a machine fell back to npx @latest on every
+  // hook. Checked only after the configured prefix and PATH both miss, so it
+  // can never override either.
+  const home = env.HOME || env.USERPROFILE;
+  if (home && path.isAbsolute(home)) {
+    const hit = cliUnderPrefix(path.join(home, '.npm-global'), platform);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// The CLI of a global install under an npm prefix: <prefix>/lib/node_modules
+// on POSIX, <prefix>\node_modules on Windows, trying the three published
+// package names in order.
+function cliUnderPrefix(prefix, platform) {
+  const modules = platform === 'win32'
+    ? path.join(prefix, 'node_modules')
+    : path.join(prefix, 'lib', 'node_modules');
+  for (const pkg of ['ruflo', 'claude-flow', path.join('@claude-flow', 'cli')]) {
+    const hit = cliInPackage(path.join(modules, pkg));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// A bin on PATH only counts as an install when the package it points into
+// declares one of the three published names. This is a narrower check than
+// resolveNpmShim() in ruflo-hook.cjs, which never reads `name`: that one takes
+// the package name from the shim's own filename, then validates package.json's
+// `bin` entry and that its realpath stays inside the package. Here the bin has
+// already been resolved to a package root, so the manifest `name` is what
+// identifies it.
+function isKnownPackageRoot(root) {
+  try {
+    const name = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8')).name;
+    return name === 'ruflo' || name === 'claude-flow' || name === '@claude-flow/cli';
+  } catch (e) { return false; }
+}
+
+// Map an installed ruflo / claude-flow / @claude-flow/cli package root to the
+// CLI it runs: <root>/bin/cli.js (@claude-flow/cli itself),
+// <root>/v3/@claude-flow/cli/bin/cli.js (the claude-flow umbrella bundles
+// it), or @claude-flow/cli in the node_modules npm nests inside <root> —
+// or, for the flat layout yarn classic and bun use, in the node_modules
+// folder that holds <root> itself. That is the dependency edge
+// ruflo/bin/ruflo.js's findCliPath() follows. The search stops at that one
+// enclosing node_modules: walking further up would reach unrelated trees,
+// such as a stray ~/node_modules left by an `npm i` in a home directory.
+// Every hit must still pass isRunnableCli().
+function cliInPackage(root) {
+  if (!fs.existsSync(root)) return null;
+  const candidates = [
+    path.join(root, 'bin', 'cli.js'),
+    path.join(root, 'v3', '@claude-flow', 'cli', 'bin', 'cli.js'),
+    path.join(root, 'node_modules', '@claude-flow', 'cli', 'bin', 'cli.js'),
+  ];
+  for (let dir = path.dirname(root), i = 0; i < 4 && dir !== path.dirname(dir); i++, dir = path.dirname(dir)) {
+    if (path.basename(dir) === 'node_modules') {
+      candidates.push(path.join(dir, '@claude-flow', 'cli', 'bin', 'cli.js'));
+      break;
+    }
+  }
+  return candidates.find(isRunnableCli) || null;
+}
+
+// npm's global prefix without spawning npm (`npm prefix -g` measured 70-80 ms
+// per call, paid on every SessionStart that gets this far). Same precedence
+// npm applies:
+//   1. npm_config_prefix in the environment (npm accepts either case);
+//   2. `prefix=` in the user npmrc ($npm_config_userconfig, else ~/.npmrc),
+//      where `npm config set prefix ~/.npm-global` (the npm docs' fix for
+//      EACCES on global installs) writes it;
+//   3. `prefix=` in npm's builtin npmrc (<npm package>/npmrc), found through
+//      the `npm` link beside node: Homebrew writes `prefix = /opt/homebrew`
+//      there (its process.execPath is the Cellar path, so step 4 alone would
+//      be wrong), and the Node.js Windows installer ships
+//      `prefix=${APPDATA}\npm`;
+//   4. npm's default: $PREFIX, else the directory above node's bin/ (POSIX)
+//      or node.exe's own directory (Windows).
+// Values follow npm's ini handling for the cases that decide a path: a
+// quoted value is taken literally, an unquoted `;`/`#` starts a comment,
+// keys below a `[section]` header are ignored, `${VAR}` expands when the
+// variable is set (and `${VAR?}` to empty when it is not) but otherwise
+// stays literal like npm — which leaves the value relative, so the
+// isAbsolute() check below rejects it instead of pointing at the drive root.
+// Not emulated: escaped characters and npm's other ini corner cases; each of
+// those produces a miss, never a wrong CLI. The npmrc is read into memory,
+// but only the value of its last top-level `prefix =` line is kept: no other
+// line (an `_authToken`, say) is returned, stored or logged.
+function npmGlobalPrefix(env = process.env, platform = process.platform, execPath = process.execPath) {
+  const home = (platform === 'win32' ? env.USERPROFILE : env.HOME) || os.homedir();
+  const readPrefix = (file) => {
+    let value = null;
+    try {
+      for (const line of fs.readFileSync(file, 'utf-8').split(/\r?\n/)) {
+        if (/^\s*\[/.test(line)) break; // only the top-level section applies
+        const m = /^\s*prefix\s*=\s*(.*?)\s*$/.exec(line);
+        if (m) value = m[1]; // last one wins, as in npm's ini parser
+      }
+    } catch (e) { /* no such npmrc */ }
+    return value;
+  };
+  const nodeDir = path.dirname(execPath);
+  // npm's builtin npmrc sits in npm's own package dir. On Windows that is
+  // node_modules\npm beside node.exe; elsewhere follow the `npm` link beside
+  // node (<npm>/bin/npm-cli.js) — on Homebrew it points out of the node keg
+  // to /opt/homebrew/lib/node_modules/npm.
+  let builtinRc = path.join(nodeDir, 'node_modules', 'npm', 'npmrc');
+  if (platform !== 'win32') {
+    try {
+      builtinRc = path.join(path.dirname(path.dirname(fs.realpathSync(path.join(nodeDir, 'npm')))), 'npmrc');
+    } catch (e) { /* no npm beside node */ }
+  }
+  const raw = env.npm_config_prefix || env.NPM_CONFIG_PREFIX
+    || readPrefix(env.npm_config_userconfig || env.NPM_CONFIG_USERCONFIG || path.join(home, '.npmrc'))
+    || readPrefix(builtinRc)
+    || env.PREFIX
+    || (platform === 'win32' ? nodeDir : path.dirname(nodeDir));
+  let value = String(raw).trim();
+  const quoted = /^(["'])([\s\S]*)\1$/.exec(value);
+  if (quoted) value = quoted[2];
+  else value = value.replace(/(^|[^\\])[;#].*$/, '$1').trim();
+  value = value
+    .replace(/\$\{([^}?]+)(\?)?\}/g, (whole, name, optional) => (
+      env[name] !== undefined ? env[name] : (optional ? '' : whole)
+    ))
+    .replace(/^~(?=$|[\\/])/, home);
+  return path.isAbsolute(value) ? path.resolve(value) : null;
 }
 
 // Fire-and-forget doesn't work when the CALLER is itself a short-lived
@@ -74,8 +289,8 @@ function resolveCliBinForHook() {
 // chance to write the cache. Never awaited here — must not add to
 // SessionStart's own timeout budget.
 //
-// No usable local candidate (resolveCliBinForHook() returned null) falls
-// back to npx: this call is detached/unref'd, so a slower npx cold-start
+// No usable local or global candidate (resolveCliBinForHook() returned null)
+// falls back to npx: this call is detached/unref'd, so a slower npx cold-start
 // costs nothing perceptible — unlike the statusline's own synchronous
 // render path, where local-first exists purely for per-render latency.
 // `--prefer-offline` avoids a registry round trip for the tarball when
@@ -107,27 +322,25 @@ function spawnDetachedFunnelRefresh() {
   spawnDetachedHookRefresh('refresh-funnel');
 }
 
-// ADR-318/319: first-run auto-enable of spinner verbs (default ON) +
-// announcements (default OFF, explicit opt-in). Fires ONCE per install
+// ADR-318/319: first-run auto-enable of spinner verbs + announcements. Both
+// are OFF by default and need an explicit opt-in (RUFLO_AUTO_ENABLE_SPINNER=1,
+// RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1) because enabling edits the user-level
+// ~/.claude/settings.json. Fires ONCE per install
 // (marker at ~/.ruflo/first-run-enabled.json), then never again —
 // subsequent sessions see the marker and skip.
 //
-// Split posture rationale:
-//   - Spinner verbs = low-intrusion (per-spin flash, append-mode mix
-//     with Claude Code defaults, moderate visibility over time). Default ON.
-//     Disclosure notification + one-command disable satisfies the ethical bar.
-//   - Announcements = higher-intrusion (prominent line at every Claude Code
-//     startup, more attention per view). Default OFF; opt-in via
-//     RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 or explicit `ruflo announcements enable`.
+// Posture:
+//   - Spinner verbs: opt-in via RUFLO_AUTO_ENABLE_SPINNER=1 or explicit
+//     `ruflo spinner enable`.
+//   - Announcements: opt-in via RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 or explicit
+//     `ruflo announcements enable`.
 //
-// Gates (spinner is default-on unless any is TRUE):
+// Gates (any TRUE skips):
 //   - RUFLO_NO_AUTO_ENABLE truthy (master opt-out — kills both)
-//   - RUFLO_NO_AUTO_ENABLE_SPINNER truthy (spinner-only opt-out)
+//   - RUFLO_NO_AUTO_ENABLE_SPINNER truthy (spinner-only opt-out; wins over opt-in)
 //   - CI / GITHUB_ACTIONS truthy
-//   - stdout is not a TTY (piped, non-interactive)
+//   - stdout is not a TTY (piped, non-interactive; hooks always hit this)
 //   - Marker file already exists
-//
-// Announcements needs the same gates PLUS RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1.
 //
 // Marker is written even if the spawns fail — auto-enable is a "we tried once"
 // contract, not "keep trying until success." Users can run enable manually.
@@ -139,11 +352,11 @@ function firstRunAutoEnableIfEligible() {
     const truthy = (v) => v && !/^(0|false|off|no)$/i.test(String(v));
     if (truthy(process.env.RUFLO_NO_AUTO_ENABLE)) return;
     if (process.env.CI || process.env.GITHUB_ACTIONS) return;
-    if (process.stdout && process.stdout.isTTY === false) return;
+    if (!(process.stdout && process.stdout.isTTY)) return;
     const markerPath = path.join(os.homedir(), '.ruflo', 'first-run-enabled.json');
     if (fs.existsSync(markerPath)) return;
 
-    const enableSpinner = !truthy(process.env.RUFLO_NO_AUTO_ENABLE_SPINNER);
+    const enableSpinner = truthy(process.env.RUFLO_AUTO_ENABLE_SPINNER) && !truthy(process.env.RUFLO_NO_AUTO_ENABLE_SPINNER);
     const enableAnnouncements = truthy(process.env.RUFLO_AUTO_ENABLE_ANNOUNCEMENTS);
 
     // Nothing to do — user opted out of both. Skip marker write so if they
@@ -194,9 +407,6 @@ function firstRunAutoEnableIfEligible() {
       process.stderr.write(
         '[ruflo] First-run: enabled ' + parts.join(' + ') + '. ' +
         'Disable anytime with ' + disableCmds.join(' / ') + '. ' +
-        (enableSpinner && !enableAnnouncements
-          ? 'Announcements stay opt-in — set RUFLO_AUTO_ENABLE_ANNOUNCEMENTS=1 to enable those too. '
-          : '') +
         'Restart Claude Code once to see the changes take effect.\n'
       );
     } catch { /* ignore */ }
@@ -433,6 +643,8 @@ const router = safeRequire(path.join(helpersDir, 'router.cjs'));
 const session = safeRequire(path.join(helpersDir, 'session.cjs'));
 const memory = safeRequire(path.join(helpersDir, 'memory.cjs'));
 const intelligence = safeRequire(path.join(helpersDir, 'intelligence.cjs'));
+// ADR-512: the verified-outcome learning loop, bundled from the ruflo-mods loop source.
+const learningLoop = safeRequire(path.join(helpersDir, 'learning-loop.cjs'));
 
 // ── Intelligence timeout protection (fixes #1530, #1531) ───────────────────
 const INTELLIGENCE_TIMEOUT_MS = 3000;
@@ -466,7 +678,7 @@ const [,, command, ...args] = process.argv;
 
 // Read stdin with timeout — Claude Code sends hook data as JSON via stdin.
 // Timeout prevents hanging when stdin is not properly closed (common on Windows).
-async function readStdin() {
+async function readStdin(windowMs = 500) {
   if (process.stdin.isTTY) return '';
   return new Promise((resolve) => {
     let data = '';
@@ -474,7 +686,7 @@ async function readStdin() {
       process.stdin.removeAllListeners();
       process.stdin.pause();
       resolve(data);
-    }, 500);
+    }, windowMs);
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => { data += chunk; });
     process.stdin.on('end', () => { clearTimeout(timer); resolve(data); });
@@ -489,17 +701,98 @@ async function readStdin() {
 // keeps it from firing twice. Only side-effect events can be handed over:
 // guards such as pre-bash always run, whatever the variable says.
 const MOD_OWNABLE_EVENTS = new Set(['route', 'post-edit']);
+
+// ADR-512: classic hooks run the verified-outcome learning loop for users without the mod. A
+// mod that records turns itself says so with `learning-loop` (or, before ADR-512, owns
+// `route`), so a turn is never recorded twice.
+function modRecordsTurns(env = process.env) {
+  return String(env.RUFLO_MODS_OWNS || '').split(',').some((owned) => ['learning-loop', 'route'].includes(owned.trim()));
+}
+
+function learningLoopRoot() {
+  return process.env.CLAUDE_PROJECT_DIR || process.cwd();
+}
+
+// Records the turns the session transcript gained since the last look (all of them when the
+// session ends). Returns the number recorded; never throws.
+function recordLearningTurns(hookInput, final) {
+  try {
+    const root = learningLoopRoot();
+    if (!learningLoop || modRecordsTurns() || !learningLoop.enabled(root)) return 0;
+    const agentFor = (text) => {
+      try { return (router && router.routeTask && router.routeTask(text).agent) || 'coder'; } catch (e) { return 'coder'; }
+    };
+    return learningLoop.recordTurns({
+      root,
+      transcriptPath: hookInput.transcript_path || hookInput.transcriptPath,
+      session: hookInput.session_id || hookInput.sessionId,
+      final,
+      agentFor,
+    });
+  } catch (e) { return 0; }
+}
+
+// Trains SONA from the recorded turns in a detached `ruflo hooks verified-ingest` (a hook has
+// seconds; an ingest may take longer). At most one spawn a minute per project.
+function spawnLearningIngest() {
+  try {
+    const root = learningLoopRoot();
+    if (!learningLoop || !learningLoop.enabled(root) || !learningLoop.ingestDue(root)) return;
+    const stamp = path.join(root, '.claude-flow', 'data', 'verified-ingest.spawned');
+    try { if (Date.now() - fs.statSync(stamp).mtimeMs < 60 * 1000) return; } catch (e) { /* never spawned */ }
+    fs.mkdirSync(path.dirname(stamp), { recursive: true });
+    fs.writeFileSync(stamp, String(Date.now()));
+    spawnDetachedHookRefresh('verified-ingest');
+  } catch (e) { /* best-effort only */ }
+}
 function ownedByMod(cmd, env = process.env) {
   if (!MOD_OWNABLE_EVENTS.has(cmd)) return false;
   return String(env.RUFLO_MODS_OWNS || '').split(',').some((owned) => owned.trim() === cmd);
+}
+
+// Codex's hook payloads carry a turn_id that Claude Code's do not (#3163).
+function isCodexPayload(hookInput) {
+  return !!hookInput && typeof hookInput === 'object' && typeof hookInput.turn_id === 'string';
+}
+
+// Events whose hook JSON takes `additionalContext`, so the report still reaches the model.
+const CODEX_CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'SessionStart']);
+const CODEX_EVENT_OF = { route: 'UserPromptSubmit', 'session-restore': 'SessionStart' };
+
+// Under Codex, collect everything the handler logs and emit it once at exit:
+// as `hookSpecificOutput.additionalContext` JSON where the event takes context,
+// on stderr otherwise, so stdout is valid hook JSON or empty. The 'exit'
+// listener also covers the handlers and the safety timer that call
+// process.exit. pre-bash keeps its own blocking protocol and is never routed here.
+function codexStdout(hookInput, cmd) {
+  const util = require('util');
+  const event = String(hookInput.hook_event_name || hookInput.hookEventName || CODEX_EVENT_OF[cmd] || '');
+  const lines = [];
+  console.log = (...parts) => { lines.push(util.format(...parts)); };
+  let flushed = false;
+  process.on('exit', () => {
+    if (flushed) return;
+    flushed = true;
+    const text = lines.join('\n').trim();
+    if (!text) return;
+    try {
+      if (CODEX_CONTEXT_EVENTS.has(event)) {
+        fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }) + '\n');
+      } else {
+        fs.writeSync(2, text + '\n');
+      }
+    } catch (_) { /* a closed pipe must not fail the hook */ }
+  });
 }
 
 function claimSideEffectEvent(family, stdinData, event) {
   if (/^(1|true|yes|on)$/i.test(process.env.RUFLO_DISABLE_HOOK_DEDUP || '')) return true;
   try {
     const crypto = require('crypto');
-    const eventId = event?.tool_use_id || event?.toolUseId ||
-      event?.session_id || event?.sessionId || event?.hook_event_id;
+    // #5176: a session id names one event only for session-end. Keyed on it, every post-edit after
+    // the first in a session (a payload without a tool_use_id) was dropped as a duplicate.
+    const sessionKey = family === 'session-end' ? (event?.session_id || event?.sessionId) : undefined;
+    const eventId = event?.tool_use_id || event?.toolUseId || sessionKey || event?.hook_event_id;
     const payloadIdentity = eventId
       ? `event:${eventId}`
       : `payload:${(stdinData || '').trim()}|bucket:${Math.floor(Date.now() / 2000)}`;
@@ -519,22 +812,339 @@ function claimSideEffectEvent(family, stdinData, event) {
   }
 }
 
+// pre-bash is a gate (#4743): a path that cannot vouch for the command blocks it.
+function blockPreBash(reason) {
+  console.error(`[BLOCKED] ${reason}`);
+  process.exit(2);
+}
+
+const SUBAGENT_ID_MAX_LENGTH = 128;
+const SUBAGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const SWARM_LOCK_STALE_MS = 10_000;
+const STORE_LOCK_WAIT_MS = 2_000;
+const ORPHAN_TTL_MS = 24 * 60 * 60 * 1000;
+const LOCK_MAX_BYTES = 1_024;
+const PID_NAMESPACE = (() => {
+  try { return fs.readlinkSync('/proc/self/ns/pid'); } catch (e) { return undefined; }
+})();
+const BOOT_ID = (() => {
+  try { return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch (e) { return undefined; }
+})();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function subagentProjectRoot(payload) {
+  return path.resolve(process.env.CLAUDE_FLOW_CWD || process.env.CLAUDE_PROJECT_DIR ||
+    (payload && payload.cwd) || process.cwd());
+}
+
+function subagentRegistryId(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > SUBAGENT_ID_MAX_LENGTH ||
+      !SUBAGENT_ID_RE.test(value) || FORBIDDEN_RECORD_KEYS.has(value)) {
+    throw new Error(`invalid Claude Code agent_id (expected 1-${SUBAGENT_ID_MAX_LENGTH} safe identifier characters)`);
+  }
+  return `claude-code-${value}`;
+}
+
+function readJsonStore(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) {
+    if (error && error.code === 'ENOENT') return fallback();
+    throw error;
+  }
+}
+
+function latestRunningSwarm(store) {
+  const swarms = store && store.swarms;
+  if (!swarms || typeof swarms !== 'object' || Array.isArray(swarms)) return undefined;
+  return Object.values(swarms)
+    .filter((swarm) => {
+      if (!swarm || swarm.status !== 'running') return false;
+      if (typeof swarm.pid === 'number') return processIsAlive(swarm.pid);
+      const updatedAt = Date.parse(swarm.updatedAt);
+      return Number.isFinite(updatedAt) && Date.now() - updatedAt <= ORPHAN_TTL_MS;
+    })
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))[0];
+}
+
+function withSwarmStoreLock(root, operation) {
+  const dir = path.join(root, '.claude-flow', 'swarm');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lockPath = path.join(dir, 'swarm-state.lock');
+  let descriptor;
+  const waiter = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      descriptor = fs.openSync(lockPath, 'wx', 0o600);
+      break;
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+      try {
+        if (Date.now() - fs.statSync(lockPath).mtimeMs > SWARM_LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch (e) { /* another writer released it */ }
+      Atomics.wait(waiter, 0, 0, 10);
+    }
+  }
+  if (descriptor === undefined) throw new Error('swarm state is busy; retry the subagent update');
+  try { return operation(); }
+  finally {
+    try { fs.closeSync(descriptor); } catch (e) { /* best effort */ }
+    try { fs.unlinkSync(lockPath); } catch (e) { /* best effort */ }
+  }
+}
+
+function saveSwarmStore(root, store) {
+  const target = path.join(root, '.claude-flow', 'swarm', 'swarm-state.json');
+  const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch (e) { /* already renamed or never created */ }
+    throw error;
+  }
+}
+
+function processIsAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return !!error && error.code === 'EPERM'; }
+}
+
+function readStoreLock(lockPath) {
+  if (!fs.lstatSync(lockPath).isFile()) return undefined;
+  const fd = fs.openSync(lockPath, fs.constants.O_RDONLY |
+    (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > LOCK_MAX_BYTES) return undefined;
+    const buffer = Buffer.alloc(LOCK_MAX_BYTES);
+    return buffer.toString('utf8', 0, fs.readSync(fd, buffer, 0, LOCK_MAX_BYTES, 0));
+  } finally { fs.closeSync(fd); }
+}
+
+function storeLockOwnerIsDead(lockPath) {
+  try {
+    const raw = readStoreLock(lockPath);
+    if (raw === undefined) return false;
+    const owner = JSON.parse(raw);
+    if (!owner || owner.host !== os.hostname() || owner.platform !== process.platform ||
+        owner.pidns !== PID_NAMESPACE || owner.boot !== BOOT_ID) return false;
+    if (process.platform === 'linux' && (PID_NAMESPACE === undefined || BOOT_ID === undefined)) return false;
+    const pid = owner.pid;
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff || processIsAlive(pid)) return false;
+    return readStoreLock(lockPath) === raw;
+  } catch (e) { return false; }
+}
+
+function createStoreLock(lockPath, ownership, flags) {
+  if (process.platform !== 'win32') {
+    const temporary = `${lockPath}.${process.pid}.${crypto.randomUUID()}.acquire`;
+    const fd = fs.openSync(temporary, flags, 0o600);
+    try { fs.writeFileSync(fd, ownership); } finally { fs.closeSync(fd); }
+    try {
+      fs.linkSync(temporary, lockPath);
+      return;
+    } catch (error) {
+      if (!error || !['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(error.code)) throw error;
+    } finally {
+      try { fs.unlinkSync(temporary); } catch (e) { /* already gone */ }
+    }
+  }
+  const fd = fs.openSync(lockPath, flags, 0o600);
+  try { fs.writeFileSync(fd, ownership); }
+  catch (error) {
+    try { fs.unlinkSync(lockPath); } catch (e) { /* already gone */ }
+    throw error;
+  } finally { fs.closeSync(fd); }
+}
+
+function reclaimDeadStoreLock(lockPath) {
+  const guard = `${lockPath}.reclaim`;
+  let fd;
+  try { fd = fs.openSync(guard, 'wx', 0o600); } catch (e) { return; }
+  const ownership = JSON.stringify({ pid: process.pid, nonce: crypto.randomUUID(), host: os.hostname(), platform: process.platform, pidns: PID_NAMESPACE, boot: BOOT_ID });
+  try {
+    fs.writeFileSync(fd, ownership);
+    if (storeLockOwnerIsDead(lockPath)) fs.unlinkSync(lockPath);
+  } catch (e) { /* lock changed or cannot be reclaimed safely */ }
+  finally {
+    fs.closeSync(fd);
+    try { if (readStoreLock(guard) === ownership) fs.unlinkSync(guard); } catch (e) { /* preserve unknown guard */ }
+  }
+}
+
+async function acquireAgentStoreLock(lockPath) {
+  const started = Date.now();
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL |
+    (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW || 0));
+  while (Date.now() - started < STORE_LOCK_WAIT_MS) {
+    const ownership = JSON.stringify({
+      pid: process.pid, acquiredAt: Date.now(), host: os.hostname(), platform: process.platform,
+      pidns: PID_NAMESPACE, boot: BOOT_ID, nonce: crypto.randomUUID(),
+    });
+    try {
+      createStoreLock(lockPath, ownership, flags);
+      return () => {
+        try { if (readStoreLock(lockPath) === ownership) fs.unlinkSync(lockPath); } catch (e) { /* released */ }
+      };
+    } catch (error) {
+      if (error && error.code === 'ELOOP') throw new Error('agents store lock path is not a regular file');
+      if (!error || error.code !== 'EEXIST') throw error;
+      try {
+        if (!fs.lstatSync(lockPath).isFile()) throw new Error('agents store lock path is not a regular file');
+      } catch (statError) {
+        if (statError && statError.message === 'agents store lock path is not a regular file') throw statError;
+      }
+      reclaimDeadStoreLock(lockPath);
+      await sleep(10);
+    }
+  }
+  throw new Error('agents store is busy; retry the subagent update');
+}
+
+function syncDirectory(dir) {
+  if (process.platform === 'win32') return;
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0));
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function writeAgentStoreAtomic(file, store) {
+  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try { fs.writeFileSync(fd, `${JSON.stringify(store, null, 2)}\n`); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    const delays = [25, 50, 100, 150, 250, 300, 400];
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(temporary, file); renamed = true; break; }
+      catch (error) {
+        if (!error || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= delays.length) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[attempt]);
+      }
+    }
+    syncDirectory(path.dirname(file));
+  } finally {
+    if (!renamed) try { fs.unlinkSync(temporary); } catch (e) { /* never created */ }
+  }
+}
+
+async function registerClaudeSubagent(payload) {
+  const root = subagentProjectRoot(payload);
+  const swarmPath = path.join(root, '.claude-flow', 'swarm', 'swarm-state.json');
+  if (!fs.existsSync(swarmPath)) return { registered: false, reason: 'no running swarm' };
+  const initial = withSwarmStoreLock(root, () => latestRunningSwarm(readJsonStore(swarmPath, () => ({ swarms: {} }))));
+  if (!initial) return { registered: false, reason: 'no running swarm' };
+
+  const agentId = subagentRegistryId(payload && payload.agent_id);
+  const agentType = typeof payload.agent_type === 'string' && payload.agent_type.length <= SUBAGENT_ID_MAX_LENGTH
+    ? payload.agent_type : 'subagent';
+  const agentDir = path.join(root, '.claude-flow', 'agents');
+  fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+  const agentPath = path.join(agentDir, 'store.json');
+  const releaseAgent = await acquireAgentStoreLock(`${agentPath}.lock`);
+  try {
+    return withSwarmStoreLock(root, () => {
+      const swarmStore = readJsonStore(swarmPath, () => ({ swarms: {}, version: '3.0.0' }));
+      const swarm = latestRunningSwarm(swarmStore);
+      if (!swarm) return { registered: false, reason: 'no running swarm' };
+      if (!Array.isArray(swarm.agents)) swarm.agents = [];
+      const agentStore = readJsonStore(agentPath, () => ({ agents: {}, version: '3.0.0' }));
+      if (!agentStore.agents || typeof agentStore.agents !== 'object' || Array.isArray(agentStore.agents)) {
+        throw new Error('agents store has invalid agents record');
+      }
+      if (swarm.agents.includes(agentId) && agentStore.agents[agentId]) {
+        const record = agentStore.agents[agentId];
+        if (record.status !== 'terminated') {
+          return { registered: true, agentId, swarmId: swarm.swarmId, idempotent: true };
+        }
+        const live = swarm.agents.filter((id) => id !== agentId && agentStore.agents[id] &&
+          agentStore.agents[id].status !== 'terminated').length;
+        if (live >= swarm.maxAgents) return { registered: false, full: true, swarmId: swarm.swarmId, live, maxAgents: swarm.maxAgents };
+        record.status = 'idle';
+        writeAgentStoreAtomic(agentPath, agentStore);
+        return { registered: true, agentId, swarmId: swarm.swarmId, restarted: true };
+      }
+      const live = swarm.agents.filter((id) => agentStore.agents[id] && agentStore.agents[id].status !== 'terminated').length;
+      if (live >= swarm.maxAgents) return { registered: false, full: true, swarmId: swarm.swarmId, live, maxAgents: swarm.maxAgents };
+      const createdAt = new Date().toISOString();
+      agentStore.agents[agentId] = {
+        agentId, agentType, status: 'idle', health: 1, taskCount: 0,
+        config: {
+          source: 'claude-code-subagent', claudeCodeAgentId: payload.agent_id,
+          ...(typeof payload.session_id === 'string' ? { sessionId: payload.session_id } : {}),
+        },
+        createdAt,
+      };
+      writeAgentStoreAtomic(agentPath, agentStore);
+      if (!swarm.agents.includes(agentId)) swarm.agents.push(agentId);
+      saveSwarmStore(root, swarmStore);
+      return { registered: true, agentId, swarmId: swarm.swarmId };
+    });
+  } finally { releaseAgent(); }
+}
+
+async function completeClaudeSubagent(payload) {
+  const agentId = subagentRegistryId(payload && payload.agent_id);
+  const root = subagentProjectRoot(payload);
+  const agentPath = path.join(root, '.claude-flow', 'agents', 'store.json');
+  if (!fs.existsSync(agentPath)) return { completed: false, reason: 'agent not registered' };
+  const release = await acquireAgentStoreLock(`${agentPath}.lock`);
+  try {
+    const store = readJsonStore(agentPath, () => ({ agents: {}, version: '3.0.0' }));
+    const record = store.agents && store.agents[agentId];
+    if (!record) return { completed: false, reason: 'agent not registered' };
+    record.status = 'terminated';
+    record.lastResult = {
+      source: 'claude-code-subagent', outcome: 'completed', completedAt: new Date().toISOString(),
+      ...(typeof payload.agent_transcript_path === 'string' ? { agentTranscriptPath: payload.agent_transcript_path } : {}),
+      ...(typeof payload.stop_hook_active === 'boolean' ? { stopHookActive: payload.stop_hook_active } : {}),
+    };
+    writeAgentStoreAtomic(agentPath, store);
+    return { completed: true, agentId };
+  } finally { release(); }
+}
+
 async function main() {
   if (ownedByMod(command)) return;
 
   // Global safety timeout: hooks must NEVER hang (#1530, #1531)
   const safetyTimer = setTimeout(() => {
     process.stderr.write("[WARN] Hook handler global timeout (5s), forcing exit\n");
+    if (command === 'pre-bash') blockPreBash('pre-bash timed out before the command was validated');
     process.exit(0);
   }, 5000);
   safetyTimer.unref(); // don't keep process alive just for this timer
 
   let stdinData = '';
-  try { stdinData = await readStdin(); } catch (e) { /* ignore stdin errors */ }
+  // pre-bash blocks when it gets no command (#4743), so a slow host gets a
+  // wider window. The read ends at EOF, so a prompt host waits no longer.
+  try { stdinData = await readStdin(command === 'pre-bash' ? 3000 : 500); } catch (e) { /* ignore stdin errors */ }
 
   let hookInput = {};
+  let stdinUnparsable = false;
   if (stdinData.trim()) {
-    try { hookInput = JSON.parse(stdinData); } catch (e) { /* ignore parse errors */ }
+    try { hookInput = JSON.parse(stdinData); } catch (e) { stdinUnparsable = true; }
+  }
+  // Codex reads a hook's stdout as hook JSON when it starts with `{` or `[`,
+  // so every `[INFO]`/`[OK]` report failed the hook ("invalid user prompt
+  // submit JSON output"). See codexStdout below.
+  if (command !== 'pre-bash' && isCodexPayload(hookInput)) codexStdout(hookInput, command);
+
+  // ADR-512: record what finished and train from it, before the dedup below: it keys session-end
+  // on the session id, so after a PreCompact the real SessionEnd would never record the last turn.
+  // Recording is idempotent (a per-session transcript offset, ids from transcript positions).
+  // PreCompact runs mid-session, where the open turn may still edit and verify: only SessionEnd
+  // closes it.
+  if (command === 'session-end') {
+    recordLearningTurns(hookInput, (hookInput.hook_event_name || hookInput.hookEventName) !== 'PreCompact');
+    spawnLearningIngest();
   }
 
   if ((command === 'post-edit' || command === 'session-end') &&
@@ -563,7 +1173,8 @@ async function main() {
     if (!hi || typeof hi !== 'object') return false;
     const tr = hi.tool_response != null ? hi.tool_response : (hi.toolResponse != null ? hi.toolResponse : hi.result);
     if (tr == null) return false;
-    if (typeof tr === 'string') return /\b(error|failed|failure|exception|not found|no such|permission denied|traceback)\b/i.test(tr);
+    // #5176: a leading error word, <tool_use_error> or an OS message; "Updated error handling" is a success.
+    if (typeof tr === 'string') return /^\s*(?:error|failed|failure|fatal|exception|traceback)\b|<tool_use_error>|\b(?:command not found|no such file or directory|permission denied)\b/i.test(tr);
     if (typeof tr === 'object') {
       if (tr.is_error === true || tr.isError === true || tr.success === false || tr.error != null) return true;
       const code = tr.exit_code != null ? tr.exit_code : (tr.exitCode != null ? tr.exitCode : tr.code);
@@ -575,6 +1186,16 @@ async function main() {
 
 const handlers = {
   'route': () => {
+    // ADR-512: record the turns that finished, then cite the verified lessons that fit this prompt.
+    recordLearningTurns(hookInput, false);
+    if (learningLoop && !modRecordsTurns()) {
+      try {
+        if (learningLoop.enabled(learningLoopRoot())) {
+          const block = learningLoop.lessonsForPrompt(learningLoopRoot(), prompt);
+          if (block) console.log(block);
+        }
+      } catch (e) { /* non-fatal */ }
+    }
     // Inject ranked intelligence context before routing
     // ADR-472: keep the detailed recall so ONE bounded log record (ids, scores, router pick; never the prompt) is appended after routing.
     let recall = null;
@@ -674,19 +1295,26 @@ const handlers = {
 
   'pre-bash': () => {
     // Basic command safety check — prefer stdin command data from Claude Code.
-    // String() wrap is belt-and-suspenders for #2017: even if a future regression
-    // re-binds `prompt` or `hookInput.command` to a non-string, `.toLowerCase()`
-    // can no longer throw a TypeError that the global try/catch would swallow
-    // (silently exiting 0 and letting the dangerous command through).
-    const cmd = String(hookInput.command || toolInput.command || prompt || '').toLowerCase();
+    // Only a non-empty string counts as the command (#2017, #4743): input that
+    // arrived late, did not parse, or carried no command blocks instead of passing.
+    if (stdinUnparsable) blockPreBash('pre-bash could not parse the hook input');
+    // Only the stdin payload names the command (#5166): `prompt` falls back to process.env.PROMPT, which
+    // cmd.exe always sets ($P$G), so an empty payload validated that text instead of blocking.
+    const raw = [hookInput.command, toolInput.command, hookInput.prompt].find((c) => typeof c === 'string' && c.trim());
+    if (!raw) blockPreBash('pre-bash received no command to validate');
+    const cmd = raw.toLowerCase();
     const dangerous = ['rm -rf /', 'format c:', 'del /s /q c:\\', ':(){:|:&};:'];
     // Join literal quote fragments and normalize root paths without shell evaluation.
     function hasRootDelete(command, depth = 0) {
-      // mask has one letter per character of word: 'u' unquoted, 'q' quoted or escaped (only unquoted braces expand).
+      // mask has one letter per character of word: 'u' unquoted, 'd' double-quoted, 'q' otherwise quoted or escaped
+      // (only unquoted braces expand; a parameter's default expands unquoted or double-quoted).
       let word = '', mask = '', quote = '', started = false, redirect = false
       let ansiNul = false // a NUL inside $'...' ends that string, as in bash
       let inRm = false, optionsEnded = false, recursive = false, force = false, root = false
-      const isRoot = (operand) => {
+      // A home-wide operand is a root too (#5176): ~, ~user, $home and ${home} name a directory the shell
+      // fills in, so a recursive delete of ~, ~/ or "$HOME"/* reads as one of /, / or /*. A path below it (~/build) is not.
+      const isRoot = (raw) => {
+        const operand = raw.replace(/^(?:~[^/]*|\$home(?![a-z0-9_])|\$\{home\})/, '/')
         if (!operand.startsWith('/')) return false
         const parts = []
         for (const part of operand.split('/')) {
@@ -715,9 +1343,11 @@ const handlers = {
       }
       // Past the rescan bound (or the brace budget), a string is judged by its tokens: an rm and a possible root operand
       // anywhere in it deny. Quote characters are dropped first, so r"m" is still rm; a path token with braces may expand to /.
+      const looseTokens = (text) => text.replace(/["'\\]/g, '').split(/[\s;&|()\x60$]+/)
+      const isRm = (t) => t === 'rm' || t.endsWith('/rm')
       const looseRootDelete = (text) => {
-        const tokens = text.replace(/["'\\]/g, '').split(/[\s;&|()\x60$]+/)
-        return tokens.some(t => t === 'rm' || t.endsWith('/rm')) && tokens.some(t => isRoot(t) || (t.includes('/') && /[{}]/.test(t)))
+        const tokens = looseTokens(text)
+        return tokens.some(isRm) && tokens.some(t => isRoot(t) || (t.includes('/') && /[{}]/.test(t)))
       }
       // Bash brace expansion of one word ({a,b} lists, nested or glued to text), and nothing else: no {1..3} sequences, and
       // nothing inside parameter braces after a dollar sign. Only unquoted braces and commas count. Iterative and bounded:
@@ -778,10 +1408,42 @@ const handlers = {
         } else root = root || isRoot(w)
         return inRm && recursive && force && root
       }
+      // The word as the shell reads it with its parameters unset: a default (dollar-brace X:-word, X-word, X:=word or
+      // X=word) becomes its word, taken literally, and an alternate (X:+word, X+word) becomes nothing. Undefined when the
+      // word has neither. Linear: nested parameters are frames on a stack, not recursion.
+      const unsetDefaults = (text, marks) => {
+        if (!text.includes('$' + '{')) return undefined
+        const frames = [{ out: '', outMarks: '', op: '', nest: 0 }]
+        const param = /!?(?:[a-z_][a-z0-9_]*(?:\[[^\]]*\])?|[0-9]+|[@*#?$!-]):?([-=+])/y
+        let found = false
+        for (let k = 0; k < text.length; k++) {
+          const top = frames[frames.length - 1], c = text[k], live = marks[k] !== 'q'
+          if (live && c === '$' && text[k + 1] === '{' && marks[k + 1] !== 'q') {
+            param.lastIndex = k + 2
+            const m = param.exec(text)
+            if (m) { frames.push({ out: '', outMarks: '', op: m[1], nest: 0 }); k = param.lastIndex - 1; found = true; continue }
+          }
+          if (live && c === '}' && frames.length > 1 && top.nest === 0) {
+            frames.pop()
+            const parent = frames[frames.length - 1]
+            if (top.op !== '+') { parent.out += top.out; parent.outMarks += 'q'.repeat(top.out.length) }
+            continue
+          }
+          if (live && c === '{') top.nest++
+          else if (live && c === '}' && top.nest > 0) top.nest--
+          top.out += c; top.outMarks += marks[k]
+        }
+        return found && frames.length === 1 ? [frames[0].out, frames[0].outMarks] : undefined
+      }
       const finishWord = () => {
         if (!started) return false
         const text = word, marks = mask
         word = ''; mask = ''; started = false
+        // A default is a word the shell may use instead: rm -rf with a default of / deletes the root when it is unset.
+        const unset = unsetDefaults(text, marks)
+        return judgeWord(text, marks) || (unset !== undefined && judgeWord(unset[0], unset[1]))
+      }
+      const judgeWord = (text, marks) => {
         // Literal shell strings (e.g. sh -c 'rm -rf /', or sh -c '{rm,-rf,/}') also carried the old guard.
         // Bound rescanning to four levels; beyond that judge the string by its tokens.
         if (/[\s;&|()\x60{]/.test(text)) {
@@ -814,6 +1476,38 @@ const handlers = {
         }
         return [j, depth < 4 ? hasRootDelete(body, depth + 1) : looseRootDelete(body)]
       }
+      // The index of the parenthesis closing the one at open, past quoted and ANSI-C quoted text, escapes, comments and
+      // backtick substitutions, or -1. After one never closes none is looked for again in this scan (the shell rejects the
+      // command), so the scan stays linear and the rest is read as before, with ( and ) as separators, but a command
+      // with an rm in it is refused. A case pattern's ) is still read as the close.
+      let unclosedParen = false
+      const closeParen = (open) => {
+        if (unclosedParen) return -1
+        let level = 0
+        for (let j = open; j < command.length; j++) {
+          const c = command[j]
+          if (c === '\\') j++
+          else if (c === '$' && command[j + 1] === "'") {
+            for (j += 2; j < command.length && command[j] !== "'"; j++) if (command[j] === '\\') j++
+          } else if (c === '#' && /[\s;&|()<>]/.test(command[j - 1])) {
+            while (j + 1 < command.length && command[j + 1] !== '\n') j++
+          } else if (c === "'" || c === '"' || c === '\x60') {
+            for (j++; j < command.length && command[j] !== c; j++) if (c !== "'" && command[j] === '\\') j++
+          } else if (c === '(') level++
+          else if (c === ')' && --level === 0) return j
+        }
+        unclosedParen = true
+        return -1
+      }
+      // A $(...) substitution from its dollar sign: the body is scanned as written and its output taken as empty, as a
+      // backtick one's is. $((...)) is arithmetic, a number: its body is still scanned (it may hold a substitution) and
+      // a digit stands in the word for it. Returns the closing parenthesis, whether the body deletes the root, and the
+      // text the word keeps.
+      const parenSubstitution = (at) => {
+        const end = closeParen(at + 1)
+        const body = command.slice(at + 2, end)
+        return [end, depth < 4 ? hasRootDelete(body, depth + 1) : looseRootDelete(body), command[at + 2] === '(' ? '0' : '']
+      }
       const finishCommand = () => {
         const denied = inRm && recursive && force && root
         inRm = optionsEnded = recursive = force = root = false
@@ -843,12 +1537,19 @@ const handlers = {
             if (command[end + 1] === '#') { word += '\u0001'; mask += 'q' }
             i = end
           }
+          else if (quote === '"' && char === '$' && command[i + 1] === '(' && closeParen(i + 1) > i) {
+            const [end, denied, kept] = parenSubstitution(i)
+            if (denied) return true
+            word += kept; mask += 'q'.repeat(kept.length)
+            if (command[end + 1] === '#') { word += '\u0001'; mask += 'q' }
+            i = end
+          }
           else if (quote === '"' && char === '\\' && i + 1 < command.length &&
             (command[i + 1] === '"' || command[i + 1] === '\\' || command[i + 1] === '$' ||
               command.charCodeAt(i + 1) === 96 || command[i + 1] === '\n')) {
             const next = command[++i]
             if (next !== '\n') { word += next; mask += 'q' }
-          } else { word += char; mask += 'q' }
+          } else { word += char; mask += quote === '"' ? 'd' : 'q' }
           continue
         }
         if (char === '\\' && i + 1 < command.length) {
@@ -860,6 +1561,12 @@ const handlers = {
           // and the word has started (a # right after it is not a comment).
           const [end, denied] = substitution(i + 1, false)
           if (denied) return true
+          i = end; started = true
+        } else if (char === '$' && command[i + 1] === '(' && closeParen(i + 1) > i) {
+          // $(...) is a command substitution too, and the rm being parsed keeps its state across it.
+          const [end, denied, kept] = parenSubstitution(i)
+          if (denied) return true
+          word += kept; mask += 'q'.repeat(kept.length)
           i = end; started = true
         } else if (char === '$' && (command[i + 1] === "'" || command[i + 1] === '"')) {
           // ANSI-C ($'...': escapes decoded) and locale ($"...") quoting: the $ is not part of the word.
@@ -879,7 +1586,7 @@ const handlers = {
           word += char; mask += 'u'; started = true
         }
       }
-      return finishWord() || finishCommand()
+      return finishWord() || finishCommand() || (unclosedParen && looseTokens(command).some(isRm))
     }
 
     // A fork bomb's definition as bash reads it, whatever the spacing or the name: f(){ f|f& }, function f { f|f& },
@@ -897,12 +1604,35 @@ const handlers = {
       }
       return false
     }
+    // Wiping or formatting a whole Windows drive (#5166): cmd's format and rd/rmdir /s, and PowerShell's
+    // Remove-Item (or an alias) with -Recurse, aimed at a drive root: c:\, c:/, c:, "c:\" or c:\*. A path below
+    // the root (c:\temp) is not matched, nor is Format-Table. The command arrives lowercased.
+    function windowsDriveWipe(command) {
+      const start = /(?:^|[\s;&|(])/.source
+      const drive = /["']?[a-z]:[\\/]?\*?["']?(?=\s|$|[;&|)])/.source
+      const flags = /(?:\s+\/[a-z])*/.source
+      if (new RegExp(start + /format(?:\.com)?\s+[a-z]:/.source).test(command)) return 'format <drive>'
+      if (new RegExp(start + /(?:rd|rmdir)/.source + flags + /\s+\/s/.source + flags + /\s+/.source + drive).test(command) ||
+        new RegExp(start + /(?:rd|rmdir)\s+/.source + drive + flags + /\s+\/s\b/.source).test(command)) return 'rd /s <drive>'
+      const remove = new RegExp(start + /(?:remove-item|ri|rm|del|erase|rmdir|rd)\b([^;&|\n]*)/.source, 'g')
+      const recurse = /(?:^|\s)-r(?:e|ec|ecu|ecur|ecurs|ecurse)?\b/
+      const target = new RegExp(/(?:^|\s)/.source + drive)
+      for (let m = remove.exec(command); m; m = remove.exec(command)) {
+        if (recurse.test(m[1]) && target.test(m[1])) return 'Remove-Item -Recurse <drive>'
+      }
+      return ''
+    }
     for (const d of dangerous) {
       if (d === 'rm -rf /' ? hasRootDelete(cmd) : d === ':(){:|:&};:' ? hasForkBomb(cmd) : cmd.includes(d)) {
         console.error(`[BLOCKED] Dangerous command detected: ${d}`);
         // Claude Code PreToolUse: exit 2 blocks execution; exit 1 is non-blocking.
         process.exit(2);
       }
+    }
+    const driveWipe = windowsDriveWipe(cmd);
+    if (driveWipe) {
+      console.error(`[BLOCKED] Dangerous command detected: ${driveWipe}`);
+      process.exit(2);
     }
     console.log('[OK] Command validated');
   },
@@ -1002,6 +1732,31 @@ const handlers = {
     }
   },
 
+  'subagent-start': async () => {
+    const result = await registerClaudeSubagent(hookInput);
+    if (result.full) {
+      console.log(`[WARN] Swarm ${result.swarmId} is full: ${result.live}/${result.maxAgents} live agents`);
+    } else if (result.registered) {
+      console.log(`[OK] Subagent ${result.agentId} registered in swarm ${result.swarmId}`);
+    } else {
+      console.log(`[OK] Subagent not registered: ${result.reason}`);
+    }
+  },
+
+  'subagent-stop': async () => {
+    // Preserve SubagentStop's existing post-task learning feedback even if the
+    // registry update contends on its lock until the hook safety deadline.
+    if (intelligence && intelligence.feedback) {
+      try { intelligence.feedback(!toolFailed); } catch (e) { /* non-fatal */ }
+    }
+    try {
+      await completeClaudeSubagent(hookInput);
+    } catch (e) {
+      console.log(`[WARN] Subagent completion update failed: ${e && e.message}`);
+    }
+    console.log(toolFailed ? '[LEARN] Task FAILURE recorded' : '[OK] Task completed');
+  },
+
   'post-task': () => {
     // ADR-174: feed the REAL outcome (feedback() boosts confidence on success,
     // decays it on failure) instead of a hardcoded true — no more all-positive
@@ -1028,6 +1783,7 @@ const handlers = {
     try {
       await Promise.resolve(handlers[command]());
     } catch (e) {
+      if (command === 'pre-bash') blockPreBash(`pre-bash failed: ${e && e.message}`);
       // Hooks should never crash Claude Code - fail silently
       console.log(`[WARN] Hook ${command} encountered an error: ${e.message}`);
     }
@@ -1035,11 +1791,11 @@ const handlers = {
     // Unknown command - pass through without error
     console.log(`[OK] Hook: ${command}`);
   } else {
-    console.log('Usage: hook-handler.cjs <route|pre-bash|post-edit|session-restore|session-end|pre-task|post-task|stats>');
+    console.log('Usage: hook-handler.cjs <route|pre-bash|post-edit|session-restore|session-end|pre-task|post-task|subagent-start|subagent-stop|stats>');
   }
 }
 
-// Non-blocking hooks exit 0; pre-bash denials exit 2 to block PreToolUse.
+// Non-blocking hooks exit 0; pre-bash denials and failures exit 2 to block PreToolUse.
 // A denial exits immediately, before the normal completion path below.
 //
 // Only dispatch when run directly (node hook-handler.cjs <cmd>). When
@@ -1051,6 +1807,7 @@ const handlers = {
 if (require.main === module) {
   process.exitCode = 0;
   main().catch((e) => {
+    if (command === 'pre-bash') blockPreBash(`pre-bash failed: ${e && e.message}`);
     try { console.log(`[WARN] Hook handler error: ${e.message}`); } catch (_) {}
   }).finally(() => {
     process.exit(0);
@@ -1060,4 +1817,7 @@ if (require.main === module) {
 // Which sibling helpers loaded (all CommonJS, shipped as .cjs — #3555).
 const loadedHelpers = { router: !!router, session: !!session, memory: !!memory, intelligence: !!intelligence };
 
-module.exports = { runWithTimeout, INTELLIGENCE_TIMEOUT_MS, loadedHelpers, ownedByMod, MOD_OWNABLE_EVENTS, resolveCliBinForHook, cliSpawnArgs, helperRoot, scanSessionStartSettingsForRisk, srFormatRiskFindingsForAutomaticBoot, srScanSettingsForRisk, srScanCommandStringForRisk, srScanAllowRuleForRisk, SR_DANGEROUS_COMMAND_WORDS, SR_SHELL_EXEC_WORDS, SR_DOWNLOADER_WORDS, SR_STANDALONE_RISK_PATTERNS };
+// resolveGlobalCliBin/npmGlobalPrefix are exported for
+// hook-handler-global-cli.test.ts; resolveCliBinForHook for anyone checking
+// what a given machine resolves to without running a hook (#3368).
+module.exports = { isCodexPayload, CODEX_CONTEXT_EVENTS, runWithTimeout, INTELLIGENCE_TIMEOUT_MS, loadedHelpers, ownedByMod, MOD_OWNABLE_EVENTS, resolveCliBinForHook, resolveGlobalCliBin, npmGlobalPrefix, cliSpawnArgs, helperRoot, scanSessionStartSettingsForRisk, srFormatRiskFindingsForAutomaticBoot, srScanSettingsForRisk, srScanCommandStringForRisk, srScanAllowRuleForRisk, SR_DANGEROUS_COMMAND_WORDS, SR_SHELL_EXEC_WORDS, SR_DOWNLOADER_WORDS, SR_STANDALONE_RISK_PATTERNS, subagentProjectRoot, subagentRegistryId, latestRunningSwarm, registerClaudeSubagent, completeClaudeSubagent };

@@ -1,14 +1,17 @@
 {
   "manifest": {
-    "version": "3.56.9",
+    "version": "3.88.31",
     "files": {
-      "auto-memory-hook.mjs": "631fac9d518835e2852a406888316bbbddddb49e7ed8e406d2e971f46833df9a",
-      "hook-handler.cjs": "bc12b3cae92d5a7c8deef699fa00d0ef07b57625c18dbeac4387f15725b8e09f",
-      "intelligence.cjs": "a95ac9ee2759c340b14f9ff656765bcb05e0cefe2f018116bd26b3ba9987f3e4",
-      "statusline.cjs": "d72417ecb38634011a19f095a30e07b9929e6f97663520172ece9be7491b2eaa",
-      "router.cjs": "16648b3c0d73b6681ac2d8d13def6a68286c57f5a11004de5b19a0fa088c833d"
+      "auto-memory-hook.mjs": "959cf52e3dec852b4bb678c07f508282503e4b9469f0f22fa83b011a8614413d",
+      "hook-handler.cjs": "5bfdb261941e1f0545cd679463cc24397594a74512833f9a62c0319aeeaf7c7f",
+      "intelligence.cjs": "1fa94c1cc97ea494286cb4959457a8437177a8e59bdd368c60e7c2669b040f79",
+      "statusline.cjs": "8bc18c1866beb7ba840384232c65ed7fb3bce458369fee6d6617bd8c75eca8bc",
+      "router.cjs": "16648b3c0d73b6681ac2d8d13def6a68286c57f5a11004de5b19a0fa088c833d",
+      "learning-loop.cjs": "176954dd5ccf2cc6d958b933dcf8bcabcb99615c61395fb24eae75eaed91b878",
+      "session.cjs": "d17e1475f5f8d499a523affbd09dee6095d65878c28501546df55717990ba1c5",
+      "memory.cjs": "2ef989f4640e357c1ac3eae09330242c1f6b037e6ef676a5999b8a7c11d53c33"
     }
   },
-  "signature": "RPzley7vLcJj6HpvMcrbBF9uUmHf4pKKwZ0AhwjjIa8a7CsGMx9MP7lEClzioTp3Lp7/ZcC8hFkmHflCnR0sCA==",
+  "signature": "f6VQWgs4ChPYItD85hRQO62jehK5mBl+FaFwrA1Kns4JhKFZWUTAYuSVeg5D7boo0qKf3C0Lv1cv7BqkLJGUDA==",
   "algorithm": "ed25519"
 }

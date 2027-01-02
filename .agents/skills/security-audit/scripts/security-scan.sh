@@ -24,7 +24,7 @@ npx @claude-flow/cli security scan --check xss
 
 # Secrets
 echo "Checking for hardcoded secrets..."
-npx @claude-flow/cli security validate --check secrets
+npx @claude-flow/cli security secrets
 
 # CVE scan
 echo "Scanning dependencies for CVEs..."

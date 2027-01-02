@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Structural + security smoke for ruflo-mods v0.6.2 (ADR-404, ADR-447).
+# Structural + security smoke for ruflo-mods v0.19.3 (ADR-404, ADR-447).
 # Static only: CI has no Claude Code, so the hooks module's behaviour is held
 # by v3/@claude-flow/cli/__tests__/mods/*.test.ts and, where function hooks are
 # on, by `claude plugin test plugins/ruflo-mods`.
@@ -12,9 +12,9 @@ ok()   { printf "PASS\n"; PASS=$((PASS+1)); }
 bad()  { printf "FAIL: %s\n" "$1"; FAIL=$((FAIL+1)); }
 HOOKS="$ROOT/hooks"
 
-step "1. plugin.json declares ruflo-mods 0.6.2"
+step "1. plugin.json declares ruflo-mods 0.19.3"
 grep -q '"name": "ruflo-mods"' "$ROOT/.claude-plugin/plugin.json" \
-  && grep -q '"version": "0.6.2"' "$ROOT/.claude-plugin/plugin.json" && ok || bad "name/version"
+  && grep -q '"version": "0.19.3"' "$ROOT/.claude-plugin/plugin.json" && ok || bad "name/version"
 
 step "2. hooks.json names exactly one module and no classic hook commands"
 grep -q '"modules": \["./register.ts"\]' "$HOOKS/hooks.json" && ! grep -q '"command"' "$HOOKS/hooks.json" \
@@ -27,8 +27,17 @@ deep=$(grep -rnE "from ['\"](\.\./){2,}" "$HOOKS" || true)
 [[ -z "$deep" ]] && ok || bad "$deep"
 
 step "4. no network, process, model or MCP calls (no network by default)"
-hits=$(grep -rnE '\$\.(http|process|model|mcp)\.' "$HOOKS" || true)
-[[ -z "$hits" ]] && ok || bad "$hits"
+# One exception (ADR-522): the opt-in context-delegate module makes one $.model.complete call, and register.ts loads it
+# only when the contextDelegation option is not "off" (the default), so a default install still makes no model call.
+# Second exception (ADR-530): route/index.ts makes one $.model.complete call only when the routeJudge option is on (off by default).
+# Third exception: route/index.ts makes one $.model.complete call only when the translatePrompts option is on (off by default).
+# Fifth exception: with routeJudge and translatePrompts both on, route/index.ts makes one call for both (judgeAndTranslate) instead of two.
+# Fourth exception (ADR-548): watch/index.ts is the one module that polls, fetches and runs a child; register.ts loads it only when the watchers option is on (off by default), and it needs no $.mcp.
+hits=$(grep -rnE '\$\.(http|process|model|mcp)\.' "$HOOKS" | grep -vE "^$HOOKS/context-delegate/index\.ts:[0-9]+:.*\\$\.model\.complete\(" | grep -vE "^$HOOKS/route/index\.ts:[0-9]+:.*options\.routeJudge \? await judgeRoute\(req => \\$\.model\.complete\(req\)" | grep -vE "^$HOOKS/route/index\.ts:[0-9]+:.*options\.translatePrompts \? translatePrompt\(req => \\$\.model\.complete\(req\)" | grep -vE "^$HOOKS/route/index\.ts:[0-9]+:.*both \? await judgeAndTranslate\(req => \\$\.model\.complete\(req\)" | grep -vE "^$HOOKS/watch/" || true)
+gated=$(grep -c "if (opts.contextDelegation !== 'off') registerContextDelegate(" "$HOOKS/register.ts" || true)
+wgated=$(grep -c "if (opts.watchers) registerWatch(" "$HOOKS/register.ts" || true)
+nomcp=$(grep -nE '\$\.mcp\.' "$HOOKS/watch" -r || true)
+[[ -z "$hits" && -z "$nomcp" && "$gated" == "1" && "$wgated" == "1" ]] && ok || bad "${hits:-${nomcp:-context-delegate must be loaded only when contextDelegation is not off, and watchers only when the watchers option is on}}"
 
 step "5. only the documented events are hooked"
 events=$(grep -rhoE "on\('[a-z.*]+'" "$HOOKS" | sort -u | tr '\n' ' ')

@@ -10,13 +10,15 @@ import type { ActionSpec } from './actions'
 import { devLines, fieldRule, fieldValue, need, tool, type DevField, type DevFields } from './data/devtools'
 import type { Host } from './host'
 import type { PaletteEntry } from './palette'
+import { RURE, RURE_GROUPS, rurePreflight } from './rure'
 import { SANDBOX, SANDBOX_GROUPS } from './sandbox'
+import { resolveLauncher } from './launcher'
 import type { State } from './state'
 
 /** `read`: local, $0, changes nothing. `local`: local compute that keeps nothing. Then writes, the network, money, deletes. */
 export type DevCost = 'read' | 'local' | 'writes' | 'network' | 'spends' | 'deletes'
 
-export type DevGroup = 'github' | 'analyze' | 'cow' | 'wasm' | 'browser' | 'terminal' | 'providers' | 'plugins' | 'ruvllm' | 'daa' | 'brain' | 'managed' | 'maint' | 'tmux' | 'rvm'
+export type DevGroup = 'github' | 'analyze' | 'cow' | 'wasm' | 'browser' | 'terminal' | 'providers' | 'plugins' | 'ruvllm' | 'daa' | 'brain' | 'managed' | 'maint' | 'tmux' | 'rvm' | 'rure-auto' | 'rure-app' | 'rure-native'
 
 export type DevEntry = {
   id: string
@@ -34,7 +36,7 @@ export type DevEntry = {
   /** A fixed command outside ruflo (tmux): the whole argv, run as it is, with no CLI prefix; null when a field breaks its rule. */
   exec?: (fields: DevFields) => readonly string[] | null
   /** The program the entry needs: while it is known missing, the row is n/a. */
-  needs?: 'tmux'
+  needs?: 'tmux' | 'rvagent-wasm'
   /** How its output reads, when `labLines` would not say it well. */
   read?: (stdout: string, stderr: string, ok: boolean) => string[]
   /** Not runnable from the console: the reason the row shows instead of a button. */
@@ -58,6 +60,7 @@ export const DEV_GROUPS: readonly { id: DevGroup; title: string; right: string }
   { id: 'managed', title: 'Managed agents', right: 'Anthropic cloud · every call asks' },
   { id: 'maint', title: 'Maintenance', right: 'cleanup · update · migrate · process · appliance' },
   ...SANDBOX_GROUPS,
+  ...RURE_GROUPS,
 ]
 
 const SESSION = 'ruflo-console'
@@ -101,10 +104,10 @@ export const DEV: readonly DevEntry[] = [
   { id: 'dt-cow-promote', group: 'cow', name: 'PROMOTE', about: 'merge this branch .rvf into its base', label: 'agenticow promote the branch into its base', cost: 'writes', input: 'path', args: f => need(f, ['path'], v => tool('agenticow_promote', { branchPath: v.path })), note: 'writes the branch edits and tombstones into its base .rvf' },
   { id: 'dt-cow-vectors', group: 'cow', name: 'QUERY · INGEST · SPECULATE', about: 'n/a here: they take vectors and records as JSON arrays', label: 'agenticow query, ingest, speculate', cost: 'read', na: 'they take vectors or records (JSON arrays) a field cannot carry: call agenticow_query/ingest/speculate from an agent' },
 
-  { id: 'dt-wasm-gallery', group: 'wasm', name: 'GALLERY', about: 'every agent template in the gallery', label: 'WASM gallery: the templates', cost: 'read', args: fixed(tool('wasm_gallery_list', {})) },
-  { id: 'dt-wasm-categories', group: 'wasm', name: 'CATEGORIES', about: 'the gallery by category', label: 'WASM gallery categories', cost: 'read', args: fixed(tool('wasm_gallery_categories', {})) },
-  { id: 'dt-wasm-search', group: 'wasm', name: 'SEARCH', about: 'the gallery for the search field’s words', label: 'search the WASM gallery', cost: 'read', input: 'query', args: f => need(f, ['query'], v => tool('wasm_gallery_search', { query: v.query })) },
-  { id: 'dt-wasm-list', group: 'wasm', name: 'AGENTS', about: 'agents in the answering process (exec keeps none)', label: 'list WASM agents', cost: 'read', args: fixed(tool('wasm_agent_list', {})) },
+  { id: 'dt-wasm-gallery', group: 'wasm', name: 'GALLERY', about: 'every agent template in the gallery', label: 'WASM gallery: the templates', cost: 'read', needs: 'rvagent-wasm', args: fixed(tool('wasm_gallery_list', {})) },
+  { id: 'dt-wasm-categories', group: 'wasm', name: 'CATEGORIES', about: 'the gallery by category', label: 'WASM gallery categories', cost: 'read', needs: 'rvagent-wasm', args: fixed(tool('wasm_gallery_categories', {})) },
+  { id: 'dt-wasm-search', group: 'wasm', name: 'SEARCH', about: 'the gallery for the search field’s words', label: 'search the WASM gallery', cost: 'read', needs: 'rvagent-wasm', input: 'query', args: f => need(f, ['query'], v => tool('wasm_gallery_search', { query: v.query })) },
+  { id: 'dt-wasm-list', group: 'wasm', name: 'AGENTS', about: 'agents in the answering process (exec keeps none)', label: 'list WASM agents', cost: 'read', needs: 'rvagent-wasm', args: fixed(tool('wasm_agent_list', {})) },
   { id: 'dt-wasm-agent', group: 'wasm', name: 'CREATE · PROMPT · STATE · STOP', about: 'n/a here: an agent id dies with its CLI process', label: 'WASM agent create, prompt, state, terminate', cost: 'read', na: IN_PROCESS },
 
   { id: 'dt-br-open', group: 'browser', name: 'OPEN', about: 'open the URL field in the session', label: 'open the URL in the browser', cost: 'network', input: 'url', args: f => need(f, ['url'], v => tool('browser_open', { url: v.url, session: SESSION })), note: 'the browser loads the page from the network' },
@@ -169,6 +172,7 @@ export const DEV: readonly DevEntry[] = [
   { id: 'dt-app-inspect', group: 'maint', name: 'APPLIANCE', about: 'the RVFA header and sections of the path field’s .rvf', label: 'appliance inspect', cost: 'read', input: 'path', args: f => need(f, ['path'], v => ['appliance', 'inspect', '-f', v.path, '--json']) },
   { id: 'dt-app-verify', group: 'maint', name: 'APPLIANCE VERIFY', about: 'its integrity (quick, no capability tests)', label: 'appliance verify --quick', cost: 'read', input: 'path', args: f => need(f, ['path'], v => ['appliance', 'verify', '-f', v.path, '--quick']) },
   ...SANDBOX,
+  ...RURE,
 ]
 
 /** What an entry's own `cost` says its class is: the console's confirm gate never reads an action as less than this. `local` and `read` declare nothing. */
@@ -192,6 +196,7 @@ export function devSpec(entry: DevEntry, fields: DevFields): ActionSpec | null {
     ...(DECLARED[entry.cost] !== undefined && { declared: DECLARED[entry.cost] }),
     ...(entry.note !== undefined && { note: entry.note }),
     ...(entry.timeoutMs !== undefined && { timeoutMs: entry.timeoutMs }),
+    ...(entry.group.startsWith('rure-') && fields.sample !== '' && { preflight: rurePreflight(entry, fields.sample, args) }),
   }
 }
 
@@ -212,7 +217,7 @@ export function devWhy(entry: DevEntry, fields: DevFields): string {
 }
 
 /** A value each field accepts, to find which field kept an entry from running. */
-const SAMPLE: DevFields = { ref: 'HEAD', path: 'memory.rvf', label: 'l', url: 'https://example.com', target: '@e1', query: 'q', task: 't', cmd: 'c', id: 'i', note: 'n', session: 's', send: 'c' }
+const SAMPLE: DevFields = { ref: 'HEAD', path: 'memory.rvf', label: 'l', url: 'https://example.com', target: '@e1', query: 'q', task: 't', cmd: 'c', id: 'i', note: 'n', session: 's', send: 'c', sample: 'app/x' }
 
 /**
  * Every runnable entry as a palette entry, so `/ruflo run dt-diff HEAD~3` works headless: an entry with an input field
@@ -221,7 +226,7 @@ const SAMPLE: DevFields = { ref: 'HEAD', path: 'memory.rvf', label: 'l', url: 'h
 export function devPalette(state: State): PaletteEntry[] {
   const fields = state.devtools.fields
 
-  return DEV.map(entry => withTmux(entry, state.devtools.tmux)).filter(entry => entry.na === undefined).map(entry => {
+  return DEV.map(entry => withNeeds(entry, state.devtools)).filter(entry => entry.na === undefined).map(entry => {
     const input = entry.input
 
     if (input === undefined) return { id: entry.id, group: 'devtools', label: entry.label, run: { kind: 'spec', spec: devSpec(entry, fields), why: devWhy(entry, fields) } }
@@ -248,13 +253,68 @@ export function devPalette(state: State): PaletteEntry[] {
 /** The entry as the console can use it now: n/a, with the reason, while the program it needs is known to be missing. */
 export const withTmux = (entry: DevEntry, tmux: State['devtools']['tmux']): DevEntry => (entry.needs === 'tmux' && tmux === 'missing' && entry.na === undefined ? { ...entry, na: 'tmux is not installed on this machine: install it, then open this page again' } : entry)
 
+/** Why a WASM row is n/a: the package, the command that installs it next to a global ruflo, and that npx cannot see it (ADR-532). */
+export const RVAGENT_WASM_NA = '@ruvector/rvagent-wasm is not installed: run `npm install -g @ruvector/rvagent-wasm` (a global ruflo only; npx ruflo cannot see it), then open this page again'
+
+/** `withTmux` for the rvagent-wasm package: n/a with the install text while the probe found it missing; otherwise unchanged. */
+export const withRvagentWasm = (entry: DevEntry, wasm: State['devtools']['rvagentWasm']): DevEntry => (entry.needs === 'rvagent-wasm' && wasm === 'missing' && entry.na === undefined ? { ...entry, na: RVAGENT_WASM_NA, about: `n/a here: ${RVAGENT_WASM_NA}` } : entry)
+
+/** Every `needs` check in one place: the entry as the console can use it with what the probes found. */
+export const withNeeds = (entry: DevEntry, devtools: Pick<State['devtools'], 'tmux' | 'rvagentWasm'>): DevEntry => withRvagentWasm(withTmux(entry, devtools.tmux), devtools.rvagentWasm)
+
+/** `available` from `agent wasm-status --format json`: tolerates a warning line before the JSON; null when it says nothing. */
+export function wasmAvailability(stdout: string): boolean | null {
+  const found = /"available"\s*:\s*(true|false)/.exec(stdout)
+
+  return found === null ? null : found[1] === 'true'
+}
+
+/**
+ * Is @ruvector/rvagent-wasm here? Asked of the CLI itself, through the launcher the WASM rows run with, so both resolve
+ * the package from the same install (ADR-532). Only a clear `available: false` hides rows: a failed, slow or unreadable
+ * probe leaves them runnable. Asked again on every Dev Tools open until it is found, so installing the package and
+ * reopening the page brings the rows back; a launcher that would download the CLI (cold npx) is never used for it.
+ */
+export async function probeRvagentWasm(state: State, host: Host): Promise<void> {
+  if (state.devtools.rvagentWasm === 'present' || probing.has(state)) return
+  probing.add(state)
+
+  try {
+    const launcher = await resolveLauncher(host, state)
+
+    // A cold launcher is `npx -y`: opening a page must not download the CLI. Leave it unknown; the rows stay runnable.
+    if (launcher.kind !== 'cold') {
+      const result = await host.run([...launcher.prefix, 'agent', 'wasm-status', '--format', 'json'], 30_000)
+      const available = result.exitCode === 0 ? wasmAvailability(result.stdout) : null
+
+      if (available !== null) state.devtools.rvagentWasm = available ? 'present' : 'missing'
+    }
+  } catch {
+    // Leave it as it was: an unknown state keeps the rows runnable.
+  } finally {
+    probing.delete(state)
+  }
+
+  host.invalidate()
+}
+
+/** Consoles with a probe in flight, so two quick opens do not run two CLIs. */
+const probing = new WeakSet<State>()
+
 /** Which entry Enter in each field runs; a field with none only keeps its text. */
 const SUBMITS: Partial<Record<DevField, string>> = { task: 'dt-brain', ref: 'dt-diff', path: 'dt-cow-status', session: 'dt-sb-capture', send: 'dt-sb-send', url: 'dt-br-open', target: 'dt-br-click', query: 'dt-plug-search', cmd: 'dt-term-exec' }
 
+/** Enter in a field on a page of its own: the entry that page runs for it, where that differs from the shared `SUBMITS` (the ruRE page, ADR-494). */
+const PAGE_SUBMITS: Partial<Record<DevGroup, Partial<Record<DevField, string>>>> = {
+  'rure-auto': { sample: 'dt-re-auto' },
+  'rure-app': { sample: 'dt-re-js', query: 'dt-re-find' },
+  'rure-native': { sample: 'dt-re-bin' },
+}
+
 export type DevtoolsActions = {
   draft: (field: DevField, text: string) => void
-  /** Enter in a field: keep its text and run its entry (a read at once, the rest asked first). */
-  submit: (field: DevField, text: string) => void
+  /** Enter in a field: keep its text and run its entry (a read at once, the rest asked first); `group` is the section the field is drawn in. */
+  submit: (field: DevField, text: string, group?: DevGroup) => void
 }
 
 export function devtoolsActions(state: State, host: Host, run: (id: string, text: string) => boolean, refuse: (why: string) => void): DevtoolsActions {
@@ -262,11 +322,11 @@ export function devtoolsActions(state: State, host: Host, run: (id: string, text
     draft: (field, text) => {
       state.devtools.fields[field] = text
     },
-    submit: (field, text) => {
+    submit: (field, text, group) => {
       state.devtools.fields[field] = text
       host.invalidate()
 
-      const id = SUBMITS[field]
+      const id = (group === undefined ? undefined : PAGE_SUBMITS[group]?.[field]) ?? SUBMITS[field]
 
       if (id === undefined) return
       if (fieldValue(field, text) === null) refuse(`${field} field: ${fieldRule(field)}`)

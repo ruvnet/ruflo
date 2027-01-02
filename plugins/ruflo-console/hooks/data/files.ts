@@ -6,6 +6,7 @@
  * Never listed here, never read: `.claude-flow/federation/key-*.json`, `~/.ruflo/nostr.key` and `~/.ruflo/channels.json`
  * hold private keys. The console names the first by listing the folder and stats the second only with federation enabled.
  */
+import { trimTrailing } from './paths'
 
 /** The `$.fs` calls a reader makes; each may reject. */
 export type ReaderFs = {
@@ -115,13 +116,13 @@ export async function readBounded(fs: ReaderFs, cache: ReadCache, path: string, 
 }
 
 /** Joins a root and a relative path with one slash. */
-export const under = (root: string, path: string): string => `${root.replace(/\/+$/, '')}/${path}`
+export const under = (root: string, path: string): string => `${trimTrailing(root)}/${path}`
 
 /** Every file the console reads, as text or the reason it has none, and how many changed since the last pass. */
 export type DiskRead = { project: Record<ProjectKey, Read>; home: Record<keyof typeof HOME, Read>; changed: number; federationNodes: string[] | null; hasNostrKey: boolean | null }
 
 /** Reads every file in parallel; nothing here rejects. `home` and `configDir` are null when unknown. */
-export async function readDisk(fs: ReaderFs, cache: ReadCache, cwd: string, home: string | null, configDir: string | null = home === null ? null : `${home}/.claude`, federationNetwork = false): Promise<DiskRead> {
+export async function readDisk(fs: ReaderFs, cache: ReadCache, cwd: string, home: string | null, configDir: string | null = home === null ? null : `${home}/.claude`, federationNetwork = false, skip: readonly ProjectKey[] = []): Promise<DiskRead> {
   const mtimeOf = (held: ReadCache extends Map<string, infer V> ? V : never) => ('mtimeMs' in held ? held.mtimeMs : -1)
   const before = new Map([...cache].map(([path, held]) => [path, mtimeOf(held)]))
   const projectKeys = Object.keys(PROJECT) as ProjectKey[]
@@ -129,7 +130,7 @@ export async function readDisk(fs: ReaderFs, cache: ReadCache, cwd: string, home
   const missingHome: Read = { text: null, reason: 'missing' }
   const [projectReads, homeReads, federationNodes, hasNostrKey] = await Promise.all([
     // ADR-450 T2: the one mod status file read here must be a regular file, like the per-plugin ones in readMods.
-    Promise.all(projectKeys.map(key => readBounded(fs, cache, under(cwd, PROJECT[key]), READ_MAX, key === 'agentdbMod'))),
+    Promise.all(projectKeys.map(key => skip.includes(key) ? Promise.resolve<Read>({ text: null, reason: 'refused' }) : readBounded(fs, cache, under(cwd, PROJECT[key]), READ_MAX, key === 'agentdbMod'))),
     Promise.all(homeKeys.map(key => (configDir === null ? Promise.resolve(missingHome) : readBounded(fs, cache, under(configDir, HOME[key]))))),
     fs
       .list(under(cwd, FEDERATION_DIR))

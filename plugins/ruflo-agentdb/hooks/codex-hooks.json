@@ -1,0 +1,27 @@
+{
+  "description": "Native Codex memory secret guard and session status: a PreToolUse command hook refuses a memory write (memory_store, agentdb_*-store, hooks_remember and the other writers the Claude guard screens) that holds a key, token or password. Prompt recall, /agentdb-mod interception and the Claude module hooks stay Claude Code only; see plugins/ruflo-agentdb/hooks/hooks.json.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-hook.cjs\" SessionStart",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-hook.cjs\" PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

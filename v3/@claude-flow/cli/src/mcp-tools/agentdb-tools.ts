@@ -13,7 +13,10 @@ import { feedbackPatternsSchema, validateFeedbackPatterns } from '../memory/feed
  */
 
 import type { MCPTool } from './types.js';
+import { agentdbInventoryTools } from './agentdb-inventory-tools.js';
 import { validateIdentifier, validateText } from './validate-input.js';
+import { agentdbEpisodeCrudTools } from './agentdb-episode-tools.js';
+import { agentdbHierarchicalInventoryTools } from './agentdb-hierarchical-inventory-tools.js';
 
 // ===== Shared validation helpers =====
 
@@ -197,7 +200,13 @@ export const agentdbPatternStore: MCPTool = {
       const result = await bridge.bridgeStorePattern({ pattern, type, confidence });
       if (result && result.success === false) {
         // #3691: the write was refused/not persisted — never acknowledge it.
-        return { success: false, error: `Pattern store failed: ${result.error ?? 'write not persisted'}`, controller: result.controller };
+        return {
+          success: false,
+          error: `Pattern store failed: ${result.error ?? 'write not persisted'}`,
+          controller: result.controller,
+          // #5538: an id with persisted:false means the pattern is held in memory only.
+          ...(result.persisted === false ? { patternId: result.patternId, persisted: false } : {}),
+        };
       }
       if (result) {
         // #3288: `controller: 'reasoningBank'` is the ONLY label that means
@@ -306,6 +315,13 @@ export const agentdbPatternSearch: MCPTool = {
         };
       }
 
+      // #4714 — an empty result is only a healthy zero-match when the
+      // ReasoningBank controller itself ran and reported no error. `null`
+      // (no registry) and `bridge-fallback` (controller not used) do not
+      // qualify, and neither does an empty list that carries a read error.
+      const reasoningBankError = typeof result?.error === 'string' ? result.error : undefined;
+      const reasoningBankRanClean = !!result && result.controller === 'reasoningBank' && !reasoningBankError;
+
       // #1889 — symmetric fallback. pattern-store writes to the `pattern`
       // namespace via memory_store when ReasoningBank is unavailable; the
       // search path used to return an empty list with `controller: 'unavailable'`
@@ -319,23 +335,37 @@ export const agentdbPatternSearch: MCPTool = {
       try {
         const { searchEntries, listEntries, getEntry } = await import('../memory/memory-initializer.js');
 
-        const parseEntry = (e: Record<string, unknown>): Record<string, unknown> | null => {
+        const entryText = (e: Record<string, unknown>): string | undefined => {
           const raw = typeof e.content === 'string' ? e.content : (e as { value?: unknown }).value;
-          if (typeof raw !== 'string') return null;
+          return typeof raw === 'string' ? raw : undefined;
+        };
+        const parseJsonObject = (raw: string): Record<string, unknown> | undefined => {
           try {
-            const parsed = JSON.parse(raw);
-            const confidence = typeof parsed.confidence === 'number' ? parsed.confidence : 0.8;
-            if (confidence < minConfidence) return null;
-            return {
-              patternId: e.key ?? e.id,
-              pattern: parsed.pattern,
-              type: parsed.type ?? 'general',
-              confidence,
-              score: typeof e.score === 'number' ? e.score : undefined,
-            };
+            const parsed: unknown = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
           } catch {
-            return null;
+            return undefined;
           }
+        };
+        // `raw` must be the FULL stored value, never a search preview (#5727).
+        const parseEntry = (e: Record<string, unknown>, raw = entryText(e)): Record<string, unknown> | null => {
+          if (typeof raw !== 'string') return null;
+          const score = typeof e.score === 'number' ? e.score : undefined;
+          const parsed = parseJsonObject(raw);
+          if (!parsed) {
+            // #5727: a value that is not a JSON pattern record used to be
+            // dropped without a word. Keep the hit with its raw text instead.
+            return { patternId: e.key ?? e.id, pattern: raw, type: 'general', score, unparsed: true };
+          }
+          const confidence = typeof parsed.confidence === 'number' ? parsed.confidence : 0.8;
+          if (confidence < minConfidence) return null;
+          return {
+            patternId: e.key ?? e.id,
+            pattern: parsed.pattern,
+            type: parsed.type ?? 'general',
+            confidence,
+            score,
+          };
         };
 
         // Tier 1 — semantic
@@ -347,16 +377,49 @@ export const agentdbPatternSearch: MCPTool = {
         // throwing) as the latter. Capture whichever fires so a caller that
         // lands on tier=substring can tell why, instead of source-reading.
         let semanticError: string | undefined;
+        // #5727: a failed read of a semantic hit's full value.
+        let readError: string | undefined;
         try {
           const semantic = await searchEntries({ query, namespace: 'pattern', limit: topK });
           if (semantic && semantic.success === false) {
-            semanticError = semantic.error ?? 'searchEntries returned success:false';
+            semanticError = semantic.error || 'searchEntries returned success:false';
           }
-          results = (semantic?.results ?? [])
-            .map(parseEntry)
-            .filter((r): r is Record<string, unknown> => r !== null);
+          // #5727: search hits carry a preview cut to 60 characters + '...',
+          // which never parses, so the longest (often best) patterns were
+          // dropped. A preview that parses as a JSON object is the whole value;
+          // otherwise read the full value by key before parsing.
+          for (const hit of (semantic?.results ?? []) as Array<Record<string, unknown>>) {
+            const preview = entryText(hit);
+            if (preview !== undefined && parseJsonObject(preview)) {
+              const parsed = parseEntry(hit, preview);
+              if (parsed) results.push(parsed);
+              continue;
+            }
+            const key = typeof hit.key === 'string' && hit.key ? hit.key : null;
+            let got: Awaited<ReturnType<typeof getEntry>> | undefined;
+            try {
+              got = key ? await getEntry({ key, namespace: 'pattern' }) : undefined;
+            } catch (err) {
+              readError ??= sanitizeError(err) || `getEntry(${key}) threw an error`;
+            }
+            if (got && got.success === false) readError ??= got.error || `getEntry(${key}) returned success:false`;
+            const full = got?.found && typeof got.entry?.content === 'string' ? got.entry.content : undefined;
+            if (full !== undefined) {
+              const parsed = parseEntry(hit, full);
+              if (parsed) results.push(parsed);
+              continue;
+            }
+            // The full value could not be read: keep the hit, flagged, instead of dropping it.
+            readError ??= key ? `getEntry(${key}) did not return the stored value` : 'search hit has no key to read its stored value';
+            results.push({
+              patternId: key ?? hit.id,
+              preview,
+              score: typeof hit.score === 'number' ? hit.score : undefined,
+              unreadable: true,
+            });
+          }
         } catch (err) {
-          semanticError = sanitizeError(err);
+          semanticError = sanitizeError(err) || 'searchEntries threw an error';
         }
 
         // Tier 2 — substring scan (catches just-written entries before HNSW indexes them).
@@ -365,12 +428,18 @@ export const agentdbPatternSearch: MCPTool = {
         // getEntry (which DOES return content) before parsing/matching. This is the path
         // that actually runs when the ReasoningBank controller is unavailable (the common
         // real-world state), so a stored pattern is now findable by search.
+        // #4714 — a failed list or hydrate read must not pass as an empty scan.
+        let listError: string | undefined;
+        let scanLimited = false;
         if (results.length === 0) {
           tier = 'substring';
           const all = await listEntries({ namespace: 'pattern', limit: 200 });
+          if (all && all.success === false) listError = all.error || 'listEntries returned success:false';
+          const listed = all?.entries ?? [];
+          if (typeof all?.total === 'number' && all.total > listed.length) scanLimited = true;
           const qLower = query.toLowerCase();
           const matched: Array<Record<string, unknown>> = [];
-          for (const e of (all?.entries ?? [])) {
+          for (const e of listed) {
             const meta = e as Record<string, unknown>;
             let entry: Record<string, unknown> = meta;
             // If the listing lacks content, hydrate it from the keyed store.
@@ -378,6 +447,7 @@ export const agentdbPatternSearch: MCPTool = {
               const key = typeof meta.key === 'string' ? meta.key : (typeof meta.id === 'string' ? meta.id : null);
               if (!key) continue;
               const got = await getEntry({ key, namespace: 'pattern' });
+              if (got && got.success === false) listError ??= got.error || `getEntry(${key}) returned success:false`;
               if (!got?.found || !got.entry) continue;
               entry = got.entry as unknown as Record<string, unknown>;
             }
@@ -397,20 +467,48 @@ export const agentdbPatternSearch: MCPTool = {
         // #3288: degraded:true is the structural signal a caller can check
         // without already knowing to distrust an apparently-successful
         // response — matches agentbbs-tools.ts's degradedResult() convention.
+        //
+        // #4714 — except when nothing was found and nothing failed: the
+        // ReasoningBank controller ran cleanly and so did every legacy read.
+        // That is an honest "no match", not a degraded controller.
+        // #5537: a failed read can carry an empty Error.message.
+        const legacyReadsSucceeded = semanticError === undefined && listError === undefined && readError === undefined;
+        if (results.length === 0 && reasoningBankRanClean && legacyReadsSucceeded) {
+          return {
+            results: [],
+            noMatch: true,
+            degraded: false,
+            controller: 'reasoningBank',
+            searched: ['reasoningBank', 'pattern-namespace'],
+            // The legacy substring scan reads at most 200 entries; say so
+            // when the namespace holds more than that.
+            ...(scanLimited ? { scanLimited: true } : {}),
+            note: 'No patterns matched the query in ReasoningBank or the legacy pattern namespace.',
+          };
+        }
+
+        const safeReasoningBankError = reasoningBankError ? sanitizeError(new Error(reasoningBankError)) : undefined;
         return {
           results,
           degraded: true,
-          reason: result ? `reasoningBank-empty:${result.controller ?? 'unknown'}` : 'reasoningBank-unavailable:registry-null',
+          reason: safeReasoningBankError
+            ? `reasoningBank-error:${safeReasoningBankError}`
+            : result ? `reasoningBank-empty:${result.controller ?? 'unknown'}` : 'reasoningBank-unavailable:registry-null',
           controller: 'memory-store-fallback',
           tier,
+          ...(safeReasoningBankError ? { reasoningBankError: safeReasoningBankError } : {}),
           // #3325: when tier=substring because tier 1 hit a real error (thrown,
           // or {success:false, error}) rather than a genuine zero-match,
           // surface why — otherwise a hard failure and an honest "not found"
           // are indistinguishable from the response alone.
           ...(tier === 'substring' && semanticError ? { semanticError } : {}),
-          note: result
-            ? `ReasoningBank returned 0 results; tier=${tier} from pattern namespace.`
-            : `ReasoningBank controller unavailable; tier=${tier} from pattern namespace.`,
+          ...(listError ? { listError } : {}),
+          ...(readError ? { readError } : {}),
+          note: safeReasoningBankError
+            ? `ReasoningBank search failed; tier=${tier} from pattern namespace.`
+            : result
+              ? `ReasoningBank returned 0 results; tier=${tier} from pattern namespace.`
+              : `ReasoningBank controller unavailable; tier=${tier} from pattern namespace.`,
         };
       } catch (fallbackErr) {
         return { results: [], controller: 'unavailable', fallbackError: sanitizeError(fallbackErr) };
@@ -641,12 +739,16 @@ export const agentdbRoute: MCPTool = {
 
 export const agentdbSessionStart: MCPTool = {
   name: 'agentdb_session-start',
-  description: 'Start a session with ReflexionMemory episodic replay Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
+  description: 'Start a session with ReflexionMemory episodic replay. Set recall=true with a context to get back past session episodes relevant to it (keyword + vector search; rerank=true adds a local cross-encoder, ~200 ms). Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
   inputSchema: {
     type: 'object',
     properties: {
       sessionId: { type: 'string', description: 'Session identifier' },
       context: { type: 'string', description: 'Session context for pattern retrieval' },
+      recall: { type: 'boolean', description: 'Also return past session episodes relevant to context', default: false },
+      k: { type: 'number', description: 'Episodes to recall (1-50)', default: 5 },
+      hybrid: { type: 'boolean', description: 'Keyword + vector search; false = vector only', default: true },
+      rerank: { type: 'boolean', description: 'Rerank with a local cross-encoder (~200 ms, 23 MB model on first use)', default: false },
     },
     required: ['sessionId'],
   },
@@ -661,6 +763,10 @@ export const agentdbSessionStart: MCPTool = {
       const result = await bridge.bridgeSessionStart({
         sessionId,
         context: validateString(params.context, 'context', 10_000) ?? undefined,
+        recall: params.recall === true,
+        k: validatePositiveInt(params.k, 5, 50),
+        hybrid: params.hybrid !== false,
+        rerank: params.rerank === true,
       });
       return result ?? { success: false, error: 'AgentDB bridge not available. Use memory_store/memory_search instead.' };
     } catch (error) {
@@ -703,6 +809,52 @@ export const agentdbSessionEnd: MCPTool = {
   },
 };
 
+// ===== agentdb_episode-recall — agentdb 3.2 hybrid episode retrieval (ADR-519) =====
+
+export const agentdbEpisodeRecall: MCPTool = {
+  name: 'agentdb_episode-recall',
+  description: 'Recall past episodes (session summaries, distilled trajectories) relevant to a task, ranked by keyword + vector search. rerank=true adds a local cross-encoder for better ordering at ~200 ms per call. Use when you want what happened last time on similar work; for key-value entries use memory_search.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'What you are about to work on' },
+      k: { type: 'number', description: 'Episodes to return (1-50)', default: 5 },
+      hybrid: { type: 'boolean', description: 'Keyword + vector search; false = vector only', default: true },
+      rerank: { type: 'boolean', description: 'Rerank with a local cross-encoder (~200 ms, 23 MB model on first use)', default: false },
+      onlySuccesses: { type: 'boolean', description: 'Only episodes recorded as successes' },
+      onlyFailures: { type: 'boolean', description: 'Only episodes recorded as failures' },
+      minReward: { type: 'number', description: 'Minimum reward (0-1)' },
+      timeWindowDays: { type: 'number', description: 'Only episodes from the last N days' },
+    },
+    required: ['query'],
+  },
+  handler: async (params: Record<string, unknown>) => {
+    try {
+      const vQuery = validateText(params.query, 'query', 10_000);
+      if (!vQuery.valid) return { success: false, error: vQuery.error };
+      const query = validateString(params.query, 'query', 10_000);
+      if (!query || !query.trim()) return { success: false, error: 'query is required (non-empty string)' };
+      if (params.onlySuccesses === true && params.onlyFailures === true) {
+        return { success: false, error: 'onlySuccesses and onlyFailures are mutually exclusive' };
+      }
+      const bridge = await getBridge();
+      const result = await bridge.bridgeRecallEpisodes({
+        task: query,
+        k: validatePositiveInt(params.k, 5, 50),
+        hybrid: params.hybrid !== false,
+        rerank: params.rerank === true,
+        onlySuccesses: params.onlySuccesses === true,
+        onlyFailures: params.onlyFailures === true,
+        ...(typeof params.minReward === 'number' && Number.isFinite(params.minReward) ? { minReward: validateScore(params.minReward, 0) } : {}),
+        ...(params.timeWindowDays !== undefined ? { timeWindowDays: validatePositiveInt(params.timeWindowDays, 30, 3650) } : {}),
+      });
+      return result ?? { success: false, error: 'AgentDB ReflexionMemory not available. Use memory_search instead.' };
+    } catch (error) {
+      return { success: false, error: sanitizeError(error) };
+    }
+  },
+};
+
 // ===== agentdb_hierarchical_store — Store to hierarchical memory =====
 
 export const agentdbHierarchicalStore: MCPTool = {
@@ -712,7 +864,12 @@ export const agentdbHierarchicalStore: MCPTool = {
     type: 'object',
     properties: {
       key: { type: 'string', description: 'Memory entry key' },
-      value: { type: 'string', description: 'Memory entry value' },
+      value: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 10000,
+        description: 'Memory entry value. Non-empty, max 10000 UTF-16 code units (JavaScript string length); longer values are refused. JSON Schema maxLength counts code points, so text with astral characters (emoji, some CJK) can pass this schema and still exceed the limit — each such character counts as 2.',
+      },
       tier: {
         type: 'string',
         description: 'Memory tier (working, episodic, semantic)',
@@ -744,7 +901,7 @@ export const agentdbHierarchicalStore: MCPTool = {
       const key = validateString(params.key, 'key', 1000);
       const value = validateString(params.value, 'value');
       if (!key) return { success: false, error: 'key is required (non-empty string, max 1KB)' };
-      if (!value) return { success: false, error: 'value is required (non-empty string, max 100KB)' };
+      if (!value) return { success: false, error: 'value is required (non-empty string, max 10000 characters)' };
       const tier = validateString(params.tier, 'tier', 20) ?? 'working';
       if (!['working', 'episodic', 'semantic'].includes(tier)) {
         return { success: false, error: `Invalid tier: ${tier}. Must be working, episodic, or semantic` };
@@ -912,12 +1069,12 @@ export const agentdbBatch: MCPTool = {
 
 export const agentdbContextSynthesize: MCPTool = {
   name: 'agentdb_context-synthesize',
-  description: 'Synthesize context from stored memories for a given query Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
+  description: 'Summarize validated task episodes (task, reward, success, critique) that match a query: observed success rate, reward and critique-derived patterns. Ordinary documents, research notes and graph entities are not episodes, so for them it answers no-memories or no-eligible-episodes; read those with memory_search or memory_retrieve instead. Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Query to synthesize context for' },
-      maxEntries: { type: 'number', description: 'Maximum entries to include (default: 10)' },
+      query: { type: 'string', description: 'Task to find matching validated episodes for' },
+      maxEntries: { type: 'number', description: 'Maximum episodes to include (default: 10)' },
     },
     required: ['query'],
   },
@@ -1003,9 +1160,94 @@ export const agentdbHierarchicalDelete: MCPTool = {
   },
 };
 
+// ===== #5287: deletes must reach graph_edges, the table graph-query reads =====
+
+async function deleteGraphEdgeRows(sourceId: string, targetId: string, relation?: string): Promise<number> {
+  try {
+    const { deleteGraphEdgesByEndpoints } = await import('../memory/graph-edge-writer.js');
+    const src = ensureDomainPrefix(sourceId).id;
+    const tgt = ensureDomainPrefix(targetId).id;
+    return await deleteGraphEdgesByEndpoints(src, tgt, relation);
+  } catch {
+    return -1;
+  }
+}
+
+async function deleteGraphNodeRows(nodeId: string): Promise<number> {
+  try {
+    const { deleteGraphEdgesForNode } = await import('../memory/graph-edge-writer.js');
+    return await deleteGraphEdgesForNode(ensureDomainPrefix(nodeId).id);
+  } catch {
+    return -1;
+  }
+}
+
+/** The native graph-node store has no delete API; say so when it is in use. */
+async function nativeGraphHolds(): Promise<boolean> {
+  try {
+    const graphBackend = await import('../ruvector/graph-backend.js');
+    return await graphBackend.isGraphBackendAvailable();
+  } catch {
+    return false;
+  }
+}
+
+const NATIVE_RETAINED_NOTE = 'The native graph-node store has no delete API, so a copy recorded there is kept; agentdb_graph-query reads graph_edges and no longer returns the deleted rows.';
+
+function mergeEdgeDelete(
+  result: Record<string, unknown> | null,
+  graphEdgesDeleted: number,
+  sourceId: string,
+  targetId: string,
+  nativeRetained: boolean,
+): Record<string, unknown> {
+  const removedRows = graphEdgesDeleted > 0 ? graphEdgesDeleted : 0;
+  const bridgeDeleted = result?.deleted === true;
+  const deleted = bridgeDeleted || removedRows > 0;
+  const out: Record<string, unknown> = {
+    ...(result ?? { sourceId, targetId }),
+    success: deleted || (result?.success === true),
+    deleted,
+    graphEdgesDeleted: removedRows,
+  };
+  if (!result && removedRows === 0) out.error = 'AgentDB bridge not available and no graph_edges row matched';
+  if (!bridgeDeleted && removedRows > 0) {
+    out.controller = 'graph-edges';
+    delete out.error;
+  }
+  if (deleted && nativeRetained) {
+    out.nativeEdgeRetained = true;
+    out.note = NATIVE_RETAINED_NOTE;
+  }
+  return out;
+}
+
+function mergeNodeDelete(
+  result: Record<string, unknown> | null,
+  graphEdgesDeleted: number,
+  nodeId: string,
+  nativeRetained: boolean,
+): Record<string, unknown> {
+  const removedRows = graphEdgesDeleted > 0 ? graphEdgesDeleted : 0;
+  const bridgeEdges = typeof result?.deletedEdges === 'number' ? result.deletedEdges : 0;
+  const out: Record<string, unknown> = {
+    ...(result ?? { nodeId, deletedNode: false }),
+    success: result?.success === true || removedRows > 0,
+    deletedEdges: bridgeEdges,
+    graphEdgesDeleted: removedRows,
+  };
+  if (!result && removedRows === 0) out.error = 'AgentDB bridge not available and no graph_edges row matched';
+  if (!result && removedRows > 0) out.controller = 'graph-edges';
+  if (removedRows > 0 && nativeRetained) {
+    out.nativeEdgeRetained = true;
+    out.note = NATIVE_RETAINED_NOTE;
+  }
+  return out;
+}
+
 export const agentdbCausalEdgeDelete: MCPTool = {
   name: 'agentdb_causal-edge-delete',
-  description: 'Delete a causal edge between two memory entries. Returns controller="native-unsupported" when the edge lives in graph-node native storage (no public delete API). Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
+  description: 'Delete a causal edge between two memory entries, from graph_edges (what agentdb_graph-query reads) and the bridge fallback. graphEdgesDeleted counts the graph_edges rows removed; deleted is true only when a row was removed. The native graph-node store has no delete API, so when it is in use the response sets nativeEdgeRetained. Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1028,7 +1270,11 @@ export const agentdbCausalEdgeDelete: MCPTool = {
       const relation = validateString(params.relation, 'relation', 200) ?? undefined;
       const bridge = await getBridge();
       const result = await bridge.bridgeDeleteCausalEdge({ sourceId, targetId, relation });
-      return result ?? { success: false, deleted: false, error: 'AgentDB bridge not available' };
+      // #5287: agentdb_causal-edge also writes the edge to graph_edges (under
+      // domain-prefixed IDs), and that table is what agentdb_graph-query reads.
+      // Remove it there too, and report deleted:true only for rows that went.
+      const graphEdgesDeleted = await deleteGraphEdgeRows(sourceId, targetId, relation);
+      return mergeEdgeDelete(result, graphEdgesDeleted, sourceId, targetId, await nativeGraphHolds());
     } catch (error) {
       return { success: false, deleted: false, error: sanitizeError(error) };
     }
@@ -1037,7 +1283,7 @@ export const agentdbCausalEdgeDelete: MCPTool = {
 
 export const agentdbCausalNodeDelete: MCPTool = {
   name: 'agentdb_causal-node-delete',
-  description: 'Cascade-delete a causal node and all its incident edges from the SQL fallback. Native graph-node entries are unaffected (no delete API in the binding). Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
+  description: 'Cascade-delete a causal node and all its incident edges from graph_edges (what agentdb_graph-query reads) and the SQL fallback. Native graph-node entries are unaffected (no delete API in the binding); nativeEdgeRetained says so. Use when generic memory_* tools are wrong because you need AgentDB-specific controllers (HNSW vector search, hierarchical tiers, causal-graph links, pattern store/recall, RaBitQ quantization). For simple key-value persistence, memory_store/memory_retrieve are simpler. For unrelated file work, native Read/Write are fine.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1053,7 +1299,9 @@ export const agentdbCausalNodeDelete: MCPTool = {
       if (!nodeId) return { success: false, deletedNode: false, deletedEdges: 0, error: 'nodeId is required (non-empty string)' };
       const bridge = await getBridge();
       const result = await bridge.bridgeDeleteCausalNode({ nodeId });
-      return result ?? { success: false, deletedNode: false, deletedEdges: 0, error: 'AgentDB bridge not available' };
+      // #5287: cascade into graph_edges as well, which agentdb_graph-query reads.
+      const graphEdgesDeleted = await deleteGraphNodeRows(nodeId);
+      return mergeNodeDelete(result, graphEdgesDeleted, nodeId, await nativeGraphHolds());
     } catch (error) {
       return { success: false, deletedNode: false, deletedEdges: 0, error: sanitizeError(error) };
     }
@@ -1451,6 +1699,8 @@ export const agentdbGraphPathfinder: MCPTool = {
 
       const edges = rawEdges as unknown[][];
       let paths: Array<{ nodeId: string; score: number; depth: number }> = [];
+      let mincutInfo: Record<string, unknown> | undefined;
+      let approximation: string | undefined;
 
       // Check millisecond budget before heavy computation
       if (Date.now() - t0 > budget.maxMillis) {
@@ -1507,10 +1757,38 @@ export const agentdbGraphPathfinder: MCPTool = {
           paths = witnessChain.slice(0, topK);
           break;
         }
+        case 'dynamic-mincut': {
+          // Exact minimum cut of the seed's depth-hop neighbourhood: the
+          // weakest boundary around the seed, and the nodes on its side of it.
+          // Wasm solver via ruvector (@ruvector/mincut-wasm), JS Stoer-Wagner
+          // fallback for small neighbourhoods.
+          const edgeTuples = edges.map(r => [String(r[0]), String(r[1]), Number(r[2]) || 1.0] as [string, string, number]);
+          const { seedLocalMinCut } = await import('../ruvector/mincut-bridge.js');
+          const { fallbackMinCut } = await import('../ruvector/graph-analyzer.js');
+          const cut = await seedLocalMinCut(seedNodeId, edgeTuples, depth, budget.maxNodesVisited, fallbackMinCut);
+          if (!cut) {
+            mincutInfo = { backend: 'none', message: 'seed neighbourhood too large for the JS fallback and the wasm solver is unavailable (install ruvector)' };
+            break;
+          }
+          paths = cut.seedSide
+            .map(r => ({ nodeId: r.nodeId, score: 1 / (1 + r.depth), depth: r.depth }))
+            .filter(r => r.score >= threshold)
+            .slice(0, topK);
+          mincutInfo = {
+            backend: cut.backend,
+            cutValue: cut.cutValue,
+            seedSideSize: cut.seedSide.length + 1,
+            otherSideSize: cut.otherSide.length,
+            subgraphNodes: cut.subgraphNodes,
+            cutEdges: cut.cutEdges.slice(0, 50),
+          };
+          break;
+        }
         case 'connected-component-churn':
-        case 'dynamic-mincut':
         case 'spectral-sparsify': {
-          // Simplified implementations: return k-hop neighbors with basic score
+          // Not implemented natively yet: approximated by k-hop neighbours with
+          // a rank-decay score. The response says so via `implementation`.
+          approximation = 'k-hop';
           const edgeTuples = edges.map(r => [r[0], r[1], Number(r[2]) || 1.0] as [string, string, number]);
           const khopResult = await agentdbGraphQuery.handler({
             nodeId: seedNodeId, mode: 'k-hop', depth, complexityBudget: budget,
@@ -1533,6 +1811,8 @@ export const agentdbGraphPathfinder: MCPTool = {
         count: paths.length,
         elapsedMs,
         budgetUsed: { millis: elapsedMs, nodes: rawEdges.length },
+        ...(mincutInfo && { mincut: mincutInfo }),
+        ...(approximation && { implementation: `${approximation} approximation` }),
         ...(depthWarning && { warning: depthWarning }),
       };
     } catch (error) {
@@ -1555,6 +1835,8 @@ export const agentdbTools: MCPTool[] = [
   agentdbRoute,
   agentdbSessionStart,
   agentdbSessionEnd,
+  agentdbEpisodeRecall,    // ADR-519
+  ...agentdbEpisodeCrudTools, // ADR-520
   agentdbHierarchicalStore,
   agentdbHierarchicalRecall,
   agentdbHierarchicalDelete,
@@ -1564,4 +1846,6 @@ export const agentdbTools: MCPTool[] = [
   agentdbSemanticRoute,
   agentdbGraphQuery,       // ADR-130 Phase 2
   agentdbGraphPathfinder,  // ADR-130 Phase 5
+  ...agentdbHierarchicalInventoryTools, // #4712
+  ...agentdbInventoryTools, // #4707
 ];

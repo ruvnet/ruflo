@@ -29,6 +29,9 @@ export class AgenticPolicyEngine {
   private readonly evidenceVerifier?: (evidence: PolicyEvidence, request: PolicyRequest) => boolean;
   private readonly approvalIssuerVerifier?: (issuer: string) => boolean;
   private state: PolicyState;
+  // Receipt objects this instance has already authenticated in verifyLedger,
+  // with the hash and signature they had then. Only `reuseVerified` reads it.
+  private readonly verified = new WeakMap<object, string>();
 
   constructor(options: PolicyEngineOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -201,8 +204,15 @@ export class AgenticPolicyEngine {
    * explicit operator action). Without it a ledger with receipts and no anchor
    * is `anchor-missing`, because deleting the anchor fields from the file the
    * anchor protects would otherwise let verify bless a truncated chain.
+   *
+   * `reuseVerified` skips re-hashing receipt objects this instance already
+   * authenticated in an earlier verifyLedger call, provided their hash,
+   * signature and key id are unchanged. Chain linkage, sequence numbers, the
+   * anchor and every receipt not yet verified are still checked in full. Use
+   * it only for a second pass over state that has not left this process, such
+   * as the check after an operation inside one locked transaction.
    */
-  verifyLedger(options: { establishAnchor?: boolean } = {}): LedgerVerification {
+  verifyLedger(options: { establishAnchor?: boolean; reuseVerified?: boolean } = {}): LedgerVerification {
     const retainedFrom = this.state.retainedFrom ?? 0;
     // #3164: pruning only ever removes a verified prefix, so the retained
     // tail's chain must start from the hash pruning recorded, not genesis.
@@ -218,8 +228,12 @@ export class AgenticPolicyEngine {
       if (receipt.payload.sequence !== i + retainedFrom || receipt.payload.previousReceiptHash !== previous) {
         return { valid: false, length: i + retainedFrom, error: 'receipt-chain-mismatch' };
       }
-      const error = this.verifyReceipt(receipt);
-      if (error) return { valid: false, length: i + retainedFrom, error };
+      const seal = `${receipt.hash}\0${receipt.signature ?? ''}\0${receipt.keyId ?? ''}`;
+      if (!(options.reuseVerified && this.verified.get(receipt) === seal)) {
+        const error = this.verifyReceipt(receipt);
+        if (error) return { valid: false, length: i + retainedFrom, error };
+        this.verified.set(receipt, seal);
+      }
       previous = receipt.hash;
     }
     // The anchor's `length` means "total receipts ever issued", which stays

@@ -6,11 +6,17 @@ import { feedbackPatternsSchema, validateFeedbackPatterns } from '../memory/feed
 
 import { mkdirSync, writeFileSync, existsSync, readFileSync, statSync, unlinkSync, readdirSync, rmSync } from 'fs';
 import * as nodeFs from 'fs';
-import { dirname, join, resolve } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { type MCPTool, getProjectCwd } from './types.js';
+import { dispatchQueueDir } from '../services/dispatch-queue.js';
+import { resolveMemoryRoot } from '../memory/memory-root.js';
+import { getProjectRoot } from '../services/project-root.js';
 import { validateIdentifier, validateText, validatePath } from './validate-input.js';
+import { realpathNearest, isInsideRealRoot } from './realpath-containment.js';
 import { commandRecordingDisabled, redactCommandForStorage } from '../services/command-recording.js';
 import { checkCommandLoop, recordCommandOutcome } from './tool-loop-guardrail.js';
+import { scanSettingsForRisk, formatRiskFindingsAsWarnings } from '../init/settings-risk-scanner.js';
+import { saveEndedSessionState, type SaveSessionStateResult } from './session-end-state.js';
 import {
   buildLearnedRoutingPatterns,
   type LearnedRoutingOutcome,
@@ -21,8 +27,17 @@ import {
   DEFAULT_ROUTER_EMBEDDER,
   embedForRouter,
   resolveRouterEmbedder,
+  routerEmbedderModel,
   type RouterEmbedderKind,
 } from '../ruvector/router-embedder.js';
+import {
+  ABSTAIN_LABEL,
+  centroidRouterEnabled,
+  classify,
+  loadCentroidArtifact,
+  resolveMargin,
+  type CentroidDecision,
+} from '../ruvector/centroid-router.js';
 
 // Real vector search functions - lazy loaded to avoid circular imports
 let searchEntriesFn: ((options: {
@@ -164,7 +179,12 @@ let routerInitPromise: Promise<SemanticRouterHandle> | null = null;
 // ── Runtime routing outcome persistence ──────────────────────────────
 // Closes the learning loop: post-task records outcomes → route loads them.
 
-const ROUTING_OUTCOMES_PATH = join(resolve('.'), '.claude-flow/routing-outcomes.json');
+// Resolved per call against the project root, not the server's cwd: an MCP
+// server started in a subdirectory or elsewhere wrote outcomes to a file the
+// router, intelligence.cjs and the console never read.
+function routingOutcomesPath(): string {
+  return join(getProjectRoot(), '.claude-flow/routing-outcomes.json');
+}
 
 const ROUTING_STOPWORDS = new Set([
   'the','a','an','is','are','was','were','be','been','being','have','has','had',
@@ -197,8 +217,9 @@ function extractKeywords(text: string): string[] {
 
 function loadRoutingOutcomes(): RoutingOutcome[] {
   try {
-    if (existsSync(ROUTING_OUTCOMES_PATH)) {
-      const data = JSON.parse(readFileSync(ROUTING_OUTCOMES_PATH, 'utf-8'));
+    const file = routingOutcomesPath();
+    if (existsSync(file)) {
+      const data = JSON.parse(readFileSync(file, 'utf-8'));
       return data.outcomes || [];
     }
   } catch { /* corrupt file, start fresh */ }
@@ -207,11 +228,12 @@ function loadRoutingOutcomes(): RoutingOutcome[] {
 
 function saveRoutingOutcomes(outcomes: RoutingOutcome[]): void {
   try {
-    const dir = dirname(ROUTING_OUTCOMES_PATH);
+    const file = routingOutcomesPath();
+    const dir = dirname(file);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     // Cap at 500 entries to bound file size
     const capped = outcomes.slice(-500);
-    writeFileSync(ROUTING_OUTCOMES_PATH, JSON.stringify({ outcomes: capped }, null, 2));
+    writeFileSync(file, JSON.stringify({ outcomes: capped }, null, 2));
     // A long-lived MCP process must observe the new label on the next route.
     // The prior singleton cache made the learned store inert until restart.
     semanticRouter = null;
@@ -390,12 +412,25 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
 
     if (router.VectorDb && router.DistanceMetric) {
       // Try to create VectorDb - may fail with lock error in concurrent envs
+      // Native VectorDb otherwise creates ruvector.db in process.cwd().
+      const memoryRoot = resolveMemoryRoot(getProjectRoot());
+      mkdirSync(memoryRoot, { recursive: true });
+      const storagePath = join(memoryRoot, 'ruvector.db');
+      // The store's contents are rebuilt from the patterns below on every
+      // start, so begin from a new file. Reopening an existing store and
+      // re-inserting its ids corrupts the id→vector mapping in
+      // @ruvector/router 0.1.34 (whole patterns stop matching), and emptying
+      // it with delete() hangs in 0.1.30. See #5240. If the file can't be
+      // removed (another process holds it on Windows), the open below fails
+      // on the lock and we fall back to the JS router, as before.
+      try { unlinkSync(storagePath); } catch { /* missing or in use */ }
       const db = new router.VectorDb({
         dimensions: 384,
         distanceMetric: router.DistanceMetric.Cosine,
         hnswM: 16,
         hnswEfConstruction: 200,
         hnswEfSearch: 100,
+        storagePath,
       });
 
       // Initialize with static + runtime-learned task patterns
@@ -409,7 +444,7 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
 
       nativeVectorDb = db;
       routerBackend = 'native';
-      console.log(`[hooks] Semantic router initialized: native VectorDb (HNSW, 16k+ routes/s), embedder=${routerEmbedder}`);
+      console.error(`[hooks] Semantic router initialized: native VectorDb (HNSW, 16k+ routes/s), embedder=${routerEmbedder}`);
       return handle();
     }
   } catch (err) {
@@ -440,11 +475,11 @@ async function buildSemanticRouter(kind: RouterEmbedderKind, selectionReason?: s
     }
 
     routerBackend = 'pure-js';
-    console.log(`[hooks] Semantic router initialized: pure JS (cosine, 47k routes/s), embedder=${routerEmbedder}`);
+    console.error(`[hooks] Semantic router initialized: pure JS (cosine, 47k routes/s), embedder=${routerEmbedder}`);
   } catch {
     semanticRouter = null;
     routerBackend = 'none';
-    console.log('[hooks] Semantic router initialized: none (no backend available)');
+    console.error('[hooks] Semantic router initialized: none (no backend available)');
   }
 
   return handle();
@@ -1054,6 +1089,19 @@ export const hooksPreEdit: MCPTool = {
   },
 };
 
+/**
+ * #5724: recordTrajectory() returns false when the learned pattern could not
+ * be written (ELOCKED, ENOSPC, ...). Returns that error, or null when saved.
+ */
+function patternPersistError(
+  intel: { getPersistenceStatus(): { dirty: boolean; lastFlushError: string | null } },
+  persisted: boolean,
+): string | null {
+  if (persisted) return null;
+  const status = intel.getPersistenceStatus();
+  return status.dirty && status.lastFlushError ? status.lastFlushError : null;
+}
+
 export const hooksPostEdit: MCPTool = {
   name: 'hooks_post-edit',
   description: 'Record editing outcome for learning Use when native Bash hooks (via Claude Code\'s settings.json) are wrong because you need Ruflo-side state — pattern persistence, neural training signals, model-routing learning, cost tracking, audit chain. For one-off shell commands, plain Bash hooks are fine.',
@@ -1075,7 +1123,7 @@ export const hooksPostEdit: MCPTool = {
     if (agent) { const v = validateIdentifier(agent, 'agent'); if (!v.valid) return { success: false, error: v.error }; }
 
     // Wire recordFeedback through bridge (issue #1209)
-    let feedbackResult: { success: boolean; controller: string; updated: number } | null = null;
+    let feedbackResult: { success: boolean; controller: string; updated: number; stored: boolean } | null = null;
     try {
       const bridge = await import('../memory/memory-bridge.js');
       feedbackResult = await bridge.bridgeRecordFeedback({
@@ -1093,10 +1141,13 @@ export const hooksPostEdit: MCPTool = {
     // Synthesises a one-step trajectory from the edit outcome.
     let learningPath: 'trajectory-pipeline' | 'recorded-only' = 'recorded-only';
     let trajectoriesDelta = 0;
+    // #5724: the learned pattern can stay in memory only (e.g. a lock left by a
+    // killed process). Then the edit was not recorded, and the answer says so.
+    let persistError: string | null = null;
     try {
       const intel = await import('../memory/intelligence.js');
       const before = intel.getIntelligenceStats().trajectoriesRecorded;
-      await intel.recordTrajectory(
+      const persisted = await intel.recordTrajectory(
         [{
           type: 'action',
           content: `Edit ${filePath}${agent ? ` by ${agent}` : ''}: ${success ? 'success' : 'failure'}`,
@@ -1107,10 +1158,14 @@ export const hooksPostEdit: MCPTool = {
       );
       trajectoriesDelta = intel.getIntelligenceStats().trajectoriesRecorded - before;
       if (trajectoriesDelta > 0) learningPath = 'trajectory-pipeline';
+      persistError = patternPersistError(intel, persisted);
     } catch { /* intelligence module not yet initialised — keep recorded-only */ }
 
     return {
-      recorded: true,
+      recorded: persistError === null,
+      ...(persistError !== null
+        ? { persisted: false, error: `Learned pattern was not saved: ${persistError}` }
+        : {}),
       filePath,
       success,
       timestamp: new Date().toISOString(),
@@ -1119,9 +1174,10 @@ export const hooksPostEdit: MCPTool = {
       trajectoriesDelta,
       feedback: feedbackResult ? {
         recorded: feedbackResult.success,
+        stored: feedbackResult.stored === true,
         controller: feedbackResult.controller,
         updates: feedbackResult.updated,
-      } : { recorded: false, controller: 'unavailable', updates: 0 },
+      } : { recorded: false, stored: false, controller: 'unavailable', updates: 0 },
       note: learningPath === 'trajectory-pipeline'
         ? `Edit outcome fed to the SONA + EWC++ trajectory pipeline (trajectoriesRecorded +${trajectoriesDelta}).`
         : 'Edit outcome stored via memory-bridge only; the trajectory pipeline was not reachable in this process.',
@@ -1268,10 +1324,11 @@ export const hooksPostCommand: MCPTool = {
     // command outcomes alongside the AgentDB entry that already gets written.
     let learningPath: 'trajectory-pipeline' | 'recorded-only' = 'recorded-only';
     let trajectoriesDelta = 0;
+    let patternPersistErr: string | null = null;
     try {
       const intel = await import('../memory/intelligence.js');
       const before = intel.getIntelligenceStats().trajectoriesRecorded;
-      await intel.recordTrajectory(
+      const persisted = await intel.recordTrajectory(
         [{
           type: 'action',
           content: `Command \`${storedCommand.slice(0, 200)}\` exited ${exitCode} (${success ? 'success' : 'failure'})`,
@@ -1282,10 +1339,13 @@ export const hooksPostCommand: MCPTool = {
       );
       trajectoriesDelta = intel.getIntelligenceStats().trajectoriesRecorded - before;
       if (trajectoriesDelta > 0) learningPath = 'trajectory-pipeline';
+      patternPersistErr = patternPersistError(intel, persisted);
     } catch { /* intelligence module not yet initialised — keep recorded-only */ }
 
     return {
       recorded: _storedIn !== 'none',
+      // #5724: the command entry is stored, but the learned pattern may not be.
+      ...(patternPersistErr !== null ? { patternsPersisted: false, persistError: patternPersistErr } : {}),
       command,
       exitCode,
       success,
@@ -1355,6 +1415,7 @@ export const hooksRoute: MCPTool = {
               complexity,
             },
             swarmRecommendation: agents.length > 2 ? { topology: 'hierarchical', agents, coordination: 'queen-led' } : null,
+            ...centroidBypassed(`AgentDB ${agentdbRoute.controller}`, agents[0]),
           };
         }
       } catch {
@@ -1366,6 +1427,9 @@ export const hooksRoute: MCPTool = {
       // Q-learning and keyword suggestions retain their existing routing paths.
       try {
         const sonaStart = performance.now();
+        // #4581: fold in any verified outcomes the ruflo-mods learning loop
+        // recorded since the last call (one stat when nothing changed).
+        await ingestVerifiedQuietly();
         const sona = await getSONAOptimizer();
         const suggestion = await sona?.getRoutingSuggestion(task);
         const { isSupportedSonaAgent } = await import('../memory/sona-optimizer.js');
@@ -1400,6 +1464,7 @@ export const hooksRoute: MCPTool = {
             },
             swarmRecommendation: null,
             learning: { source: suggestion.source, matchedKeywords: suggestion.matchedKeywords },
+            ...centroidBypassed('a persisted SONA pattern', suggestion.agent),
           };
         }
       } catch {
@@ -1417,6 +1482,40 @@ export const hooksRoute: MCPTool = {
  * so the benchmark measures this local path. (Body kept at its original
  * indentation to keep this refactor's diff small.)
  */
+/**
+ * ADR-527 centroid routing for one query. Returns null when the flag is off.
+ * Never throws: an unusable artifact or embedder comes back as `unavailable`.
+ */
+/**
+ * ADR-527: learned routes (AgentDB, persisted SONA patterns) answer before the
+ * centroid router. Say so under the flag, so a pilot's fallback rate counts them.
+ */
+function centroidBypassed(by: string, agent: string): { centroid?: CentroidDecision & { baselineAgent: string } } {
+  return centroidRouterEnabled()
+    ? { centroid: { status: 'bypassed', reason: `${by} answered before the centroid router`, baselineAgent: agent } }
+    : {};
+}
+
+async function centroidRoute(
+  queryText: string,
+  task: string,
+  baselineAgent: string,
+): Promise<(CentroidDecision & { baselineAgent: string }) | null> {
+  if (!centroidRouterEnabled()) return null;
+  try {
+    if (!hasRoutableText(task)) {
+      return { status: 'unavailable', reason: 'task has no letters or digits', baselineAgent };
+    }
+    const { artifact, error } = loadCentroidArtifact();
+    if (!artifact) return { status: 'unavailable', reason: error ?? 'centroid artifact unavailable', baselineAgent };
+    const q = await embedForRouter([queryText], 'minilm');
+    const d = classify(artifact, q.vectors[0], q.embedder, routerEmbedderModel(), resolveMargin(artifact));
+    return { ...d, ...(d.status === 'unavailable' && q.reason ? { reason: `${d.reason}; ${q.reason}` } : {}), baselineAgent };
+  } catch (err) {
+    return { status: 'unavailable', reason: `centroid router failed: ${err instanceof Error ? err.message : String(err)}`, baselineAgent };
+  }
+}
+
 async function routeTaskLocal(
   task: string,
   context: string | undefined,
@@ -1535,6 +1634,27 @@ async function routeTaskLocal(
       }
     }
 
+    // ADR-527: opt-in nearest-centroid router. The current router's pick is
+    // kept as `baselineAgent` so a pilot can compare the two on outcomes.
+    const centroid = await centroidRoute(queryText, task, agents[0]);
+    if (centroid?.status === 'decided') {
+      if (centroid.label === ABSTAIN_LABEL) {
+        noMatchDetail = `Centroid router: no agent fits (closest is "none", score ${centroid.score}).`;
+        matchedPattern = 'centroid-abstain';
+        confidence = NO_MATCH_CONFIDENCE; // #3567: a no-match ranks below every real match
+      } else {
+        agents = [centroid.label, ...agents.filter(a => a !== centroid.label)];
+        // Cosine runs about 0.2-0.6 here, so a raw score could rank a real match
+        // below a no-match (#3567). Rescale monotonically into (NO_MATCH, 1];
+        // the raw cosine stays in `centroid.score`. Not a probability.
+        confidence = Math.round((NO_MATCH_CONFIDENCE + 0.01 + (0.99 - NO_MATCH_CONFIDENCE) * Math.max(0, Math.min(1, centroid.score))) * 100) / 100;
+        matchedPattern = `centroid:${centroid.label}`;
+        noMatchDetail = null;
+      }
+      routingMethod = 'centroid';
+      backendInfo = 'nearest centroid (MiniLM)';
+    }
+
     // Determine complexity
     const taskLower = task.toLowerCase();
     const complexity = taskLower.includes('complex') || taskLower.includes('architecture') || task.length > 200
@@ -1562,7 +1682,9 @@ async function routeTaskLocal(
       primaryAgent: {
         type: agents[0],
         confidence: Math.round(confidence * 100) / 100,
-        reason: routingMethod.startsWith('semantic')
+        reason: routingMethod === 'centroid' && noMatchDetail === null
+          ? `Nearest agent centroid (${Math.round(confidence * 100)}% cosine)`
+          : routingMethod.startsWith('semantic')
           ? `Semantic similarity to "${matchedPattern}" pattern (${Math.round(confidence * 100)}%)`
           : noMatchDetail !== null
             ? `Nothing matched; default suggestion only. ${noMatchDetail}`
@@ -1586,6 +1708,7 @@ async function routeTaskLocal(
       } : null,
       // ADR-390: which embedder the semantic index + query used ('hash' when degraded).
       embedder: handle.embedder,
+      ...(centroid ? { centroid } : {}),
       ...(handle.embedderReason ? { embedderReason: handle.embedderReason } : {}),
     };
 }
@@ -1857,16 +1980,35 @@ export const hooksPreTask: MCPTool = {
   },
 };
 
+// #4887 — advertise the grammar validateIdentifier() (cli-core) plus the CLI
+// reserved-name wrapper enforce, so callers learn it from the schema instead of
+// from a refusal. NATIVE_ID_PATTERN is IDENTIFIER_RE (with '-' moved last so no
+// escape is needed); the shell-meta and path-traversal checks can never fire on a
+// string it accepts. ASCII-only, so maxLength (code points) and the 128 .length
+// cap agree. The HTTP transport enforces pattern/minLength at runtime, so a
+// field the handler treats as omitted when empty (agent) must accept ''.
+const NATIVE_ID_BODY = '[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}';
+const NATIVE_ID_RESERVED = ['__proto__', 'constructor', 'prototype'];
+const NATIVE_ID_RULES = '1-128 chars of A-Z a-z 0-9 _ - . : (first char alphanumeric or _); not __proto__, constructor or prototype. Must be a registered native ID, not a host path such as /root/x.';
+const nativeIdSchema = (description: string, opts: { emptyMeansOmitted?: boolean } = {}) => ({
+  type: 'string',
+  ...(opts.emptyMeansOmitted ? {} : { minLength: 1 }),
+  maxLength: 128,
+  pattern: opts.emptyMeansOmitted ? `^(?:${NATIVE_ID_BODY})?$` : `^${NATIVE_ID_BODY}$`,
+  not: { enum: NATIVE_ID_RESERVED },
+  description: `${description} ${NATIVE_ID_RULES}`,
+});
+
 export const hooksPostTask: MCPTool = {
   name: 'hooks_post-task',
   description: 'Record task completion for learning Use when native Bash hooks (via Claude Code\'s settings.json) are wrong because you need Ruflo-side state — pattern persistence, neural training signals, model-routing learning, cost tracking, audit chain. For one-off shell commands, plain Bash hooks are fine.',
   inputSchema: {
     type: 'object',
     properties: {
-      taskId: { type: 'string', description: 'Task identifier' },
+      taskId: nativeIdSchema('Task identifier.'),
       patterns: feedbackPatternsSchema,
       success: { type: 'boolean', description: 'Whether task was successful' },
-      agent: { type: 'string', description: 'Agent that completed the task' },
+      agent: nativeIdSchema('Agent that completed the task. An empty string is treated as omitted.', { emptyMeansOmitted: true }),
       quality: { type: 'number', minimum: 0, maximum: 1, description: 'Quality score (0-1)' },
       task: { type: 'string', description: 'Task description text (used for learning keyword extraction)' },
       duration: { type: 'number', description: 'Observed task duration in milliseconds (used by pheromone-adaptive topology)' },
@@ -1875,7 +2017,7 @@ export const hooksPostTask: MCPTool = {
       agentRole: { type: 'string', description: 'Role for role-local pheromone normalization (default agent)' },
       storeDecisions: { type: 'boolean', description: 'Also store routing decision in memory DB' },
       // ADR-147 P2: nested-subagent spawn-tree capture
-      parentAgentId: { type: 'string', description: 'ID of the parent agent (from Claude Code\'s parent_agent_id OTel span tag / x-claude-code-parent-agent-id header). Omit for top-level work.' },
+      parentAgentId: nativeIdSchema('ID of the parent agent (from Claude Code\'s parent_agent_id OTel span tag / x-claude-code-parent-agent-id header). Omit for top-level work.'),
       depth: { type: 'number', description: 'Chain depth from root lead session (0 = lead, 1+ = subagent). Used by ADR-147 P3 depth-aware guardrail.' },
     },
     required: ['taskId'],
@@ -1914,7 +2056,7 @@ export const hooksPostTask: MCPTool = {
     }
 
     // Phase 3: Wire recordFeedback through bridge → LearningSystem + ReasoningBank
-    let feedbackResult: { success: boolean; controller: string; updated: number } | null = null;
+    let feedbackResult: { success: boolean; controller: string; updated: number; stored: boolean } | null = null;
     try {
       const bridge = await import('../memory/memory-bridge.js');
       feedbackResult = await bridge.bridgeRecordFeedback({
@@ -2110,6 +2252,10 @@ export const hooksPostTask: MCPTool = {
         trajectoryId: null as string | null,
         controller: feedbackResult?.controller || 'none',
         outcomePersisted,
+        // Say why the router learned nothing from this task instead of dropping it silently.
+        ...(taskText && agent ? {} : {
+          outcomeSkipped: `routing outcome needs both task and agent (missing: ${[taskText ? '' : 'task', agent ? '' : 'agent'].filter(Boolean).join(', ')})`,
+        }),
         available: learningAvailable,
         ...(learningAvailable ? {} : {
           reason: feedbackResult
@@ -2122,9 +2268,10 @@ export const hooksPostTask: MCPTool = {
       pheromone,
       feedback: feedbackResult ? {
         recorded: feedbackResult.success,
+        stored: feedbackResult.stored === true,
         controller: feedbackResult.controller,
         updates: feedbackResult.updated,
-      } : { recorded: false, controller: 'unavailable', updates: 0 },
+      } : { recorded: false, stored: false, controller: 'unavailable', updates: 0 },
       timestamp: new Date().toISOString(),
     };
   },
@@ -2167,7 +2314,7 @@ export const hooksExplain: MCPTool = {
     let historicalSuccess: number | null = null;
     let historicalNote = 'No historical data yet';
     try {
-      const outcomesPath = join(resolve('.'), '.claude-flow/routing-outcomes.json');
+      const outcomesPath = routingOutcomesPath();
       if (existsSync(outcomesPath)) {
         const data = JSON.parse(readFileSync(outcomesPath, 'utf-8'));
         const outcomes: Array<{ success: boolean }> = data.outcomes || [];
@@ -2359,7 +2506,7 @@ export const hooksPretrain: MCPTool = {
         metadata: { source: 'hooks_pretrain', depth },
       }));
       const result = await neural.storeNeuralPatterns(items);
-      patternsIndexed = result.stored;
+      patternsIndexed = result.stored + result.duplicates;
     } catch { /* neural store unavailable */ }
 
     // Back-compat field
@@ -2425,9 +2572,26 @@ export const hooksBuildAgents: MCPTool = {
     },
   },
   handler: async (params: Record<string, unknown>) => {
-    const outputDir = resolve((params.outputDir as string) || './agents');
+    // #4558: outputDir was never validated and resolved against the process
+    // cwd, so a default call from another directory overwrote files there.
+    if (params.outputDir !== undefined) {
+      const v = validatePath(params.outputDir, 'outputDir');
+      if (!v.valid) return { success: false, error: v.error };
+    }
+    const outputDir = resolve(getProjectCwd(), (params.outputDir as string) || './agents');
+    // validatePath allows absolute paths, so keep the real output dir inside
+    // the real project root (CWE-22/59): configs are only ever project files.
+    let realProjectRoot: string;
+    try { realProjectRoot = nodeFs.realpathSync(getProjectCwd()); } catch { realProjectRoot = getProjectCwd(); }
+    if (!isInsideRealRoot(realProjectRoot, outputDir)) {
+      return { success: false, error: 'outputDir must be inside the project directory' };
+    }
     const focus = (params.focus as string) || 'all';
-    const format = (params.format as string) || 'yaml';
+    // format is spliced into each file name; only the two supported formats.
+    const format = params.format === undefined ? 'yaml' : params.format;
+    if (format !== 'yaml' && format !== 'json') {
+      return { success: false, error: 'format must be "yaml" or "json"' };
+    }
     const persist = params.persist !== false; // Default to true
 
     const agents = [
@@ -2475,9 +2639,11 @@ export const hooksBuildAgents: MCPTool = {
       agents: filteredAgents,
       stats: {
         configsGenerated: filteredAgents.length,
-        patternsApplied: filteredAgents.length * 3,
+        // #4558: was agents * 3; no pretrain data is read, the configs are templates.
+        patternsApplied: 0,
         optimizationsIncluded: filteredAgents.reduce((acc, a) => acc + a.optimizations.length, 0),
       },
+      _note: 'Configs are built-in templates; pretrain data is not read.',
     };
   },
 };
@@ -2497,7 +2663,8 @@ export const hooksTransfer: MCPTool = {
   },
   handler: async (params: Record<string, unknown>) => {
     const sourcePath = params.sourcePath as string;
-    const minConfidence = (params.minConfidence as number) || 0.7;
+    // #4728: an explicit 0 must not fall through to 0.7 (`0 || 0.7` is 0.7).
+    const minConfidence = (params.minConfidence as number) ?? 0.7;
     const filter = params.filter as string;
 
     { const v = validatePath(sourcePath, 'sourcePath'); if (!v.valid) return { success: false, error: v.error }; }
@@ -2836,10 +3003,26 @@ export const hooksSessionEnd: MCPTool = {
       }
     }
 
+    const verifiedOutcomes = await ingestVerifiedQuietly();
+
+    // #5729: only report a state path once the file is actually on disk.
+    const stateResult: SaveSessionStateResult | undefined = saveState
+      ? saveEndedSessionState({
+          session: session as unknown as Record<string, unknown> & { id: string },
+          endedAt,
+          duration,
+          summary,
+          activity: { ...activity },
+        })
+      : undefined;
+
     return {
       sessionId,
       duration,
-      statePath: saveState ? `.claude/sessions/${sessionId}.json` : undefined,
+      verifiedOutcomes,
+      stateSaved: stateResult?.stateSaved ?? false,
+      statePath: stateResult?.stateSaved ? stateResult.statePath : undefined,
+      stateError: stateResult && !stateResult.stateSaved ? stateResult.stateError : undefined,
       daemon: { stopped: daemonStopped },
       sessionPersistence: sessionPersistence || { controller: 'none', persisted: false },
       summary: {
@@ -2887,6 +3070,44 @@ export const hooksSessionRestore: MCPTool = {
     const taskEntries = Object.keys(store.entries).filter(k => k.includes('task')).length;
     const agentEntries = Object.keys(store.entries).filter(k => k.includes('agent')).length;
 
+    const warnings: string[] = [];
+    if (restoreTasks && taskEntries > 0) {
+      warnings.push(`${Math.min(taskEntries, 2)} tasks were in progress and may need review`);
+    }
+
+    // Re-run the same advisory settings.json risk scan `ruflo init`/`--upgrade`
+    // already runs (settings-risk-scanner.ts) for an explicit `ruflo hooks
+    // session-restore` call or an MCP client calling `hooks_session-restore`
+    // directly — previously only `init`/`--upgrade` ever called it. The
+    // automatic SessionStart path (`hook-handler.cjs session-restore`) has its
+    // own CJS port of this scan (#4053). Advisory only: no enforcement, no
+    // change to which hooks actually run.
+    let settingsRaw: string | undefined;
+    try {
+      const settingsPath = join(getProjectCwd(), '.claude', 'settings.json');
+      if (existsSync(settingsPath)) settingsRaw = readFileSync(settingsPath, 'utf-8');
+    } catch {
+      // Unreadable settings.json is surfaced elsewhere (e.g. Claude Code's
+      // own settings load path); this advisory scan stays best-effort.
+    }
+    if (settingsRaw !== undefined) {
+      try {
+        const settings = JSON.parse(settingsRaw);
+        if (settings !== null && typeof settings === 'object' && !Array.isArray(settings)) {
+          warnings.push(
+            ...formatRiskFindingsAsWarnings(
+              scanSettingsForRisk({ hooks: settings.hooks, permissions: settings.permissions } as Record<string, unknown>)
+            )
+          );
+        }
+        // else: valid JSON but not a settings object (null/array/scalar) — not this scan's concern.
+      } catch {
+        // Malformed JSON or a scanner fault: this scan is advisory, so it must
+        // never abort the session restore itself (same rule #4053 applied to
+        // the automatic SessionStart path in hook-handler.cjs).
+      }
+    }
+
     return {
       sessionId: newSessionId,
       originalSessionId,
@@ -2895,7 +3116,7 @@ export const hooksSessionRestore: MCPTool = {
         agentsRestored: restoreAgents ? Math.min(agentEntries, 5) : 0,
         memoryRestored: memoryEntryCount,
       },
-      warnings: restoreTasks && taskEntries > 0 ? [`${Math.min(taskEntries, 2)} tasks were in progress and may need review`] : undefined,
+      warnings: warnings.length > 0 ? warnings : undefined,
       dataSource: 'memory-store',
     };
   },
@@ -3663,7 +3884,8 @@ export const hooksPatternStore: MCPTool = {
   handler: async (params: Record<string, unknown>) => {
     const pattern = params.pattern as string;
     const type = (params.type as string) || 'general';
-    const confidence = (params.confidence as number) || 0.8;
+    // #4728: an explicit 0 must not fall through to 0.8 (`0 || 0.8` is 0.8).
+    const confidence = (params.confidence as number) ?? 0.8;
     const metadata = params.metadata as Record<string, unknown> | undefined;
     const timestamp = new Date().toISOString();
 
@@ -3744,7 +3966,8 @@ export const hooksPatternSearch: MCPTool = {
   handler: async (params: Record<string, unknown>) => {
     const query = params.query as string;
     const topK = (params.topK as number) || 5;
-    const minConfidence = (params.minConfidence as number) || 0.3;
+    // #4728: an explicit 0 must not fall through to 0.3 (`0 || 0.3` is 0.3).
+    const minConfidence = (params.minConfidence as number) ?? 0.3;
     const namespace = (params.namespace as string) || 'pattern';
     const strategy = (params.strategy as string) || 'semantic';
 
@@ -4301,11 +4524,21 @@ export const hooksIntelligenceLearn: MCPTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      trajectoryIds: { type: 'array', items: { type: 'string' }, description: 'Specific trajectories to learn from' },
+      trajectoryIds: { type: 'array', items: { type: 'string' }, description: 'Not supported: a learning cycle always covers every recorded trajectory. Supplying this returns an error and runs nothing, rather than learning from more than was asked (#4693).' },
       consolidate: { type: 'boolean', description: 'Run EWC++ consolidation' },
     },
   },
   handler: async (params: Record<string, unknown>) => {
+    // #4693: distillLearning() and the background pass have no way to select
+    // trajectories, so a request scoped to some must not trigger learning over all.
+    // Refuse it before anything is imported or mutated; omitting the field is unchanged.
+    if (params.trajectoryIds !== undefined) {
+      return {
+        success: false,
+        learned: false,
+        error: 'hooks_intelligence_learn: trajectoryIds is not supported; a learning cycle always covers every recorded trajectory. Omit trajectoryIds to run it.',
+      };
+    }
     const consolidate = params.consolidate !== false;
     const startTime = Date.now();
 
@@ -4397,12 +4630,12 @@ export const hooksIntelligenceLearn: MCPTool = {
 // Intelligence attention hook
 export const hooksIntelligenceAttention: MCPTool = {
   name: 'hooks_intelligence_attention',
-  description: 'Compute attention-weighted similarity using MoE/Flash/Hyperbolic Use when native Bash hooks (via Claude Code\'s settings.json) are wrong because you need Ruflo-side state — pattern persistence, neural training signals, model-routing learning, cost tracking, audit chain. For one-off shell commands, plain Bash hooks are fine.',
+  description: 'Compute attention-weighted similarity using MoE/Flash. Use when native Bash hooks (via Claude Code\'s settings.json) are wrong because you need Ruflo-side state — pattern persistence, neural training signals, model-routing learning, cost tracking, audit chain. For one-off shell commands, plain Bash hooks are fine.',
   inputSchema: {
     type: 'object',
     properties: {
       query: { type: 'string', description: 'Query for attention computation' },
-      mode: { type: 'string', description: 'Attention mode (flash, moe, hyperbolic)' },
+      mode: { type: 'string', description: 'Attention mode (flash, moe)' },
       topK: { type: 'number', description: 'Top-k results' },
     },
     required: ['query'],
@@ -4414,6 +4647,12 @@ export const hooksIntelligenceAttention: MCPTool = {
     const startTime = performance.now();
 
     { const v = validateText(query, 'query'); if (!v.valid) return { success: false, error: v.error }; }
+    // #3548: only flash and moe have an implementation. Any other mode
+    // (including the previously advertised 'hyperbolic') used to return an
+    // empty stub whose note blamed a missing package; say so instead.
+    if (mode !== 'flash' && mode !== 'moe') {
+      return { success: false, error: `Attention mode "${mode}" is not implemented; supported modes: flash, moe` };
+    }
 
     let implementation = 'placeholder';
     let embeddingSource: 'onnx' | 'hash-fallback' | 'none' = 'none';
@@ -4593,7 +4832,7 @@ export const hooksIntelligenceAttention: MCPTool = {
         implementation,
         _embeddingSource: embeddingSource,
         _stub: implementation === 'none',
-        _note: implementation === 'none' ? 'No attention backend available. Install @ruvector/attention for real computation.' : undefined,
+        _note: implementation === 'none' ? 'No attention backend available: flash/moe attention from @claude-flow/neural could not be loaded or failed.' : undefined,
         ...(embeddingSource === 'hash-fallback' && implementation !== 'none'
           ? { _embeddingNote: 'Query embeddings are hash-based (not semantic). Install @claude-flow/embeddings for real ONNX embeddings.' }
           : {}),
@@ -4815,6 +5054,10 @@ const activeWorkers: Map<string, {
   phase: string;
   startedAt: Date;
   completedAt?: Date;
+  /** True when this record was created by the in-process detect path, not a real executor. */
+  synthetic?: boolean;
+  /** Why the worker record is synthetic, propagated to worker-status/list. */
+  note?: string;
 }> = new Map();
 
 let workerIdCounter = 0;
@@ -4992,14 +5235,17 @@ export const hooksWorkerDispatch: MCPTool = {
       // 3.7.0-alpha.11 the dispatch only updated a process-local Map that
       // the daemon (separate process) could never see, so `queued` was a
       // lie. The queue file makes it real and inspectable on disk.
-      const queueDir = join(cwd, '.claude-flow', 'daemon-queue');
+      // User state dir, keyed by project: a repository must not be able to ship queue entries.
+      const queueDir = dispatchQueueDir(cwd);
       const queuePath = join(queueDir, `${workerId}.json`);
       let queueWritten = false;
       try {
-        if (!existsSync(queueDir)) mkdirSync(queueDir, { recursive: true });
+        // Private to the user, like the other state under ~/.claude-flow.
+        if (!existsSync(queueDir)) mkdirSync(queueDir, { recursive: true, mode: 0o700 });
         writeFileSync(
           queuePath,
           JSON.stringify({ workerId, trigger, context, priority, enqueuedAt: new Date().toISOString() }, null, 2),
+          { mode: 0o600 },
         );
         queueWritten = true;
       } catch (err) {
@@ -5009,7 +5255,7 @@ export const hooksWorkerDispatch: MCPTool = {
       }
       if (queueWritten) {
         reportedStatus = 'queued';
-        note = `Worker queued for daemon (pid ${daemonPid}) at ${queuePath}. Daemon polls every 5s; processed entries move to .claude-flow/daemon-queue/.processed/. Poll hooks_worker-status until status === "completed".`;
+        note = `Worker queued for daemon (pid ${daemonPid}) at ${queuePath}. Daemon polls every 5s; processed entries move to ${join(queueDir, '.processed')}. Poll hooks_worker-status until status === "completed".`;
       } else {
         reportedStatus = 'mcp-only';
       }
@@ -5094,6 +5340,7 @@ export const hooksWorkerStatus: MCPTool = {
       workers,
       summary: {
         total: workers.length,
+        pending: workers.filter(w => w.status === 'pending').length,
         running: workers.filter(w => w.status === 'running').length,
         completed: workers.filter(w => w.status === 'completed').length,
         failed: workers.filter(w => w.status === 'failed').length,
@@ -5118,7 +5365,8 @@ export const hooksWorkerDetect: MCPTool = {
   handler: async (params: Record<string, unknown>) => {
     const prompt = params.prompt as string;
     const autoDispatch = params.autoDispatch as boolean;
-    const minConfidence = (params.minConfidence as number) || 0.5;
+    // #4728: an explicit 0 must not fall through to 0.5 (`0 || 0.5` is 0.5).
+    const minConfidence = (params.minConfidence as number) ?? 0.5;
 
     { const v = validateText(prompt, 'prompt'); if (!v.valid) return { success: false, error: v.error }; }
 
@@ -5148,6 +5396,12 @@ export const hooksWorkerDetect: MCPTool = {
             progress: 0,
             phase: 'initializing',
             startedAt: new Date(),
+            // hooks_worker-detect has no executor. Unlike its sibling
+            // hooks_worker-dispatch, it used to silently fabricate a
+            // completed worker after 1.5s. Mark the record and response so
+            // callers cannot treat it as real analysis (#4549 automation scan).
+            synthetic: true,
+            note: 'No executor ran: hooks_worker-detect only records a synthetic worker. Use hooks_worker-dispatch with the daemon for real work.',
           });
           dispatched.push(workerId);
 
@@ -5156,13 +5410,15 @@ export const hooksWorkerDetect: MCPTool = {
             const w = activeWorkers.get(workerId);
             if (w) {
               w.progress = 100;
-              w.phase = 'completed';
+              w.phase = 'synthetic-completed';
               w.status = 'completed';
               w.completedAt = new Date();
             }
           }, 1500);
         }
         result.autoDispatched = true;
+        result.autoDispatchStatus = 'synthetic-completed';
+        result.note = 'No executor ran: these worker records are synthetic placeholders. Use hooks_worker-dispatch with the daemon for real work.';
         result.workerIds = dispatched;
       }
     }
@@ -5217,7 +5473,10 @@ export const hooksModelRoute: MCPTool = {
       };
     }
 
-    const result = await router.route(task);
+    const result = await router.route(task, undefined, {
+      preferCost: typeof params.preferCost === 'boolean' ? params.preferCost : undefined,
+      preferSpeed: typeof params.preferSpeed === 'boolean' ? params.preferSpeed : undefined,
+    });
     return {
       model: result.model,
       confidence: result.confidence,
@@ -5419,11 +5678,24 @@ export const hooksCodemod: MCPTool = {
     // Resolve the target file set (single / array / glob), with path containment.
     const resolveTargets = (): { abs: string[]; truncated: boolean; error?: string } => {
       const out = new Set<string>();
+      let realRoot: string;
+      try {
+        realRoot = realpathNearest(cwd);
+      } catch (err) {
+        return { abs: [], truncated: false, error: `cannot resolve project root: ${(err as Error).message}` };
+      }
       const addRaw = (p: string): string | undefined => {
         const v = validatePath(p, 'path');
         if (!v.valid) return v.error;
         const abs = resolve(cwd, v.sanitized);
-        if (!abs.startsWith(cwd)) return `path escapes project root: ${p}`;
+        // Anchor containment at a path-separator boundary — an unanchored
+        // `abs.startsWith(cwd)` string-prefix check would let an absolute
+        // path like `${cwd}-staging/x.ts` pass as "inside" `cwd`. Matches
+        // the pattern already used correctly elsewhere in this codebase
+        // (@claude-flow/security's `isWithinPrefix`, hooks/workers, plugins/security).
+        if (abs !== cwd && !abs.startsWith(cwd + sep)) return `path escapes project root: ${p}`;
+        // The lexical check above cannot see symlinks; re-check on real paths.
+        if (!isInsideRealRoot(realRoot, abs)) return `path escapes project root via symlink: ${p}`;
         out.add(abs);
         return undefined;
       };
@@ -5445,7 +5717,9 @@ export const hooksCodemod: MCPTool = {
         }
         for (const m of matches) {
           const abs = resolve(cwd, m);
-          if (abs.startsWith(cwd) && CODEMOD_EXTENSIONS.has(abs.slice(abs.lastIndexOf('.')).toLowerCase())) {
+          // Matches that resolve outside the root (via a symlinked file or
+          // directory) are skipped silently, like other non-matching entries.
+          if ((abs === cwd || abs.startsWith(cwd + sep)) && isInsideRealRoot(realRoot, abs) && CODEMOD_EXTENSIONS.has(abs.slice(abs.lastIndexOf('.')).toLowerCase())) {
             out.add(abs);
           }
         }
@@ -5645,7 +5919,7 @@ export const hooksTaskCompleted: MCPTool = {
       try {
         const intel = await import('../memory/intelligence.js');
         const before = intel.getIntelligenceStats();
-        await intel.recordTrajectory(
+        const persisted = await intel.recordTrajectory(
           [{
             type: 'result',
             content,
@@ -5657,6 +5931,9 @@ export const hooksTaskCompleted: MCPTool = {
         const after = intel.getIntelligenceStats();
         patternsLearned = Math.max(0, after.patternsLearned - before.patternsLearned);
         trajectoriesRecorded = Math.max(0, after.trajectoriesRecorded - before.trajectoriesRecorded);
+        // #5724: learned in memory only is not a trained pattern.
+        const persistError = patternPersistError(intel, persisted);
+        if (persistError !== null) throw new Error(`learned pattern was not saved: ${persistError}`);
         learningPath = 'trajectory-pipeline';
       } catch (err) {
         learningError = (err as Error).message;
@@ -5706,6 +5983,39 @@ export const hooksIntelligenceUnifiedStats: MCPTool = {
   },
 };
 
+/**
+ * #4581 / ADR-502: ingest the ruflo-mods learning loop's verified outcomes.
+ * Never throws; null when the module or SONA is unavailable.
+ */
+async function ingestVerifiedQuietly(force = false) {
+  try {
+    const { ingestVerifiedOutcomes } = await import('../memory/verified-outcomes.js');
+    const sona = await getSONAOptimizer();
+    return await ingestVerifiedOutcomes({ force, sona: sona as never });
+  } catch {
+    return null;
+  }
+}
+
+export const hooksVerifiedIngest: MCPTool = {
+  name: 'hooks_intelligence_verified-ingest',
+  description: 'Ingest the ruflo-mods learning loop\'s recorded turns (.claude-flow/data/verified-trajectories.jsonl, #4581): turns a test, build or typecheck process verified train SONA; unverified turns are counted and never train. Writes .claude-flow/data/learned-lessons.json (patterns at or above the 0.6 routing gate, plus repeated verified failures as cautions). hooks_route and hooks_session-end already ingest automatically; call this to see the counts or to force a re-read. Use when native Bash hooks (via Claude Code\'s settings.json) are wrong because the outcome must reach Ruflo-side state — SONA pattern persistence and routing — and must be gated on a verifier\'s exit status rather than recorded unconditionally.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      dryRun: { type: 'boolean', description: 'Count only: train nothing and write nothing' },
+      force: { type: 'boolean', description: 'Re-read the file even if it has not changed since the last ingest' },
+    },
+  },
+  handler: async (params: Record<string, unknown>) => {
+    const { ingestVerifiedOutcomes } = await import('../memory/verified-outcomes.js');
+    const sona = await getSONAOptimizer();
+    // ADR-503 §2.3: only this explicit ingest may re-verify (run project code), and only when learningLoop.reverify is on.
+    const result = await ingestVerifiedOutcomes({ dryRun: params.dryRun === true, force: params.force === true || params.dryRun === true, sona: sona as never, allowReverify: true });
+    return { success: true, ...result };
+  },
+};
+
 // Export all hooks tools
 export const hooksTools: MCPTool[] = [
   hooksIntelligenceUnifiedStats,
@@ -5735,6 +6045,7 @@ export const hooksTools: MCPTool[] = [
   hooksTrajectoryStart,
   hooksTrajectoryStep,
   hooksTrajectoryEnd,
+  hooksVerifiedIngest,
   hooksPatternStore,
   hooksPatternSearch,
   hooksIntelligenceStats,

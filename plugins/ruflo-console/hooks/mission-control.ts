@@ -1,3 +1,4 @@
+import { openSharedMission } from './shared-console'
 /**
  * Mission Control: a goal becomes a SPARC plan (goap.ts), the plan becomes a governed mission (`mission_create`,
  * `mission_plan`) and one ruflo task per plan node (`task_create`, tagged `mission:<id>` and `task:<tN>`), and the
@@ -9,6 +10,7 @@
  */
 import type { ActionSpec } from './actions'
 import { PHASE_NAME, plan as planOf, stageOf, type Plan, type Profile, profileOf, type Rigor, toMissionPlan } from './goap'
+import { remoteData } from './remote-text'
 import { capGate, capOf, refreshCost } from './mission-guard'
 import type { Host } from './host'
 import { plain, type TaskRecord } from './data/parse'
@@ -23,28 +25,12 @@ import { CLI_PREFIXES, type State } from './state'
 import type { Derived, LedgerEvent, LedgerTask, McState, McTab, MissionActions, MissionRecord } from './mission-types'
 
 import { checkpointPlan } from './mission-advisor-live'
+import { adoptLegacy, type AdoptResult, dismissLegacy, mcOf, saveLedger } from './mission-ledger'
 import { cancelSpec, createSpec, createWhy, dispatchSpec, isInflight, MAX_HANDOUTS, resultOf, setPaused } from './mission-specs'
 
 export { cancelSpec, createSpec, createWhy, dispatchSpec, resultOf, setPaused }
+export { adoptLegacy, dismissLegacy, LEDGER_KEY, ledgerKeyOf, loadLedger, mcOf, saveLedger } from './mission-ledger'
 export type { Derived, LedgerEvent, LedgerTask, McState, McTab, MissionActions, MissionRecord } from './mission-types'
-
-const states = new WeakMap<State, McState>()
-/** The pre-#4237 ledger key, shared by every project on the machine. Read once per project as a fallback, never written for a known cwd. */
-export const LEDGER_KEY = 'mission-ledger'
-
-/** The mission ledger is per project, like the UI view (`storeKeyOf`): one machine-wide key let one project's active mission drive another's. */
-export const ledgerKeyOf = (cwd: string): string => (cwd === '' ? LEDGER_KEY : `${LEDGER_KEY}:${cwd}`)
-
-export function mcOf(state: State): McState {
-  let found = states.get(state)
-
-  if (found === undefined) {
-    found = { goal: '', profile: 'feature', rigor: 'standard', isProfilePicked: false, planned: null, missions: new Map(), active: null, tab: 'plan', lastGuide: '', guidance: null, screen: null, isScreenOn: true, last: null }
-    states.set(state, found)
-  }
-
-  return found
-}
 
 export const activeMission = (state: State): MissionRecord | null => {
   const mc = mcOf(state)
@@ -81,7 +67,12 @@ export function derive(mission: MissionRecord, tasks: readonly TaskRecord[]): Ma
 
   for (const task of mission.tasks) {
     // Read through taskStatusOf: a task stored as "complete" by an older CLI is done, never handed to Claude again.
-    const status = taskStatusOf(rufloTaskOf(tasks, task)?.status)
+    const row = rufloTaskOf(tasks, task)
+    if (mission.sharedState !== undefined && row === undefined && task.rufloTaskId === undefined) {
+      out.set(task.id, 'waiting')
+      continue
+    }
+    const status = taskStatusOf(row?.status)
     const done = (id: string) => out.get(id) === 'done'
 
     out.set(task.id, status === 'completed' ? 'done' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : status === 'in_progress' || status === 'running' ? 'running' : task.dependsOn.every(done) ? 'ready' : 'waiting')
@@ -92,7 +83,7 @@ export function derive(mission: MissionRecord, tasks: readonly TaskRecord[]): Ma
 
 /** The next task to hand to Claude: the first ready one in plan order, unless something is running, paused or cancelled. */
 export function nextTask(mission: MissionRecord, tasks: readonly TaskRecord[]): LedgerTask | null {
-  if (mission.paused || mission.cancelled) return null
+  if (mission.paused || mission.cancelled || mission.sharedState !== undefined && /^(pauseRequested|paused|blocked|verifying|completed|failed)$/.test(mission.sharedState)) return null
 
   const status = derive(mission, tasks)
 
@@ -123,6 +114,32 @@ export const progressOf = (mission: MissionRecord, tasks: readonly TaskRecord[])
   return { done: [...status.values()].filter(value => value === 'done').length, total: mission.tasks.length }
 }
 
+/**
+ * Whether the mission is over: cancelled, or every task settled in the task store, each one done or cancelled (a mission with no tasks is not). A single
+ * cancelled task, say a research step dropped on purpose, must not keep a mission with every other task done open for ever. A task still pending, running
+ * or failed keeps it open. The record's own state is not read: it stays `planned` until the executor exists.
+ */
+export function isOver(mission: MissionRecord, tasks: readonly TaskRecord[]): boolean {
+  const settled = [...derive(mission, tasks).values()].every(value => value === 'done' || value === 'cancelled')
+
+  return mission.cancelled || (mission.tasks.length > 0 && settled)
+}
+
+/**
+ * The mission the goal on screen belongs to, or null when that goal still has to become one. The active mission stays active until another is
+ * created, so one that is over (finished in the task store, or cancelled) must not stand in for a goal planned after it: that goal gets its own
+ * create, and only the person's press creates it. A finished mission's own goal still belongs to it, since its plan stays on screen after the
+ * create and a second create would only duplicate it; a cancelled mission's does not, so it can be tried again.
+ */
+export function missionOfGoal(state: State): MissionRecord | null {
+  const mc = mcOf(state)
+  const mission = activeMission(state)
+
+  if (mission === null || mc.planned === null || !isOver(mission, state.snapshot?.tasks ?? [])) return mission
+
+  return mission.cancelled || mc.goal !== mission.objective ? null : mission
+}
+
 /** How many of the mission's tasks the ruflo task store shows as failed. */
 export const failedOf = (mission: MissionRecord, tasks: readonly TaskRecord[]): number => [...derive(mission, tasks).values()].filter(value => value === 'failed').length
 
@@ -131,12 +148,11 @@ export function instructionOf(mission: MissionRecord, task: LedgerTask, adrBlock
   const criteria = mission.acceptance.slice(0, 8).map(criterion => `- ${criterion.check}`).join('\n')
   const deps = task.dependsOn.length === 0 ? 'none' : task.dependsOn.map(id => `${id} (${mission.tasks.find(candidate => candidate.id === id)?.title ?? ''})`).join(', ')
 
+  const described = [`Mission ${mission.id}: ${mission.objective}`, `Task ${task.id} (${PHASE_NAME[task.phase as keyof typeof PHASE_NAME] ?? task.phase}): ${task.title}`,
+    `Act as: ${task.agent}. It is done when: ${task.requirement}`, `Already done: ${deps}.`, `The mission's acceptance criteria, for context:\n${criteria}`]
+
   return [
-    `Mission ${mission.id}: ${mission.objective}`,
-    `Task ${task.id} (${PHASE_NAME[task.phase as keyof typeof PHASE_NAME] ?? task.phase}): ${task.title}`,
-    `Act as: ${task.agent}. It is done when: ${task.requirement}`,
-    `Already done: ${deps}.`,
-    `The mission's acceptance criteria, for context:\n${criteria}`,
+    ...(mission.remote === true ? remoteData(described.join('\n')) : described),
     ...(adrBlock === '' ? [] : [adrBlock]),
     `When this task is finished, record it: call the ruflo MCP tool task_complete with taskId "${task.rufloTaskId ?? ''}" and a result object {summary, evidence} (evidence = files changed, commands run, test output). If you cannot finish it, call task_update with the same taskId, status "failed" and a result {reason}. Do not complete it unless "it is done when" is true. Keep this transcript to decisions and verified results.`,
   ].join('\n')
@@ -147,42 +163,6 @@ export function record(mission: MissionRecord, event: Omit<LedgerEvent, 'seq' | 
 
   mission.events.push({ seq, atMs: Date.now(), ...event })
   if (mission.events.length > 500) mission.events.splice(0, mission.events.length - 500)
-}
-
-export function saveLedger(state: State, host: Host): void {
-  const mc = mcOf(state)
-
-  void host.storeSet(ledgerKeyOf(state.cwd), { active: mc.active, missions: [...mc.missions.values()].slice(-20) }).catch(() => undefined)
-}
-
-export async function loadLedger(state: State, host: Host): Promise<void> {
-  const key = ledgerKeyOf(state.cwd)
-  const own = await host.storeGet(key).catch(() => undefined)
-  // A project with no ledger of its own falls back to the old machine-wide one, keeping only missions not recorded for another project and
-  // never its `active`: that was whichever project wrote last (#4237).
-  const isLegacy = own === undefined && key !== LEDGER_KEY
-  const saved = isLegacy ? await host.storeGet(LEDGER_KEY).catch(() => undefined) : own
-  const missions = (saved as { missions?: unknown } | undefined)?.missions
-  const mc = mcOf(state)
-
-  if (!Array.isArray(missions)) return
-
-  for (const raw of missions.slice(0, 20)) {
-    const m = raw as MissionRecord
-
-    if (m?.cwd !== undefined && m.cwd !== state.cwd) continue
-
-    const isShaped = Array.isArray(m?.tasks) && m.tasks.every(task => typeof task?.id === 'string' && Array.isArray(task.dependsOn)) && Array.isArray(m.events)
-
-    // Auto-run never survives a restart: a new session starts by asking.
-    if (typeof m?.id === 'string' && /^msn_[a-f0-9]{24}$/.test(m.id) && isShaped) mc.missions.set(m.id, { ...m, auto: false, ...(Array.isArray(m.adrs) && { adrs: m.adrs.filter(file => typeof file === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}\.md$/.test(file)).slice(0, 8) }) })
-  }
-
-  if (isLegacy) return
-
-  const active = (saved as { active?: unknown }).active
-
-  if (typeof active === 'string' && mc.missions.has(active)) mc.active = active
 }
 
 /**
@@ -229,12 +209,20 @@ export function researchOf(state: State): ResearchDraft {
 
 export const setResearch = (state: State, patch: Partial<ResearchDraft>): void => void Object.assign(researchOf(state), patch)
 
-const wired = new WeakMap<State, { host: Host; actions: MissionActions; research: () => void | Promise<void> }>()
+/** What Mission Control says after the person adopts one offered mission (#4254). */
+const ADOPT_SAYS: Record<AdoptResult, [string, boolean, string]> = {
+  adopted: ['adopted 1 mission', true, 'recorded under this project and removed from the old shared ledger'],
+  none: ['nothing to adopt', false, 'that mission is no longer offered here'],
+  full: ['not adopted', false, 'it is older than the 20 missions this project keeps, so the save would drop it; it stays offered'],
+  failed: ['not adopted', false, 'the store refused the write; the mission is still in the old shared ledger'],
+}
+
+const wired = new WeakMap<State, { host: Host; actions: Omit<MissionActions, 'verify' | 'loop' | 'advisor'>; research: () => void | Promise<void> }>()
 
 /** The host, actions and research start Mission Control was wired with, for the palette and the headless commands. */
 export const missionWired = (state: State) => wired.get(state)
 
-export function missionActions(state: State, host: Host, runner: Runner): MissionActions {
+export function missionActions(state: State, host: Host, runner: Runner, refresh?: () => Promise<void>): Omit<MissionActions, 'verify' | 'loop' | 'advisor'> {
   const mc = mcOf(state)
   const say = (label: string, ok: boolean, detail: string) => {
     mc.last = { label, ok, detail }
@@ -309,7 +297,7 @@ export function missionActions(state: State, host: Host, runner: Runner): Missio
     })
   }
 
-  const actions: MissionActions = {
+  const actions: Omit<MissionActions, 'verify' | 'loop' | 'advisor'> = {
     goal: text => {
       if (refusedLong(state, say, 'goal not planned', 'the goal', text)) return
 
@@ -353,11 +341,27 @@ export function missionActions(state: State, host: Host, runner: Runner): Missio
       mc.tab = tab
       host.invalidate()
     },
-    create: () => runner.ask(blocksCreate(mc.screen) ? null : createSpec(state, host, () => { const made = activeMission(state); if (made !== null) checkpointPlan(state, host, made) }), blocksCreate(mc.screen) ? 'AIDefence flagged the goal: change it first' : (createWhy(state) ?? 'type a goal first: the plan is made from it')),
+    create: () => runner.ask(blocksCreate(mc.screen) ? null : createSpec(state, host, () => { const made = activeMission(state); if (made !== null) checkpointPlan(state, host, made); if (state.options.sharedMcp) void refresh?.().catch(() => undefined) }), blocksCreate(mc.screen) ? 'AIDefence flagged the goal: change it first' : (createWhy(state) ?? 'type a goal first: the plan is made from it')),
     select: id => {
+      if (state.options.sharedMcp && !mc.missions.has(id)) {
+        void openSharedMission(state, host, id).then(mission => {
+          mc.missions.set(id, mission)
+          mc.active = id
+          mc.tab = 'tasks'
+          say('shared mission opened', true, id)
+        }, error => say('shared mission unavailable', false, plain(error instanceof Error ? error.message : String(error), 200)))
+        return
+      }
       if (mc.missions.has(id)) mc.active = id
       saveLedger(state, host)
       host.invalidate()
+    },
+    adoptLegacy: id => {
+      void adoptLegacy(state, host, id).then(result => say(...ADOPT_SAYS[result]))
+    },
+    dismissLegacy: id => {
+      dismissLegacy(state, host, id)
+      say('not this project\'s', true, `${id === undefined ? 'the older missions stay' : 'it stays'} in the shared ledger for the project ${id === undefined ? 'they were' : 'it was'} made in`)
     },
     next: () => {
       const mission = activeMission(state)

@@ -361,6 +361,24 @@ describe('transferKnowledge', () => {
     expect(result.skipped).toBe(1);
   });
 
+  it('should skip entries with no category when categories filter is specified', async () => {
+    const entry = createTestEntry({
+      metadata: { confidence: 0.95, summary: 'Uncategorized pattern' },
+    });
+    const sourceBackend = createMockBackend([entry]);
+
+    const recordSpy = vi.spyOn(targetBridge, 'recordInsight');
+
+    const result = await transferKnowledge(sourceBackend, targetBridge, {
+      sourceNamespace: 'learnings',
+      categories: ['architecture'],
+    });
+
+    expect(result.transferred).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(recordSpy).not.toHaveBeenCalled();
+  });
+
   it('should respect maxEntries limit', async () => {
     const entries = Array.from({ length: 10 }, (_, i) =>
       createTestEntry({

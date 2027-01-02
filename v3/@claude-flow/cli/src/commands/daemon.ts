@@ -6,8 +6,14 @@
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
 import { WorkerDaemon, getDaemon, startDaemon, stopDaemon, type WorkerType, type DaemonConfig, parseEnabledWorkers } from '../services/worker-daemon.js';
-import { resolveDaemonProjectRoot } from '../services/daemon-autostart.js';
-import { spawn, execFile, fork } from 'child_process';
+import {
+  AUTOSTART_ENV,
+  clearDaemonStopMarker,
+  isDaemonStopMarked,
+  resolveDaemonProjectRoot,
+  writeDaemonStopMarker,
+} from '../services/daemon-autostart.js';
+import { spawn, execFile, execFileSync, fork } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve, isAbsolute } from 'path';
 import { homedir } from 'os';
@@ -59,7 +65,8 @@ const startCommand: Command = {
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const quiet = ctx.flags.quiet as boolean;
     const foreground = ctx.flags.foreground as boolean;
-    const noDistill = ctx.flags['no-distill'] as boolean | undefined;
+    // The CLI parser stores `--no-distill` as `distill: false`.
+    const noDistill = ctx.flags['no-distill'] === true || ctx.flags.distill === false;
     // ADR-174 M3: honored by WorkerDaemon's consolidate worker directly via
     // process.env — set it now so the foreground path (which runs in this
     // same process) picks it up too; the background path forwards it to the
@@ -76,6 +83,18 @@ const startCommand: Command = {
       ?? resolveDaemonProjectRoot(process.cwd());
     const isDaemonProcess = process.env.CLAUDE_FLOW_DAEMON === '1';
 
+    // #4654: an explicit start re-enables auto-start after `daemon stop`. The
+    // start that auto-start spawned must not clear it, and must re-check it:
+    // a `daemon stop` may have landed after the hook checked, and starting
+    // anyway would bring back the daemon the user just stopped.
+    if (!isDaemonProcess) {
+      if (process.env[AUTOSTART_ENV] === '1') {
+        if (isDaemonStopMarked(projectRoot)) return { success: true };
+      } else {
+        clearDaemonStopMarker(projectRoot);
+      }
+    }
+
     // Parse resource threshold overrides from CLI flags
     const config: Partial<DaemonConfig> = {};
 
@@ -87,8 +106,8 @@ const startCommand: Command = {
     if (ctx.flags.headless === true) {
       config.aiWorkersEnabled = true;
     }
-    const rawMaxCpu = ctx.flags['max-cpu-load'] as string | undefined;
-    const rawMinMem = ctx.flags['min-free-memory'] as string | undefined;
+    const rawMaxCpu = ctx.flags.maxCpuLoad as string | undefined;
+    const rawMinMem = ctx.flags.minFreeMemory as string | undefined;
 
     // Strict numeric pattern to prevent command injection when forwarding to subprocess (S1)
     const NUMERIC_RE = /^\d+(\.\d+)?$/;
@@ -672,6 +691,10 @@ const stopCommand: Command = {
     // Git worktrees. Only processes positively identified as ruflo daemons
     // (via their self-identifying argv) are touched; each receives SIGTERM
     // so its own shutdown path reaps in-flight Claude process groups.
+    // #4654: record the opt-out first, so a hook firing mid-stop cannot
+    // auto-start a fresh daemon. Cleared only by an explicit `daemon start`.
+    writeDaemonStopMarker(projectRoot);
+
     if (ctx.flags.all as boolean) {
       return stopAllDaemons(quiet);
     }
@@ -743,6 +766,8 @@ async function stopAllDaemons(quiet: boolean): Promise<CommandResult> {
       } else {
         process.kill(d.pid, 'SIGTERM');
       }
+      // #4654: keep each stopped workspace stopped until an explicit start.
+      if (d.workspace) writeDaemonStopMarker(d.workspace);
       stopped++;
       if (!quiet) {
         output.printInfo(`Stopping daemon PID ${d.pid}${d.workspace ? ` (${d.workspace})` : ''}`);
@@ -776,6 +801,42 @@ async function stopAllDaemons(quiet: boolean): Promise<CommandResult> {
   return { success: true, data: { stopped } };
 }
 
+/** Command line of a live process, or null where it cannot be read. */
+function processCommandLine(pid: number): string | null {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf-8');
+    if (raw) return raw.split('\0').join(' ');
+  } catch { /* not Linux, or the process is gone */ }
+  if (process.platform === 'win32') return null;
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf-8', timeout: 2000 }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The PID that `daemon stop` may signal, given the contents of the project's
+ * `.claude-flow/daemon.pid`. That file lives in the working tree, so a cloned
+ * repository can ship one. Only a plain positive PID qualifies (`-1` or `0`
+ * would signal every process the user owns, or the whole process group), and
+ * on POSIX the process must be a ruflo CLI process — whatever else the PID
+ * names now is left alone.
+ */
+export function pidFileSignalTarget(
+  contents: string,
+  commandLineOf: (pid: number) => string | null = processCommandLine,
+): number | null {
+  const raw = contents.trim();
+  if (!/^[1-9]\d{0,9}$/.test(raw)) return null;
+  const pid = Number(raw);
+  if (pid <= 1 || pid > 0x7fffffff || pid === process.pid) return null;
+  if (process.platform === 'win32') return pid;
+  const cmd = commandLineOf(pid);
+  if (cmd === null) return null;
+  return /claude-flow|@claude-flow[\\/]cli|ruflo/i.test(cmd) ? pid : null;
+}
+
 /**
  * Kill background daemon process using PID file
  */
@@ -787,9 +848,9 @@ async function killBackgroundDaemon(projectRoot: string): Promise<boolean> {
   }
 
   try {
-    const pid = parseInt(fs.readFileSync(pidFile, 'utf-8').trim(), 10);
+    const pid = pidFileSignalTarget(fs.readFileSync(pidFile, 'utf-8'));
 
-    if (isNaN(pid)) {
+    if (pid === null) {
       fs.unlinkSync(pidFile);
       return false;
     }
@@ -1270,7 +1331,7 @@ const statusCommand: Command = {
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const verbose = ctx.flags.verbose as boolean;
-    const showModes = ctx.flags['show-modes'] as boolean;
+    const showModes = ctx.flags.showModes as boolean;
     // #2356: global view across every workspace, not just cwd.
     if (ctx.flags.all as boolean) {
       return renderAllDaemonsStatus();
