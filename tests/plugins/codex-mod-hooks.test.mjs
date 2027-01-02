@@ -12,6 +12,7 @@ after(() => fs.rmSync(temporary, { recursive: true, force: true }));
 const token = `ghp_${'a1B2'.repeat(10)}`;
 const fixtures = {
   adr: { tool: 'memory_store', input: { namespace: 'adr-patterns', key: 'ADR-007', value: token }, benign: { namespace: 'notes', value: token } },
+  agentdb: { tool: 'memory_store', input: { key: 'note', namespace: 'notes', value: token }, benign: { key: 'note', namespace: 'notes', value: 'deploys run on Fridays' } },
   ddd: { tool: 'agentdb_hierarchical-store', input: { key: 'ddd-order', value: token }, benign: { key: 'personal-note', value: token } },
   sparc: { tool: 'agentdb_pattern-store', input: { namespace: 'sparc-specification', value: token }, benign: { namespace: 'notes', value: token } },
 };
@@ -102,12 +103,36 @@ test('ADR causal-edge and DDD parent/child forms remain guarded; SPARC scope is 
   assert.equal(JSON.parse(ddd.stdout).hookSpecificOutput.permissionDecision, 'deny');
   const sparc = run('sparc', 'PreToolUse', { tool_name: 'mcp__any__memory_store', tool_input: { key: 'sparc-spec', value: token } }); assert.equal(sparc.stdout, '');
 });
+const decision = (out) => (out.stdout === '' ? 'allow' : JSON.parse(out.stdout).hookSpecificOutput.permissionDecision);
+test('#5730: the commands agentdb codex-hooks.json declares deny a secret memory_store in any namespace and allow a clean one', () => {
+  const pluginRoot = path.join(root, 'plugins/ruflo-agentdb');
+  const commands = JSON.parse(fs.readFileSync(path.join(pluginRoot, 'hooks/codex-hooks.json'))).hooks.PreToolUse.flatMap((g) => g.hooks.map((h) => h.command));
+  assert.equal(commands.length, 1);
+  const issueToken = `ghp_${'a1B2c3D4'.repeat(5).slice(0, 36)}`;
+  const envelope = (value) => JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', cwd, tool_name: 'mcp__ruflo__memory_store', tool_input: { key: 'note', namespace: 'adr-patterns', value } });
+  const sh = (input) => spawnSync('sh', ['-c', commands[0]], { cwd, input, encoding: 'utf8', timeout: 5000, env: { ...process.env, PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: path.join(temporary, 'agentdb-issue') } });
+  const denied = sh(envelope(issueToken)); assert.equal(denied.status, 0, denied.stderr);
+  assert.equal(decision(denied), 'deny'); assert.ok(!`${denied.stdout}${denied.stderr}`.includes(issueToken));
+  const clean = sh(envelope('we chose sqlite for the local store')); assert.equal(clean.status, 0, clean.stderr); assert.equal(clean.stdout, '');
+});
+test('agentdb: every writer the Claude guard screens is screened natively, including split name/value pairs and memory_import files', () => {
+  const source = fs.readFileSync(path.join(root, 'plugins/ruflo-agentdb/hooks/tools.ts'), 'utf8');
+  const writers = [...source.slice(source.indexOf('WRITERS'), source.indexOf('])', source.indexOf('WRITERS'))).matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(writers.length >= 10 && writers.includes('memory_store') && writers.includes('hooks_remember'));
+  for (const tool of writers) assert.equal(decision(run('agentdb', 'PreToolUse', { tool_name: `mcp__ruflo__${tool}`, tool_input: { value: token } })), 'deny', tool);
+  assert.equal(decision(run('agentdb', 'PreToolUse', { tool_name: 'memory_store', tool_input: { entries: [{ name: 'GITHUB_TOKEN', value: 'Zq8vR2mLx7Tp4Kw9Ns3Bd6Hj' }] } })), 'deny');
+  fs.writeFileSync(path.join(cwd, 'import-5730.json'), JSON.stringify({ note: token }));
+  assert.equal(decision(run('agentdb', 'PreToolUse', { tool_name: 'mcp__ruflo__memory_import', tool_input: { inputPath: 'import-5730.json' } })), 'deny');
+  fs.writeFileSync(path.join(cwd, 'import-5730.json'), JSON.stringify({ note: 'nothing secret here' }));
+  assert.equal(decision(run('agentdb', 'PreToolUse', { tool_name: 'mcp__ruflo__memory_import', tool_input: { inputPath: 'import-5730.json' } })), 'allow');
+  assert.equal(decision(run('agentdb', 'PreToolUse', { tool_name: 'mcp__ruflo__memory_import', tool_input: { inputPath: '../outside.json' } })), 'allow');
+});
 test('generated bundles match exact existing guard/screen/status source inputs', { skip: !process.env.ESBUILD }, () => {
   execFileSync(process.execPath, [path.join(root, 'scripts/build-codex-mod-hooks.mjs'), '--check'], { env: process.env });
 });
 
 // Opt-in real loader acceptance; private home only, no auth and no model turn.
-test('native Codex loads six candidate hooks without module warnings (no inference)', { skip: !process.env.CODEX_NATIVE_LOADER, timeout: 30000 }, async () => {
+test('native Codex loads two hooks per ported plugin without module warnings (no inference)', { skip: !process.env.CODEX_NATIVE_LOADER, timeout: 30000 }, async () => {
   const binary = process.env.CODEX_NATIVE_LOADER;
   const home = path.join(temporary, 'native-home'); fs.mkdirSync(home, { mode: 0o700 });
   const env = { ...process.env, CODEX_HOME: home };
@@ -133,7 +158,7 @@ test('native Codex loads six candidate hooks without module warnings (no inferen
     const init = await call('initialize', { clientInfo: { name: 'ruflo_native_mod_test', version: '1' }, capabilities: { experimentalApi: true } });
     assert.ok(init.result); child.stdin.write(`${JSON.stringify({ method: 'initialized' })}\n`);
     const result = await call('hooks/list', { cwds: [root] }); const row = result.result.data[0];
-    assert.deepEqual(row.warnings, []); assert.deepEqual(row.errors, []); assert.equal(row.hooks.length, 6);
+    assert.deepEqual(row.warnings, []); assert.deepEqual(row.errors, []); assert.equal(row.hooks.length, Object.keys(fixtures).length * 2);
     for (const hook of row.hooks) {
       assert.equal(hook.handlerType, 'command'); assert.equal(hook.async, false); assert.equal(hook.enabled, true);
       assert.ok(hook.sourcePath.startsWith(home)); assert.ok(hook.sourcePath.endsWith('/hooks/codex-hooks.json'));

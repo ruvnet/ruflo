@@ -241,6 +241,10 @@ scripts/live-agentdb-recall.sh                 # live harness against a real Age
 node plugins/ruflo-agentdb/scripts/bench.mjs  # per-call cost of the pure paths (tens of µs)
 ```
 
+### Under Codex (0.4.16)
+
+Codex cannot load the function-hook mod, so `.codex-plugin/plugin.json` selects `hooks/codex-hooks.json`: a native `PreToolUse` command hook (`hooks/codex-hook.cjs`) that runs the same guard (`hooks/guard.ts`, `hooks/screen.ts`, the same writer list and the `memory_import` file check) and answers a secret write with Codex's `permissionDecision: "deny"`. A `SessionStart` hook keeps per-session counters; `.claude-flow/agentdb-mod/status.json` is a best-effort view. Recall into the prompt and `/agentdb-mod` interception stay Claude Code only; run `node <plugin-root>/hooks/codex-hook.cjs --command scan <text>` (or `status`) for the local helper. The guard is always on under Codex. The bundle is generated: edit `hooks/codex.ts`, then `ESBUILD=<esbuild> node scripts/build-codex-mod-hooks.mjs` and `node --test tests/plugins/codex-mod-hooks.test.mjs`.
+
 ## Architecture Decisions
 
 - [`ADR-445` — AgentDB as a mod](../../v3/docs/adr/ADR-445-agentdb-as-a-mod.md)
