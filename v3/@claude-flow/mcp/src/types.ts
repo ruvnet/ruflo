@@ -512,7 +512,11 @@ export interface CompletionResult {
 // Transport Types
 // ============================================================================
 
-export type RequestHandler = (request: MCPRequest) => Promise<MCPResponse>;
+// `connectionId` disambiguates concurrent callers on a persistent-connection
+// transport (WebSocket). It is optional: stdio and plain request/response
+// HTTP have no per-connection identity to offer, so they fall back to the
+// server's pre-existing single-session behavior unchanged.
+export type RequestHandler = (request: MCPRequest, connectionId?: string) => Promise<MCPResponse>;
 
 export type NotificationHandler = (notification: MCPNotification) => Promise<void>;
 

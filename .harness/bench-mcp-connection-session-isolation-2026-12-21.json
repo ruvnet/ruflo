@@ -1,0 +1,54 @@
+{
+  "corpus_path": ".harness/bench-mcp-connection-session-isolation-2026-12-21.json",
+  "created_by_date": "2026-12-21",
+  "created_by_hypothesis": "per-connection MCP session identity for concurrent WebSocket clients (currentSession singleton cross-client misattribution, bug class matching CVE-2026-52869/CVE-2026-33946 and arXiv:2603.07473)",
+  "task_count": 4,
+  "task_categories": [
+    "two-connections-resolve-own-session-not-each-others",
+    "resource-subscribe-unsubscribe-per-connection-no-throw",
+    "connectionless-stdio-shaped-request-keeps-singleton-fallback",
+    "terminateSession-purges-connection-keyed-slot"
+  ],
+  "gold_data_source": "hand-authored discriminating unit tests, v3/@claude-flow/mcp/__tests__/connection-session-isolation.test.ts, this session, using the same direct-handleRequest-call harness as the pre-existing __tests__/session-capacity-4674.test.ts",
+  "random_seed": null,
+  "evaluator": "vitest run (real, v3/@claude-flow/mcp package)",
+  "baseline": {
+    "method": "git stash push -- v3/@claude-flow/mcp/src/{server.ts,types.ts,transport/websocket.ts,transport/http.ts} (isolates fix, keeps new test file untracked)",
+    "new_corpus_result": "3/4 pass, 1/4 fails exactly as predicted (cross-client collision reproduced: sessionSeenByA === sessionSeenByB, both equal to the second-initialized session's id)",
+    "full_suite_result": "182/182 pass (20 files) excluding the new test file; 185/186 with it included, the 1 failure being the predicted collision test"
+  },
+  "candidate": {
+    "new_corpus_result": "4/4 pass",
+    "full_suite_result": "186/186 pass (21 files; 182 pre-existing + 4 new), 0 regressions",
+    "tsc_noEmit": "0 errors, both baseline and candidate"
+  },
+  "reward_hack_check": {
+    "tool": "node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high",
+    "result": "2 medium (risky-bash-allow x2, repo-wide .claude/settings.json, unrelated) / 1 low (13 unpinned dependency ranges, repo-wide package.json, unrelated), 0 high, byte-identical to recent nights' baseline",
+    "manual_review": "no existing test file modified; no gold data touched; no cherry-picked tasks; no hidden preprocessing; no error suppression; test calls the real handleRequest path, not a mocked/stubbed dispatch",
+    "independent_critic_review": "fresh-context adversarial critic independently reverted just the 4 source files (keeping the new test), reproduced the same 1/4-fails-then-4/4-passes split from scratch, confirmed the fix logic (not a test-side shortcut) is what flips the result"
+  },
+  "production_reachability": {
+    "file": "v3/@claude-flow/mcp/src/server.ts (MCPServer), src/transport/websocket.ts (WebSocketTransport), src/transport/http.ts (HttpTransport's embedded WebSocketServer)",
+    "instantiated_at": "v3/@claude-flow/cli/src/mcp-server.ts dynamically imports and instantiates createMCPServer from @claude-flow/mcp (the `ruflo mcp start` path)",
+    "confirmed_by": "independent critic traced the import/instantiation directly; @claude-flow/mcp is a normal (non-optional) dependency of @claude-flow/cli and one of the 4 bundled INTERNAL_RUNTIME_PACKAGES per CLAUDE.md's publishing rules, so this change ships with the public train on the next release, not merely with a direct npm consumer"
+  },
+  "darwin": {
+    "ran": false,
+    "reason": "binary structural fix (per-connection identity threading via an optional function parameter) with no tunable numeric parameter in scope; same precedent as every similarly-shaped structural/binary-guard fix in this repo since 2026-11-14"
+  },
+  "disclosed_not_fixed": [
+    {
+      "finding": "plain HTTP request/response path (no persistent connection) still resolves via the single currentSession fallback",
+      "location": "v3/@claude-flow/mcp/src/transport/http.ts, the non-WebSocket requestHandler call in handleMcpRequest (POST /mcp)",
+      "reason_deferred": "no per-request identity exists to key on without inventing a new Mcp-Session-Id-echo wire contract; MCP's own spec is actively evolving its answer here (SEP-2567 sessionless/per-request identity), so a bespoke session-map contract tonight was judged a worse bet than waiting for the spec to settle"
+    },
+    {
+      "finding": "v3/@claude-flow/shared/src/mcp/server.ts is a separate, diverged (771 vs 1210 lines) copy of the same server with the identical currentSession singleton bug",
+      "location": "v3/@claude-flow/shared/src/mcp/server.ts",
+      "reason_deferred": "confirmed zero in-repo importers (grep -rl \"shared/mcp\" across the monorepo returns nothing), but publicly exported via @claude-flow/shared/package.json's \"./mcp\" subpath export, so it is a real latent bug for a direct npm consumer; a genuinely separate file requiring its own adaptation and tests, out of scope for tonight's one-conceptual-change patch; flagged as recommended next step #2 in the gist"
+    }
+  ],
+  "verdict": "ACCEPT (post-critique)",
+  "critic_verdict": "CONFIRMED-WITH-CAVEATS (non-blocking: a pre-existing, not-introduced same-connection init-race can mint one orphaned SessionManager entry; the two disclosed-not-fixed items above)"
+}
