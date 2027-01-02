@@ -128,6 +128,55 @@ describe('PathValidator', () => {
       expect(result.isValid).toBe(false);
     });
 
+    describe('allowed prefix inside a dot-directory (#5704)', () => {
+      let root: string;
+      let prefix: string;
+      let hv: PathValidator;
+
+      beforeEach(async () => {
+        root = await fsPromises.realpath(await fsPromises.mkdtemp(path.join(os.tmpdir(), 'pv-5704-')));
+        prefix = path.join(root, '.hidden-project');
+        await fsPromises.mkdir(path.join(prefix, 'src', '.secret'), { recursive: true });
+        await fsPromises.mkdir(path.join(prefix, '.git'), { recursive: true });
+        await fsPromises.writeFile(path.join(prefix, 'src', 'file.ts'), 'x');
+        await fsPromises.writeFile(path.join(prefix, 'src', '.secret', 'file.ts'), 'x');
+        await fsPromises.writeFile(path.join(prefix, '.git', 'config'), 'x');
+        await fsPromises.writeFile(path.join(prefix, '.env'), 'x');
+        hv = new PathValidator({ allowedPrefixes: [prefix], allowHidden: false });
+      });
+
+      afterEach(async () => {
+        await fsPromises.rm(root, { recursive: true, force: true });
+      });
+
+      it('accepts a file below the hidden prefix (validate and validateSync)', async () => {
+        const file = path.join(prefix, 'src', 'file.ts');
+        const a = await hv.validate(file);
+        expect(a.errors).toEqual([]);
+        expect(a.isValid).toBe(true);
+        const s = hv.validateSync(file);
+        expect(s.errors).toEqual([]);
+        expect(s.isValid).toBe(true);
+      });
+
+      it('accepts the hidden prefix directory itself', async () => {
+        expect((await hv.validate(prefix)).isValid).toBe(true);
+        expect(hv.validateSync(prefix).isValid).toBe(true);
+      });
+
+      it('still rejects hidden components below the prefix', async () => {
+        for (const rel of ['.env', '.git/config', 'src/.secret/file.ts']) {
+          const p = path.join(prefix, rel);
+          const a = await hv.validate(p);
+          expect(a.isValid, rel).toBe(false);
+          expect(a.errors.some((e) => e.includes('Hidden')), rel).toBe(true);
+          const s = hv.validateSync(p);
+          expect(s.isValid, rel).toBe(false);
+          expect(s.errors.some((e) => e.includes('Hidden')), rel).toBe(true);
+        }
+      });
+    });
+
     it('should allow hidden files when configured', async () => {
       const hiddenValidator = new PathValidator({
         allowedPrefixes: [projectRoot],
