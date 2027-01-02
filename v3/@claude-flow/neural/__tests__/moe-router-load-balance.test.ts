@@ -26,7 +26,7 @@
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MoERouter, INPUT_DIM, NUM_EXPERTS } from '../src/moe-router.js';
@@ -305,5 +305,93 @@ describe('computeLoadBalanceLoss() uses the mean router probability (#4381)', ()
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('getLoadBalance() uses sum(routingCounts), not totalRoutings (Dream Cycle 2027-01-02)', () => {
+  // Injects an exact routingCounts/totalRoutings pair via the real
+  // save/load file format (reusing a legitimately-saved model's weight
+  // matrices, hand-editing only `stats`) so the discriminating cases below
+  // don't depend on guessing which experts a random Xavier init would route
+  // fixed inputs to.
+  async function routerWithStats(
+    dir: string,
+    routingCounts: number[],
+    totalRoutings: number
+  ): Promise<MoERouter> {
+    const weightsPath = join(dir, 'weights.json');
+    const seed = new MoERouter({ enableNoise: false, topK: 2, weightsPath, autoSaveInterval: 0 });
+    seed.route(fixedEmbedding()); // only to produce a valid, loadable weights file
+    await seed.saveWeights();
+
+    const model = JSON.parse(readFileSync(weightsPath, 'utf-8'));
+    model.stats.routingCounts = routingCounts;
+    model.stats.totalRoutings = totalRoutings;
+    writeFileSync(weightsPath, JSON.stringify(model));
+
+    const router = new MoERouter({ enableNoise: false, topK: 2, weightsPath, autoSaveInterval: 0 });
+    expect(await router.loadWeights()).toBe(true);
+    return router;
+  }
+
+  let dir: string;
+  afterEach(() => {
+    if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports gini=0 and cv=0 for a perfectly balanced topK=2 history (was ~1.125 / 1.0)', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'moe-router-gini-'));
+    // 8 experts, topK=2: a real 40-call history where every expert was
+    // picked exactly 10 times is perfectly balanced, but sum(routingCounts)
+    // = 80 = 2 * totalRoutings (40). Pre-fix, both computeGiniCoefficient()
+    // and the coefficient-of-variation calc divided by totalRoutings (40)
+    // instead of sum(routingCounts) (80), reporting "almost maximally
+    // imbalanced" for what is actually a perfectly balanced router.
+    const router = await routerWithStats(dir, new Array(NUM_EXPERTS).fill(10), 40);
+    const balance = router.getLoadBalance();
+
+    expect(balance.giniCoefficient).toBeCloseTo(0, 6);
+    expect(balance.coefficientOfVariation).toBeCloseTo(0, 6);
+    const utilSum = Object.values(balance.utilization).reduce((a, b) => a + b, 0);
+    expect(utilSum).toBeCloseTo(1, 6); // was ~2 (topK) pre-fix
+    // totalRoutings itself is untouched by this fix -- still the real count.
+    expect(balance.totalRoutings).toBe(40);
+  });
+
+  it('stays within the valid [0,1] Gini range for a fully skewed topK=2 history (pre-fix: 2.875, >1)', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'moe-router-gini-'));
+    // All 80 routing events landed on expert 0 -- maximal imbalance for n=8,
+    // whose discrete-Gini ceiling is (n-1)/n = 7/8 = 0.875, not 1. Pre-fix
+    // (dividing by totalRoutings=40 instead of sum(routingCounts)=80) this
+    // read (2*640 - 9*40)/(8*40) = 920/320 = 2.875 -- over 3x the
+    // mathematically valid maximum for n=8.
+    const skewed = new Array(NUM_EXPERTS).fill(0);
+    skewed[0] = 80;
+    const router = await routerWithStats(dir, skewed, 40);
+    const balance = router.getLoadBalance();
+
+    // Float32Array storage (routingCounts) loses precision past ~7 digits;
+    // 6 decimal places is well outside that noise floor.
+    expect(balance.giniCoefficient).toBeCloseTo(7 / 8, 6);
+    expect(balance.giniCoefficient).toBeLessThanOrEqual(1);
+    const utilSum = Object.values(balance.utilization).reduce((a, b) => a + b, 0);
+    expect(utilSum).toBeCloseTo(1, 6);
+  });
+
+  it('topK=1 is a byte-identical control: sum(routingCounts) === totalRoutings already', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'moe-router-gini-'));
+    // topK=1: each of 5 calls increments exactly one expert's count and
+    // totalRoutings by 1, so sum(routingCounts) === totalRoutings already --
+    // old and new formulas must agree exactly, pre- and post-fix alike.
+    const counts = [2, 1, 1, 1, 0, 0, 0, 0]; // sums to 5
+    const router = await routerWithStats(dir, counts, 5);
+    const balance = router.getLoadBalance();
+
+    // Hand-computed Gini for sorted [0,0,0,0,1,1,1,2], sum=5, n=8:
+    // weightedSum = 1*0+2*0+3*0+4*0+5*1+6*1+7*1+8*2 = 5+6+7+16 = 34
+    // gini = (2*34 - 9*5) / (8*5) = (68-45)/40 = 23/40 = 0.575
+    expect(balance.giniCoefficient).toBeCloseTo(0.575, 6);
+    const utilSum = Object.values(balance.utilization).reduce((a, b) => a + b, 0);
+    expect(utilSum).toBeCloseTo(1, 6);
   });
 });
