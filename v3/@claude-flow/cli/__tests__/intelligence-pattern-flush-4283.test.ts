@@ -24,7 +24,7 @@ const compiled = join(scratch, 'compiled');
 mkdirSync(compiled);
 writeFileSync(join(compiled, 'package.json'), '{"type":"module"}');
 const sources = [
-  'cli/src/memory/intelligence.ts', 'cli/src/memory/stats-file-lock.ts',
+  'cli/src/memory/intelligence.ts', 'cli/src/memory/stats-file-lock.ts', 'cli/src/memory/pattern-journal.ts',
   'cli/src/ruvector/lora-adapter.ts', 'cli/src/services/project-root.ts',
   'cli/src/mcp-tools/types.ts', 'cli-core/src/mcp-tools/types.ts',
 ];
