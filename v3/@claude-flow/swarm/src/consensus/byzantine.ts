@@ -126,6 +126,7 @@ export class ByzantineConsensus extends EventEmitter {
   }
 
   async initialize(): Promise<void> {
+    this.resetViewChangeTimeout();
     this.emit('initialized', { nodeId: this.node.id });
   }
 
@@ -148,6 +149,7 @@ export class ByzantineConsensus extends EventEmitter {
 
     if (isPrimary && this.node.id === nodeId) {
       this.node.isPrimary = true;
+      this.resetViewChangeTimeout();
     }
   }
 
@@ -185,6 +187,8 @@ export class ByzantineConsensus extends EventEmitter {
     for (const [id, node] of this.nodes) {
       node.isPrimary = id === primaryId;
     }
+
+    this.resetViewChangeTimeout();
 
     this.emit('primary.elected', { primaryId, viewNumber: this.node.viewNumber });
 
@@ -328,6 +332,11 @@ export class ByzantineConsensus extends EventEmitter {
       return;
     }
 
+    // A valid pre-prepare in the current view is this replica's only signal
+    // that the primary is alive — rearm the view-change watchdog so a
+    // genuinely live primary never gets spuriously replaced.
+    this.resetViewChangeTimeout();
+
     // Accept pre-prepare from primary
     const proposalId = `bft_${message.viewNumber}_${message.sequenceNumber}`;
 
@@ -463,6 +472,32 @@ export class ByzantineConsensus extends EventEmitter {
   }
 
   // ===== PRIVATE METHODS =====
+
+  // Dream Cycle 2026-12-19 (swarm): PBFT's liveness guarantee depends on
+  // backups detecting a silent/faulty primary and triggering a view change
+  // — `viewChangeTimeoutMs`/`viewChangeTimeout` existed as declared fields
+  // (and `shutdown()` already cleared the timer), but nothing ever armed
+  // it, so a stalled/malicious-silent primary was never automatically
+  // replaced; pending proposals just expired via awaitConsensus()'s
+  // generic timeout with the view number frozen forever. Mirrors
+  // RaftConsensus's resetElectionTimeout()/becomeLeader() pattern: only a
+  // non-primary replica watches for primary silence (the primary
+  // generates its own pre-prepares and has nothing to wait for), reset on
+  // every valid pre-prepare in the current view and on every primary
+  // (re)assignment.
+  private resetViewChangeTimeout(): void {
+    if (this.viewChangeTimeout) {
+      clearTimeout(this.viewChangeTimeout);
+      this.viewChangeTimeout = undefined;
+    }
+    if (this.node.isPrimary) {
+      return;
+    }
+    const timeoutMs = this.config.viewChangeTimeoutMs ?? 5000;
+    this.viewChangeTimeout = setTimeout(() => {
+      void this.initiateViewChange();
+    }, timeoutMs);
+  }
 
   private async broadcastMessage(message: ByzantineMessage): Promise<void> {
     // Always emit for observability / legacy external relay.
