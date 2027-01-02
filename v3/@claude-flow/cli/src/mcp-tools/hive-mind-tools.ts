@@ -1292,7 +1292,7 @@ export const hiveMindTools: MCPTool[] = [
       const state = loadHiveState();
 
       if (!state.initialized) {
-        return { success: false, error: 'Hive-mind not initialized or already shut down' };
+        return { success: false, initialized: false, error: 'Hive-mind not initialized or already shut down' };
       }
 
       // Fail-closed: no token, no shutdown -- otherwise any caller could

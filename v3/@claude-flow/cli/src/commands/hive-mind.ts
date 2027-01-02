@@ -448,6 +448,13 @@ async function spawnClaudeCodeInstance(
   }
 }
 
+/** Hive tools answer a refusal with an `error` instead of throwing. Prints it and fails the command. */
+function refused(ctx: CommandContext, result: { error?: unknown }, prefix: string): CommandResult {
+  if (ctx.flags.format === 'json') output.printJson(result);
+  else output.printError(`${prefix}: ${String(result.error)}`);
+  return { success: false, exitCode: 1, data: result };
+}
+
 // Init subcommand
 const initCommand: Command = {
   name: 'init',
@@ -522,11 +529,15 @@ const initCommand: Command = {
       memoryBackend: ctx.flags.memoryBackend as string || 'hybrid'
     };
 
-    output.writeln();
-    output.writeln(output.bold('Initializing Hive Mind'));
+    // --format json reserves stdout for the document.
+    const json = ctx.flags.format === 'json';
+    if (!json) {
+      output.writeln();
+      output.writeln(output.bold('Initializing Hive Mind'));
+    }
 
-    const spinner = output.createSpinner({ text: 'Setting up hive infrastructure...', spinner: 'dots' });
-    spinner.start();
+    const spinner = json ? undefined : output.createSpinner({ text: 'Setting up hive infrastructure...', spinner: 'dots' });
+    spinner?.start();
 
     try {
       const result = await callMCPTool<{
@@ -536,11 +547,17 @@ const initCommand: Command = {
         queenId: string;
         status: 'initialized' | 'ready';
         config: typeof config;
+        error?: string;
       }>('hive-mind_init', config);
 
-      spinner.succeed('Hive Mind initialized');
+      if (result.error) {
+        spinner?.fail('Failed to initialize');
+        return refused(ctx, result, 'Init error');
+      }
 
-      if (ctx.flags.format === 'json') {
+      spinner?.succeed('Hive Mind initialized');
+
+      if (json) {
         output.printJson(result);
         return { success: true, data: result };
       }
@@ -566,7 +583,7 @@ const initCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
-      spinner.fail('Failed to initialize');
+      spinner?.fail('Failed to initialize');
       if (error instanceof MCPClientError) {
         output.printError(`Init error: ${error.message}`);
       } else {
@@ -1068,12 +1085,15 @@ const taskCommand: Command = {
         assignedTo: string[];
         tags: string[];
         createdAt: string;
+        error?: string;
       }>('task_create', {
         type: 'hive-mind',
         description,
         priority,
         tags: ['hive-mind', consensusTag, timeoutTag],
       });
+
+      if (result.error) return refused(ctx, result, 'Task submission error');
 
       if (ctx.flags.format === 'json') {
         output.printJson(result);
@@ -1136,8 +1156,10 @@ const optimizeMemoryCommand: Command = {
 
     output.printInfo('Optimizing hive memory...');
 
-    const spinner = output.createSpinner({ text: 'Analyzing patterns...', spinner: 'dots' });
-    spinner.start();
+    // --format json reserves stdout for the document.
+    const json = ctx.flags.format === 'json';
+    const spinner = json ? undefined : output.createSpinner({ text: 'Analyzing patterns...', spinner: 'dots' });
+    spinner?.start();
 
     try {
       const result = await callMCPTool<{
@@ -1147,14 +1169,20 @@ const optimizeMemoryCommand: Command = {
         removed: number;
         consolidated: number;
         timeMs: number;
+        error?: string;
       }>('hive-mind_optimize-memory', {
         aggressive,
         qualityThreshold: threshold,
       });
 
-      spinner.succeed('Memory optimized');
+      if (result.error) {
+        spinner?.fail('Optimization failed');
+        return refused(ctx, result, 'Optimization error');
+      }
 
-      if (ctx.flags.format === 'json') {
+      spinner?.succeed('Memory optimized');
+
+      if (json) {
         output.printJson(result);
         return { success: true, data: result };
       }
@@ -1181,7 +1209,7 @@ const optimizeMemoryCommand: Command = {
 
       return { success: true, data: result };
     } catch (error) {
-      spinner.fail('Optimization failed');
+      spinner?.fail('Optimization failed');
       if (error instanceof MCPClientError) {
         output.printError(`Optimization error: ${error.message}`);
       } else {
@@ -1304,6 +1332,7 @@ const memorySubCommand: Command = {
     if (action === 'set' && (!key || value === undefined)) { output.printError('Key and value required for set.'); return { success: false, exitCode: 1 }; }
     try {
       const result = await callMCPTool<Record<string, unknown>>('hive-mind_memory', { action, key, value });
+      if (result.error) return refused(ctx, result, 'Memory error');
       if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       if (action === 'list') {
         const keys = (result.keys as string[]) || [];
@@ -1358,32 +1387,53 @@ const shutdownCommand: Command = {
 
     output.printInfo('Shutting down hive mind...');
 
-    const spinner = output.createSpinner({ text: 'Graceful shutdown in progress...', spinner: 'dots' });
-    spinner.start();
+    const json = ctx.flags.format === 'json';
+    const spinner = json ? undefined : output.createSpinner({ text: 'Graceful shutdown in progress...', spinner: 'dots' });
+    spinner?.start();
 
     try {
       const result = await callMCPTool<{
-        shutdown: boolean;
-        agentsTerminated: number;
-        stateSaved: boolean;
-        shutdownTime: string;
+        success: boolean;
+        initialized?: boolean;
+        workersTerminated: number;
+        stateSaved?: boolean;
+        shutdownAt: string;
+        error?: string;
       }>('hive-mind_shutdown', {
         force,
         saveState,
       });
 
-      spinner.succeed('Hive mind shutdown complete');
+      // No hive is running, so there is nothing left to do. Cleanup scripts may shut down twice.
+      if (result.initialized === false) {
+        spinner?.stop();
+        if (json) output.printJson(result);
+        else output.printInfo(String(result.error));
+        return { success: true, data: result };
+      }
+
+      if (result.error) {
+        spinner?.fail('Shutdown failed');
+        return refused(ctx, result, 'Shutdown error');
+      }
+
+      spinner?.succeed('Hive mind shutdown complete');
+
+      if (json) {
+        output.printJson(result);
+        return { success: true, data: result };
+      }
 
       output.writeln();
       output.printList([
-        `Agents terminated: ${result.agentsTerminated}`,
+        `Agents terminated: ${result.workersTerminated}`,
         `State saved: ${result.stateSaved ? 'Yes' : 'No'}`,
-        `Shutdown time: ${result.shutdownTime}`
+        `Shutdown time: ${result.shutdownAt}`
       ]);
 
       return { success: true, data: result };
     } catch (error) {
-      spinner.fail('Shutdown failed');
+      spinner?.fail('Shutdown failed');
       if (error instanceof MCPClientError) {
         output.printError(`Shutdown error: ${error.message}`);
       } else {
