@@ -63,6 +63,19 @@ function resolveSwarmId(swarmState?: Record<string, unknown> | null): string | n
   }
 }
 
+// hook-handler.cjs registers a running Claude Code subagent as idle and ends it itself.
+const isClaudeSubagent = (agent: { config?: Record<string, unknown> }) =>
+  agent.config?.source === 'claude-code-subagent';
+
+/** Set the count in swarm-activity.json to the live agents in the store, without Claude Code subagents. */
+async function recountAgents(): Promise<void> {
+  const { loadAgentStore } = await import('../mcp-tools/agent-tools.js');
+  const { updateSwarmActivityMetrics } = await import('./agent.js');
+  const live = Object.values(loadAgentStore().agents)
+    .filter(agent => agent && agent.status !== 'terminated' && !isClaudeSubagent(agent));
+  updateSwarmActivityMetrics({ total: live.length });
+}
+
 // Get dynamic swarm status from memory/session files
 function getSwarmStatus(swarmId?: string) {
   const swarmDir = path.join(process.cwd(), '.swarm');
@@ -678,7 +691,7 @@ const startCommand: Command = {
     }
 
     // Initialize swarm via MCP and persist state (#1423: was stub-only, no actual execution)
-    const swarmId = `swarm-${Date.now().toString(36)}`;
+    let swarmId = `swarm-${Date.now().toString(36)}`;
     const totalAgents = agentPlan.reduce((sum: number, a: { count: number }) => sum + a.count, 0);
 
     output.writeln();
@@ -687,11 +700,13 @@ const startCommand: Command = {
 
     try {
       // Actually call MCP to initialize the swarm
-      const initResult = await callMCPTool('swarm_init', {
+      const initResult = await callMCPTool<{ swarmId?: string }>('swarm_init', {
         topology: 'hierarchical',
         maxAgents: totalAgents,
         strategy: strategy === 'development' ? 'specialized' : strategy,
       });
+      // Save the id swarm_init stored, so `swarm scale` and `swarm stop` can find it.
+      swarmId = initResult?.swarmId ?? swarmId;
       spinner.succeed('Swarm initialized via MCP');
     } catch (err) {
       spinner.fail('MCP swarm_init failed — swarm metadata saved locally only');
@@ -891,13 +906,14 @@ const stopCommand: Command = {
         shutdownError = shutdown.error || 'swarm_shutdown reported failure';
       } else {
         output.writeln(output.dim('  MCP swarm stopped'));
+        await recountAgents();
       }
     } catch {
       // MCP may not be available
     }
 
     // Update persisted swarm state if it describes this swarm (#1423).
-    // `swarm start` keeps its own id there that the MCP store never sees.
+    // `swarm start` keeps its own id there when swarm_init failed.
     const swarmStateFile = path.join(process.cwd(), '.swarm', 'state.json');
     const localState = readLocalSwarmState();
     const isLocalSwarm = localState?.id === swarmId || localState?.swarmId === swarmId;
@@ -948,7 +964,7 @@ const scaleCommand: Command = {
     // Same resolution as `stop` — the id is persisted, so don't demand it.
     const swarmId = ctx.args[0] || resolveSwarmId(readLocalSwarmState());
     const targetAgents = ctx.flags.agents as number;
-    const agentType = ctx.flags.type as string;
+    const agentType = ctx.flags.type as string | undefined;
 
     if (!swarmId) {
       output.printError('No swarm found to scale');
@@ -957,38 +973,91 @@ const scaleCommand: Command = {
       return { success: false, exitCode: 1 };
     }
 
-    if (!targetAgents) {
-      output.printError('Target agent count required. Use --agents or -a');
+    if (!Number.isSafeInteger(targetAgents) || targetAgents < 0) {
+      output.printError('--agents must be a whole number, 0 or more');
       return { success: false, exitCode: 1 };
     }
 
-    output.printInfo(`Scaling swarm ${swarmId} to ${targetAgents} agents...`);
+    const kind = agentType ? `${agentType} agents` : 'agents';
 
-    // Calculate scaling delta — fetch actual count instead of hardcoded 8 (#1425)
-    const { callMCPTool } = await import('../mcp-client.js');
-    let currentAgents = 0;
     try {
-      const statusResult = await callMCPTool('swarm_status', {});
-      const statusData = typeof statusResult === 'string' ? JSON.parse(statusResult) : statusResult;
-      currentAgents = statusData?.agentCount ?? statusData?.agents?.length ?? 0;
-    } catch {
-      // If MCP unavailable, fall back to 0 (will spawn all requested agents)
-      currentAgents = 0;
+      const { loadSwarmStore } = await import('../mcp-tools/swarm-tools.js');
+      const { loadAgentStore } = await import('../mcp-tools/agent-tools.js');
+      const swarm = loadSwarmStore().swarms[swarmId];
+      if (!swarm || swarm.status === 'terminated') {
+        output.printError(`Swarm ${swarmId} ${swarm ? 'is stopped' : 'not found'}`);
+        output.writeln(output.dim('  Pass another id: claude-flow swarm scale <swarm-id> --agents N'));
+        output.writeln(output.dim('  Or start one:    claude-flow swarm init'));
+        return { success: false, exitCode: 1 };
+      }
+
+      const liveMembers = () => {
+        const { agents } = loadAgentStore();
+        const ids = new Set(loadSwarmStore().swarms[swarmId]?.agents);
+        return [...ids].map(id => agents[id]).filter(agent => agent && agent.status !== 'terminated');
+      };
+      // --type narrows the target to that type, as in agent_pool.
+      const scaled = () => liveMembers().filter(agent => !agentType || agent.agentType === agentType);
+
+      const before = scaled().length;
+      const delta = targetAgents - before;
+
+      if (delta === 0) {
+        output.printInfo(`Swarm ${swarmId} already has ${targetAgents} ${kind}`);
+        return { success: true, data: { swarmId, agents: targetAgents, delta: 0 } };
+      }
+
+      // agent_spawn refuses past the cap; check first so nothing is half scaled.
+      const total = liveMembers().length;
+      if (delta > 0 && total + delta > swarm.maxAgents) {
+        output.printError(
+          `Cannot scale to ${targetAgents} ${kind}: swarm ${swarmId} has ${total} of at most ${swarm.maxAgents} agents`,
+        );
+        output.writeln(output.dim('  For a larger one: claude-flow swarm init --max-agents N'));
+        return { success: false, exitCode: 1 };
+      }
+
+      output.printInfo(`Scaling swarm ${swarmId} from ${before} to ${targetAgents} ${kind}...`);
+
+      let problem = 'another command changed the swarm';
+      try {
+        // Look again before each step: another command may be changing the swarm too.
+        for (let step = 0; step < Math.abs(delta); step++) {
+          const current = scaled();
+          if (delta > 0 ? current.length >= targetAgents : current.length <= targetAgents) break;
+
+          // Stop the idle agent that joined last.
+          const idle = current.filter(agent => agent.status === 'idle' && !isClaudeSubagent(agent)).at(-1);
+          if (delta < 0 && !idle) {
+            problem = 'agents that are working were left running';
+            break;
+          }
+
+          const result = await (delta > 0
+            ? callMCPTool<{ success?: boolean; error?: string }>('agent_spawn', { agentType: agentType ?? 'worker', swarmId })
+            : callMCPTool<{ success?: boolean; error?: string }>('agent_terminate', { agentId: idle!.agentId }));
+          if (result.success === false) throw new Error(result.error);
+        }
+      } catch (error) {
+        problem = error instanceof Error ? error.message : String(error);
+      }
+
+      // Report what the store holds now, not what was asked for.
+      const reached = scaled().length;
+      await recountAgents();
+      const data = { swarmId, agents: reached, delta: reached - before };
+      if (reached !== targetAgents) {
+        output.printError(`Swarm ${swarmId} has ${reached} ${kind}, not ${targetAgents}: ${problem}`);
+        return { success: false, exitCode: 1, data };
+      }
+
+      output.printSuccess(`Swarm scaled to ${reached} ${kind}`);
+
+      return { success: true, data };
+    } catch (error) {
+      output.printError(`Failed to scale swarm: ${error instanceof Error ? error.message : String(error)}`);
+      return { success: false, exitCode: 1 };
     }
-    const delta = targetAgents - currentAgents;
-
-    if (delta > 0) {
-      output.writeln(output.dim(`  Spawning ${delta} new agents...`));
-    } else if (delta < 0) {
-      output.writeln(output.dim(`  Gracefully stopping ${-delta} agents...`));
-    } else {
-      output.printInfo('Swarm already at target size');
-      return { success: true };
-    }
-
-    output.printSuccess(`Swarm scaled to ${targetAgents} agents`);
-
-    return { success: true, data: { swarmId, agents: targetAgents, delta } };
   }
 };
 
