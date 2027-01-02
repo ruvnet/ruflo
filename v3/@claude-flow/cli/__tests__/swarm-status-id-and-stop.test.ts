@@ -316,9 +316,15 @@ describe('swarm stop works without an argument', () => {
     const wd = mkdtempSync(join(tmpdir(), 'ruflo-swarm-stop-'));
     try {
       writeStartState(wd, 'swarm-from-start');
+      writeMcpState(wd, 'swarm-explicit');
       const { stdout, exit } = run(['swarm', 'stop', 'swarm-explicit'], wd);
       expect(exit).toBe(0);
       expect(stdout).toContain('swarm-explicit');
+      const store = JSON.parse(readFileSync(join(wd, '.claude-flow', 'swarm', 'swarm-state.json'), 'utf-8'));
+      expect(store.swarms['swarm-explicit'].status).toBe('terminated');
+      // The state file describes a different swarm, which keeps running.
+      const state = JSON.parse(readFileSync(join(wd, '.swarm', 'state.json'), 'utf-8'));
+      expect(state.status).toBe('initialized');
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
