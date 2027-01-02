@@ -70,6 +70,11 @@ describe('Document Chunking', () => {
     expect(chunksOf('abcdef', 0)).toEqual(['abcd', 'ef']);
   });
 
+  it('does not repeat text between sentence chunks when overlap is 0', () => {
+    const result = chunkText(longText, { maxChunkSize: 60, overlap: 0, minChunkSize: 1, strategy: 'sentence' });
+    expect(result.chunks.map(c => c.text).join(' ')).toBe(longText.replace(/\s+/g, ' '));
+  });
+
   it('estimates tokens correctly', () => {
     const text = 'Hello world';
     const tokens = estimateTokens(text);

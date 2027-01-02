@@ -214,8 +214,8 @@ function chunkBySentence(
       });
 
       // Start new chunk with overlap (last part of previous chunk)
-      const overlapText = currentChunk.slice(-overlap);
-      currentChunk = overlapText + ' ' + trimmedSentence;
+      const overlapText = overlap > 0 ? currentChunk.slice(-overlap) + ' ' : '';
+      currentChunk = overlapText + trimmedSentence;
       currentStart = textPos - overlap;
       index++;
     } else {
