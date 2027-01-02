@@ -105,7 +105,7 @@ describe('a hive-mind command that works', () => {
     { argv: ['memory', '-a', 'delete', '-k', 'a'], document: { key: 'a', deleted: false }, text: 'Key a did not exist' },
     { argv: ['memory'], document: { keys: [], count: 0 }, text: 'Shared Memory (0 keys)' },
     { argv: ['optimize-memory'], document: { removed: 0 }, text: 'Memory optimized' },
-    { argv: ['shutdown'], document: { success: true, workersTerminated: 0 }, text: 'Hive mind shutdown complete\n\n  - Agents terminated: 0' },
+    { argv: ['shutdown'], document: { success: true, workersTerminated: 0 }, text: 'Hive mind shutdown complete\n\n  - Agents terminated: 0\n  - Consensus items cleared: 0\n  - Shared memory: cleared' },
   ])('$argv', async ({ argv, document, text }) => {
     await run('init');
     const plain = await run(...argv);
