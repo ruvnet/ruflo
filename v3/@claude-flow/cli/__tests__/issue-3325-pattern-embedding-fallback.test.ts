@@ -177,6 +177,34 @@ describe('#3325 a bridge-fallback pattern is found semantically', () => {
     expect(found.results.length).toBeGreaterThan(0);
     expect(texts.some(t => t.includes('exponential backoff')) || ids.includes(stored.patternId)).toBe(true);
   });
+
+  it('#5727/#5728: returns the stored key and full text, and pattern-get reads that id', async () => {
+    const { tools } = await setup(null);
+    const inventory = await import('../src/mcp-tools/agentdb-inventory-tools.js');
+
+    const stored = (await tools.agentdbPatternStore.handler({ pattern: PATTERN, type: 'error-recovery', confidence: 0.9 })) as {
+      patternId: string;
+      controller: string;
+    };
+    expect(stored.controller).toBe('bridge-fallback');
+    // The stored JSON value is longer than the 60-character search preview.
+    expect(JSON.stringify({ pattern: PATTERN, type: 'error-recovery', confidence: 0.9 }).length).toBeGreaterThan(60);
+
+    const found = (await tools.agentdbPatternSearch.handler({ query: QUERY, topK: 5 })) as {
+      results: Array<{ id: string; content: string }>;
+      controller: string;
+    };
+    expect(found.controller).toBe('bridge-fallback');
+    expect(found.results[0]).toMatchObject({ id: stored.patternId, content: PATTERN });
+
+    const got = (await inventory.agentdbPatternGet.handler({ patternId: found.results[0].id })) as Record<string, any>;
+    expect(got).toMatchObject({
+      success: true,
+      controller: 'pattern-namespace',
+      found: true,
+      pattern: { id: stored.patternId, taskType: 'error-recovery', approach: PATTERN, successRate: 0.9 },
+    });
+  });
 });
 
 describe('#3325 bridgeGetEntry reports hasEmbedding truthfully on a cache hit', () => {

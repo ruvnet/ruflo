@@ -335,23 +335,37 @@ export const agentdbPatternSearch: MCPTool = {
       try {
         const { searchEntries, listEntries, getEntry } = await import('../memory/memory-initializer.js');
 
-        const parseEntry = (e: Record<string, unknown>): Record<string, unknown> | null => {
+        const entryText = (e: Record<string, unknown>): string | undefined => {
           const raw = typeof e.content === 'string' ? e.content : (e as { value?: unknown }).value;
-          if (typeof raw !== 'string') return null;
+          return typeof raw === 'string' ? raw : undefined;
+        };
+        const parseJsonObject = (raw: string): Record<string, unknown> | undefined => {
           try {
-            const parsed = JSON.parse(raw);
-            const confidence = typeof parsed.confidence === 'number' ? parsed.confidence : 0.8;
-            if (confidence < minConfidence) return null;
-            return {
-              patternId: e.key ?? e.id,
-              pattern: parsed.pattern,
-              type: parsed.type ?? 'general',
-              confidence,
-              score: typeof e.score === 'number' ? e.score : undefined,
-            };
+            const parsed: unknown = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
           } catch {
-            return null;
+            return undefined;
           }
+        };
+        // `raw` must be the FULL stored value, never a search preview (#5727).
+        const parseEntry = (e: Record<string, unknown>, raw = entryText(e)): Record<string, unknown> | null => {
+          if (typeof raw !== 'string') return null;
+          const score = typeof e.score === 'number' ? e.score : undefined;
+          const parsed = parseJsonObject(raw);
+          if (!parsed) {
+            // #5727: a value that is not a JSON pattern record used to be
+            // dropped without a word. Keep the hit with its raw text instead.
+            return { patternId: e.key ?? e.id, pattern: raw, type: 'general', score, unparsed: true };
+          }
+          const confidence = typeof parsed.confidence === 'number' ? parsed.confidence : 0.8;
+          if (confidence < minConfidence) return null;
+          return {
+            patternId: e.key ?? e.id,
+            pattern: parsed.pattern,
+            type: parsed.type ?? 'general',
+            confidence,
+            score,
+          };
         };
 
         // Tier 1 — semantic
@@ -363,14 +377,47 @@ export const agentdbPatternSearch: MCPTool = {
         // throwing) as the latter. Capture whichever fires so a caller that
         // lands on tier=substring can tell why, instead of source-reading.
         let semanticError: string | undefined;
+        // #5727: a failed read of a semantic hit's full value.
+        let readError: string | undefined;
         try {
           const semantic = await searchEntries({ query, namespace: 'pattern', limit: topK });
           if (semantic && semantic.success === false) {
             semanticError = semantic.error || 'searchEntries returned success:false';
           }
-          results = (semantic?.results ?? [])
-            .map(parseEntry)
-            .filter((r): r is Record<string, unknown> => r !== null);
+          // #5727: search hits carry a preview cut to 60 characters + '...',
+          // which never parses, so the longest (often best) patterns were
+          // dropped. A preview that parses as a JSON object is the whole value;
+          // otherwise read the full value by key before parsing.
+          for (const hit of (semantic?.results ?? []) as Array<Record<string, unknown>>) {
+            const preview = entryText(hit);
+            if (preview !== undefined && parseJsonObject(preview)) {
+              const parsed = parseEntry(hit, preview);
+              if (parsed) results.push(parsed);
+              continue;
+            }
+            const key = typeof hit.key === 'string' && hit.key ? hit.key : null;
+            let got: Awaited<ReturnType<typeof getEntry>> | undefined;
+            try {
+              got = key ? await getEntry({ key, namespace: 'pattern' }) : undefined;
+            } catch (err) {
+              readError ??= sanitizeError(err) || `getEntry(${key}) threw an error`;
+            }
+            if (got && got.success === false) readError ??= got.error || `getEntry(${key}) returned success:false`;
+            const full = got?.found && typeof got.entry?.content === 'string' ? got.entry.content : undefined;
+            if (full !== undefined) {
+              const parsed = parseEntry(hit, full);
+              if (parsed) results.push(parsed);
+              continue;
+            }
+            // The full value could not be read: keep the hit, flagged, instead of dropping it.
+            readError ??= key ? `getEntry(${key}) did not return the stored value` : 'search hit has no key to read its stored value';
+            results.push({
+              patternId: key ?? hit.id,
+              preview,
+              score: typeof hit.score === 'number' ? hit.score : undefined,
+              unreadable: true,
+            });
+          }
         } catch (err) {
           semanticError = sanitizeError(err) || 'searchEntries threw an error';
         }
@@ -425,7 +472,7 @@ export const agentdbPatternSearch: MCPTool = {
         // ReasoningBank controller ran cleanly and so did every legacy read.
         // That is an honest "no match", not a degraded controller.
         // #5537: a failed read can carry an empty Error.message.
-        const legacyReadsSucceeded = semanticError === undefined && listError === undefined;
+        const legacyReadsSucceeded = semanticError === undefined && listError === undefined && readError === undefined;
         if (results.length === 0 && reasoningBankRanClean && legacyReadsSucceeded) {
           return {
             results: [],
@@ -456,6 +503,7 @@ export const agentdbPatternSearch: MCPTool = {
           // are indistinguishable from the response alone.
           ...(tier === 'substring' && semanticError ? { semanticError } : {}),
           ...(listError ? { listError } : {}),
+          ...(readError ? { readError } : {}),
           note: safeReasoningBankError
             ? `ReasoningBank search failed; tier=${tier} from pattern namespace.`
             : result
