@@ -206,7 +206,8 @@ export interface WorkOnceOptions {
 }
 
 export type WorkOnceResult =
-  | { dispatched: false; reason: string }
+  // refused: a task tool refused (unknown task or worker), so the command fails (#5736).
+  | { dispatched: false; reason: string; refused?: boolean }
   | { dispatched: true; taskId: string; workerId: string; status: 'completed' | 'failed'; outcome: RunOutcome };
 
 function timeoutFromTags(tags: string[] | undefined, fallback: number): number {
@@ -228,7 +229,11 @@ export async function workOnce(opts: WorkOnceOptions): Promise<WorkOnceResult> {
     if (!oldest) return { dispatched: false, reason: 'No pending hive-mind tasks' };
     taskId = oldest.taskId;
   }
-  const task = await callMCPTool<TaskView>('task_status', { taskId });
+  const task = await callMCPTool<TaskView & { success?: boolean; error?: string }>('task_status', { taskId });
+  // An invalid id is answered with success: false, an unknown one with an error field.
+  if (task.success === false || task.error) {
+    return { dispatched: false, refused: true, reason: task.error || `Task ${taskId} not found` };
+  }
   if (task.status !== 'pending') {
     return { dispatched: false, reason: `Task ${taskId} is ${task.status}, not pending` };
   }
@@ -240,7 +245,11 @@ export async function workOnce(opts: WorkOnceOptions): Promise<WorkOnceResult> {
     if (!workerId) return { dispatched: false, reason: 'No idle hive worker — run "hive-mind spawn" first' };
   }
 
-  await callMCPTool('task_assign', { taskId, agentIds: [workerId] });
+  // An unknown worker is refused with success: false; do not run the task then.
+  const assigned = await callMCPTool<{ success?: boolean; error?: string }>('task_assign', { taskId, agentIds: [workerId] });
+  if (assigned.success === false) {
+    return { dispatched: false, refused: true, reason: assigned.error || `Could not assign task ${taskId} to ${workerId}` };
+  }
   const prompt =
     `You are hive-mind worker ${workerId}. Complete this task, then reply with ` +
     `the result only.\n\nTask ${taskId}:\n${task.description}`;
@@ -299,7 +308,8 @@ export const workCommand: Command = {
       if (ctx.flags.format === 'json') {
         output.printJson(r);
       } else if (!r.dispatched) {
-        output.printInfo(r.reason);
+        if (r.refused) output.printError(`Work error: ${r.reason}`);
+        else output.printInfo(r.reason);
       } else {
         output.printBox(
           [
@@ -315,7 +325,7 @@ export const workCommand: Command = {
         output.writeln(output.dim(`  Full record: claude-flow task status ${r.taskId}`));
       }
       // Nothing to do is not an error; a task that ran and failed is.
-      const failed = r.dispatched && r.status === 'failed';
+      const failed = r.dispatched ? r.status === 'failed' : r.refused === true;
       return { success: !failed, exitCode: failed ? 1 : 0, data: r };
     } catch (error) {
       const msg = error instanceof MCPClientError ? error.message : String(error);
