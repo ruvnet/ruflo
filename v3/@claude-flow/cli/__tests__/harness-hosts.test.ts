@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  HostRegistry, fanOutHosts, ancestorsOf, isAncestorOrEqual, layerDepth, selectChampionForLayer,
+  HostRegistry, defaultHostRegistry, fanOutHosts, ancestorsOf, isAncestorOrEqual, layerDepth, selectChampionForLayer,
   type HostAdapter,
 } from '../src/services/harness-hosts.js';
 
@@ -22,6 +22,14 @@ describe('HostRegistry', () => {
   it('swallows a throwing detect() (treats host as unavailable)', () => {
     const bad: HostAdapter = { id: 'bad', label: 'bad', detect: () => { throw new Error('x'); } };
     expect(new HostRegistry().register(cc).register(bad).available().map(h => h.id)).toEqual(['claude-code']);
+  });
+});
+
+describe('defaultHostRegistry', () => {
+  it('registers every built-in host regardless of what is installed', () => {
+    // Registration is unconditional; only detect() depends on the machine, so
+    // the id list is stable in CI and locally alike.
+    expect(defaultHostRegistry().all().map(h => h.id)).toEqual(['claude-code', 'codex', 'atomcode']);
   });
 });
 
