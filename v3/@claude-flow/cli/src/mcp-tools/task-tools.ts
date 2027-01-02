@@ -657,7 +657,7 @@ export const taskTools: MCPTool[] = [
         const task = store.tasks[taskId];
 
         if (!task) {
-          return unchanged({ response: { taskId, error: 'Task not found' } });
+          return unchanged({ response: { success: false, taskId, error: 'Task not found' } });
         }
 
         // Completed, failed, and cancelled tasks are terminal (#4725, #5630).
