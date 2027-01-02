@@ -43,7 +43,7 @@ const LONG = JSON.stringify({ pattern: 'When a deployment stalls on a lock, insp
 const SHORT = JSON.stringify({ pattern: 'release the lock owner', confidence: 0.9 });
 const entry = (key: string, content: string) => ({
   id: `entry-${key}`, key, namespace: 'pattern', content, accessCount: 0,
-  createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z', hasEmbedding: true, tags: ['general'],
+  createdAt: 1798761600000, updatedAt: 1798761600000, hasEmbedding: true, tags: ['general'],
 });
 
 let disableBridge: string | undefined;
@@ -191,7 +191,7 @@ describe('#5728 agentdb_pattern-get', () => {
       pattern: {
         id: 'long', taskType: 'general',
         approach: 'When a deployment stalls on a lock, inspect the owner process before you delete anything.',
-        successRate: 0.9, uses: null, avgReward: null, tags: ['general'], metadata: {}, createdAt: '2027-01-01T00:00:00.000Z',
+        successRate: 0.9, uses: null, avgReward: null, tags: ['general'], metadata: {}, createdAt: 1798761600000,
       },
     });
   });

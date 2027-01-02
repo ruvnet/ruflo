@@ -138,7 +138,7 @@ export const agentdbSkillGet: MCPTool = {
 const PATTERN_ID_MAX_LENGTH = 200;
 
 /** A legacy `pattern`-namespace entry in the shape of one agentdb_pattern-list item. */
-function legacyPatternItem(entry: { key: string; content: string; tags?: string[]; createdAt?: string }): Record<string, unknown> {
+function legacyPatternItem(entry: { key: string; content: string; tags?: string[]; createdAt?: string | number }): Record<string, unknown> {
   let parsed: Record<string, unknown> | undefined;
   try {
     const value: unknown = JSON.parse(entry.content);
@@ -160,7 +160,7 @@ function legacyPatternItem(entry: { key: string; content: string; tags?: string[
 
 export const agentdbPatternGet: MCPTool = {
   name: 'agentdb_pattern-get',
-  description: 'Read one stored pattern by the id agentdb_pattern-store returned (patternId) or agentdb_pattern-search returned (id or patternId). Use when you hold a pattern id and need that exact record, for example to check a save or read a hit\'s type, tags and use count; agentdb_pattern-search is wrong for this because it ranks by similarity, and paging agentdb_pattern-list is slow. Numeric ids are read from the ReasoningBank, other ids from the ReasoningBank and then the legacy `pattern` memory namespace. Returns the fields of one agentdb_pattern-list item; found=false with pattern=null means no store holds that id. A failed read is success=false, never found=false. Read-only. code=unsupported means the store a numeric id belongs to cannot be read here (no ReasoningBank, or agentdb without getPattern).',
+  description: 'Read one stored pattern by the id agentdb_pattern-store returned (patternId) or agentdb_pattern-search returned (id or patternId). Use when you hold a pattern id and need that exact record, for example to check a save or read a hit\'s type, tags and use count; agentdb_pattern-search is wrong for this because it ranks by similarity, and paging agentdb_pattern-list is slow. Numeric ids are read from the ReasoningBank, other ids from the ReasoningBank and then the legacy `pattern` memory namespace. Returns the fields of one agentdb_pattern-list item, with controller naming the store it came from (createdAt is as that store records it: epoch seconds for a numeric id from agentdb\'s ReasoningBank, epoch milliseconds otherwise); found=false with pattern=null means no store holds that id. A failed read is success=false, never found=false. Read-only. code=unsupported means the store a numeric id belongs to cannot be read here (no ReasoningBank, or agentdb without getPattern).',
   inputSchema: {
     type: 'object',
     properties: {
