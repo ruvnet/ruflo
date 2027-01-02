@@ -629,7 +629,7 @@ class LocalReasoningBank {
             u: this.patternList.filter((pattern) => this.dirtyIds.has(pattern.id)),
             d: [...this.deletedIds],
           });
-          if (canAppendToJournal(canonicalPath, Buffer.byteLength(line) + 1)) {
+          if (canAppendToJournal(canonicalPath, Buffer.byteLength(line) + 2)) {
             appendJournal(canonicalPath, line);
             this.dirty = false;
             this.dirtyIds.clear();
