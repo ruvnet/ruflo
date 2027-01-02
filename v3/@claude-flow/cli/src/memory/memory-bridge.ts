@@ -252,6 +252,8 @@ function getDbPath(customPath?: string): string {
  * Otherwise, derives from `getDbPath()`'s validated return value.
  */
 function getAgentDbPath(): string {
+  // Precedence: an explicit dbPath (the CLI --path flag / MCP dbPath arg) is
+  // resolved by the caller before this fallback, so it wins over the env var.
   const envDb = process.env.CLAUDE_FLOW_DB_PATH;
   if (envDb && envDb.trim().length > 0) {
     const trimmed = envDb.trim();
