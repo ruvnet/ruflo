@@ -880,9 +880,34 @@ const stopCommand: Command = {
 
     output.printInfo(`Stopping swarm ${swarmId}...`);
 
-    // Update persisted swarm state if it exists (#1423)
+    // Shut the swarm down in the MCP store first: an id it does not know (a
+    // typo, an already-terminated swarm) must not be reported as stopped, and
+    // must not mark the unrelated swarm in `.swarm/state.json` as stopped.
+    let shutdownError: string | null = null;
+    try {
+      const shutdown = await callMCPTool<{ success?: boolean; error?: string }>(
+        'swarm_shutdown', { swarmId, graceful: !force });
+      if (shutdown?.success === false) {
+        shutdownError = shutdown.error || 'swarm_shutdown reported failure';
+      } else {
+        output.writeln(output.dim('  MCP swarm stopped'));
+      }
+    } catch {
+      // MCP may not be available
+    }
+
+    // Update persisted swarm state if it describes this swarm (#1423).
+    // `swarm start` keeps its own id there that the MCP store never sees.
     const swarmStateFile = path.join(process.cwd(), '.swarm', 'state.json');
-    if (fs.existsSync(swarmStateFile)) {
+    const localState = readLocalSwarmState();
+    const isLocalSwarm = localState?.id === swarmId || localState?.swarmId === swarmId;
+
+    if (shutdownError && !isLocalSwarm) {
+      output.printError(`Failed to stop swarm ${swarmId}: ${shutdownError}`);
+      return { success: false, exitCode: 1 };
+    }
+
+    if (isLocalSwarm) {
       try {
         const state = JSON.parse(fs.readFileSync(swarmStateFile, 'utf-8'));
         state.status = 'stopped';
@@ -892,14 +917,6 @@ const stopCommand: Command = {
       } catch {
         output.writeln(output.dim('  Could not update swarm state file'));
       }
-    }
-
-    // Attempt MCP cleanup
-    try {
-      await callMCPTool('swarm_shutdown', { swarmId, force });
-      output.writeln(output.dim('  MCP swarm stopped'));
-    } catch {
-      // MCP may not be available
     }
 
     output.printSuccess(`Swarm ${swarmId} stopped`);
