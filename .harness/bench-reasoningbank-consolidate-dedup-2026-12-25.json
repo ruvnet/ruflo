@@ -1,0 +1,39 @@
+{
+  "corpus_path": ".harness/bench-reasoningbank-consolidate-dedup-2026-12-25.json",
+  "created_by_date": "2026-12-25",
+  "created_by_hypothesis": "ReasoningBank.consolidate() HNSW-accelerated dedup (replace O(n^2) all-pairs cosineSimilarity scan with per-pattern HNSW candidate queries)",
+  "task_count": 4,
+  "task_categories": ["N=300", "N=1000", "N=2000", "N=4000"],
+  "gold_data_source": "synthetic: N fresh non-colliding 384-dim pseudo-random (mulberry32-seeded) embeddings per trial, zero true duplicates by construction (duplicatesRemoved=0 confirmed every trial) -- isolates pure scan/comparison cost from dedup-removal cost",
+  "random_seed": "mulberry32(i+1) per pattern index i, deterministic/reproducible",
+  "evaluator": "wall-clock (performance.now()), 3 trials per N, fresh ReasoningBank + fresh real HNSWIndex instance per trial (not reused across trials -- an earlier reused-instance draft of this benchmark produced misleading flat medians because only the first of several reused trials does real work)",
+  "environment_note": "ReasoningBank.initialize()'s normal AgentDBAdapter-backed path hung indefinitely in this session's sandbox (confirmed via a standalone script; unrelated to this candidate, flagged separately in tonight's issue). A bare HNSWIndex from the same @claude-flow/memory package was constructed directly and injected (useRealBackend forced true) to exercise the real class consolidate() calls, bypassing the unrelated hanging AgentDB layer.",
+  "baseline": {
+    "description": "current repo code: consolidate() dedup is a plain O(n^2) all-pairs cosineSimilarity scan",
+    "medianMs": { "300": 63.2, "1000": 511.3, "2000": 2642.9, "4000": 11758.0 },
+    "duplicatesRemoved": 0,
+    "note": "clean quadratic signature: ~4-5x time per 2x N, consistent with O(n^2)"
+  },
+  "candidate": {
+    "description": "per-live-pattern this.hnswIndex.search(embedding, k=dedupCandidateK, efSearch) candidate generation instead of all-pairs scan; brute-force fallback preserved on HNSW failure",
+    "hnswEfSearch_100_medianMs": { "300": 194.8, "1000": 1307.3, "2000": 3583.3, "4000": 12978.1 },
+    "hnswEfSearch_16_medianMs": { "1000": 470.2 },
+    "duplicatesRemoved": 0,
+    "note": "candidate/baseline ratio narrows with N (3.1x slower @300 -> 2.6x @1000 -> 1.36x @2000 -> 1.1x @4000 at efSearch=100), consistent with the right complexity-class shape (sub-quadratic) but the constant per-call overhead never clears baseline's cost within the tested range, even up to 4x the default maxShortTerm=1000"
+  },
+  "diagnostic": {
+    "raw_1000_hnsw_search_calls_isolated_ms": 547.9,
+    "interpretation": "isolating just 1000 raw HNSWIndex.search() calls (no comparison logic at all) at efSearch=16 took ~548ms -- essentially the entire candidate consolidate() wall-clock at N=1000 (470-489ms) is spent crossing into HNSWIndex.search() N times, not in the actual duplicate-comparison logic. The per-call async/native-boundary cost of N individual single-query lookups is the dominant cost, not algorithmic complexity -- a fundamentally different usage shape from the already-documented repo crossover (ANN wins above ~N=5k for a SINGLE bulk query against a large index), which this finding does not contradict but also does not benefit from."
+  },
+  "verdict": "REJECT (post-measurement) -- the underlying O(n^2) bug is real and confirmed, but replacing it with N individual per-pattern HNSW queries is a measured wall-clock REGRESSION at every tested N from 300 up to 4000 (4x the default maxShortTerm=1000), not an improvement. Not shipped. See docs/dream-cycle/dream-gist-2026-12-25.md and this night's issue for the full writeup and recommended alternative directions (batched/vectorized candidate generation, or a size-gated strategy only above an empirically-found crossover well beyond 4000, neither attempted tonight).",
+  "independent_critique": {
+    "method": "fresh-context agent, own git checkout/rebuild, own HNSWIndex injection (same AgentDBAdapter-hang workaround, independently hit the same hang), own fix re-application, own revert; N=1000, 3 trials, fresh ReasoningBank+HNSWIndex per trial",
+    "numbers_ms": {
+      "baseline_median": 501.2,
+      "candidate_efSearch100_median": 1263.3,
+      "candidate_efSearch16_median": 520.6,
+      "raw_1000_search_calls_ef16": 432.5
+    },
+    "verdict": "CONFIRMED -- ratios and raw-search-call dominance both reproduce independently (2.5x slower at default efSearch vs this session's 2.6x; near-parity at efSearch=16 vs this session's finding; ~83% of candidate wall-clock spent in raw search calls alone). No arithmetic or methodology error found. Noted that neither trial set controls for JIT/GC warm-up order, but any such bias would only disadvantage baseline (cold-start first), strengthening rather than undermining the REJECT conclusion."
+  }
+}
