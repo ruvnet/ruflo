@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-agentdb`.
 
+## 0.4.16 — 2027-01-02
+- fix: under Codex, the secret guard now runs as a native `PreToolUse` command hook (`hooks/codex-hook.cjs`, built from `hooks/codex.ts` with the same guard and screen), so a `memory_store` or other memory write that holds a key, token or password is refused instead of stored (#5730).
+
 ## 0.4.15 — 2027-01-01
 - fix: the shared mod screen also recognizes Russian instruction-override phrasing, such as a request to ignore previous instructions, and leaves ordinary Russian text alone (#5192, #5193).
 

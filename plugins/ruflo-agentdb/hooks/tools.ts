@@ -45,7 +45,7 @@ export function pickReaders(tools: readonly ToolInfo[], source: Source): Reader[
 }
 
 /** The tools that put text into memory. A write through any of them is screened by the guard. */
-const WRITERS = new Set([
+export const WRITERS: ReadonlySet<string> = new Set([
   'agentdb_hierarchical-store',
   'agentdb_pattern-store',
   'agentdb_batch',

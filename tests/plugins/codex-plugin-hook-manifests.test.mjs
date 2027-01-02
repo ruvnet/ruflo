@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 // `unknown field 'modules'` on every start and drop that plugin's hooks (#3688). Each such plugin
 // ships a `.codex-plugin/plugin.json` (Codex prefers it over `.claude-plugin/plugin.json`) that points
 // at hooks/codex-hooks.json: the plugin's classic command hooks without `modules`, or an explicit
-// no-op. adr, ddd and sparc carry real Codex ports of their guards (tests/plugins/codex-mod-hooks.test.mjs).
+// no-op. adr, agentdb, ddd and sparc carry real Codex ports of their guards (tests/plugins/codex-mod-hooks.test.mjs).
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -19,7 +19,7 @@ const marketplace = read(path.join(root, '.claude-plugin/marketplace.json'));
 // review screen, for no effect: ruflo-metaharness writes the key through CLAUDE_ENV_FILE, which
 // Codex does not provide.
 const CLAUDE_ONLY_HOOKS = new Set(['ruflo-metaharness']);
-const PORTED = new Set(['ruflo-adr', 'ruflo-ddd', 'ruflo-sparc']);
+const PORTED = new Set(['ruflo-adr', 'ruflo-agentdb', 'ruflo-ddd', 'ruflo-sparc']);
 
 // The root a host installs: the marketplace `source` when it is local, else plugins/<name> itself.
 // ruflo-ai-team and ruflo-x-gateway publish a `directory/` sub-root that has no hooks at all.
