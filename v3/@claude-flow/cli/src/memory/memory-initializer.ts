@@ -295,6 +295,43 @@ async function getBridge(): Promise<typeof import('./memory-bridge.js') | null> 
 }
 
 /**
+ * #5725: when a call names no dbPath, the bridge's store is the default
+ * AgentDB file. If that file exists but is not a SQLite database, the sql.js
+ * fallback would silently switch to memory.db: reads look empty and saves go
+ * to the wrong file. Return the refusal instead. A missing file (fresh
+ * project), a locked but healthy file (#5659), an explicit dbPath, and a
+ * CLAUDE_FLOW_DB_PATH that makes both stores the same file all fall back.
+ */
+function damagedDefaultStoreError(
+  bridge: typeof import('./memory-bridge.js'),
+  dbPath: string | undefined,
+): string | null {
+  if (dbPath !== undefined || typeof bridge.damagedDefaultAgentDbReason !== 'function') return null;
+  const damaged = bridge.damagedDefaultAgentDbReason();
+  if (!damaged) return null;
+  const fallback = resolveDbPath();
+  if (fallback === ':memory:' || canonicalizePath(fallback) === canonicalizePath(damaged.path)) return null;
+  return `Memory store unavailable: ${damaged.reason}. Refusing to use ${fallback} instead, `
+    + 'because entries saved over MCP are not there. Restore or move the damaged file, '
+    + 'or pass dbPath to use another store.';
+}
+
+/**
+ * #5726: mirror a row stored without a vector into the sibling AgentDB store
+ * the MCP tools read. With a vector, addToHNSWIndex() carries the row.
+ */
+async function mirrorRowWithoutVector(
+  id: string,
+  entry: HNSWEntry,
+  row: { tags: string[]; expiresAt: number | null },
+  mirrorDbPath: string | undefined,
+): Promise<void> {
+  const bridge = await getBridge();
+  if (!bridge || typeof bridge.bridgeAddEmbedding !== 'function') return;
+  await bridge.bridgeAddEmbedding(id, [], { ...entry, ...row }, mirrorDbPath).catch(() => null);
+}
+
+/**
  * Build the WAL-sidecar refusal message, naming the bridge failure when one
  * was recorded.
  *
@@ -3332,10 +3369,10 @@ export async function storeEntry(options: {
       // the default CLI memory.db needs mirroring into the sibling AgentDB store;
       // explicit non-default paths must neither touch the default store / HNSW
       // index nor replay the primary write (#5314, #5536).
-      if (bridgeResult.rawEmbedding && bridgeResult.success) {
+      if (bridgeResult.success) {
         const ns = options.namespace || 'default';
         if (options.dbPath === undefined) {
-          if (isDefaultMemoryDbPath(resolveDbPath())) {
+          if (bridgeResult.rawEmbedding && isDefaultMemoryDbPath(resolveDbPath())) {
             removeHNSWEntriesByKey(options.key, ns);
           }
         } else if (isDefaultMemoryDbPath(options.dbPath)) {
@@ -3343,16 +3380,21 @@ export async function storeEntry(options: {
           const mirrorDbPath = typeof bridge.siblingAgentDbPath === 'function'
             ? (bridge.siblingAgentDbPath(options.dbPath) ?? undefined)
             : undefined;
-          await addToHNSWIndex(bridgeResult.id, bridgeResult.rawEmbedding, {
-            id: bridgeResult.id,
-            key: options.key,
-            namespace: ns,
-            content: options.value,
-          }, { tags: options.tags ?? [], expiresAt: bridgeResult.expiresAt ?? null }, mirrorDbPath).catch(() => {});
+          const mirrorEntry = { id: bridgeResult.id, key: options.key, namespace: ns, content: options.value };
+          const mirrorRow = { tags: options.tags ?? [], expiresAt: bridgeResult.expiresAt ?? null };
+          if (bridgeResult.rawEmbedding) {
+            await addToHNSWIndex(bridgeResult.id, bridgeResult.rawEmbedding, mirrorEntry, mirrorRow, mirrorDbPath).catch(() => {});
+          } else {
+            // #5726: --no-embedding (or a failed embedding) still belongs in
+            // the store MCP sessions read, just without a vector.
+            await mirrorRowWithoutVector(bridgeResult.id, mirrorEntry, mirrorRow, mirrorDbPath);
+          }
         }
       }
       return bridgeResult;
     }
+    const damaged = damagedDefaultStoreError(bridge, options.dbPath);
+    if (damaged) return { success: false, id: '', error: damaged };
   }
 
   if (options.requireNative || options.appendConditions) {
@@ -3518,6 +3560,10 @@ export async function storeEntry(options: {
         namespace,
         content: value
       }, { tags, expiresAt });
+    } else if (isDefaultMemoryDbPath(dbPath)) {
+      // #5726: same default AgentDB target addToHNSWIndex() mirrors to.
+      if (upsert) removeHNSWEntriesByKey(key, namespace);
+      await mirrorRowWithoutVector(id, { id, key, namespace, content: value }, { tags, expiresAt }, undefined);
     }
 
     return {
@@ -3591,6 +3637,8 @@ export async function searchEntries(options: {
   if (bridge) {
     const bridgeResult = await bridge.bridgeSearchEntries(options);
     if (bridgeResult) return bridgeResult;
+    const damaged = damagedDefaultStoreError(bridge, options.dbPath);
+    if (damaged) return { success: false, results: [], searchTime: 0, error: damaged };
   }
 
   // Fallback: raw sql.js
@@ -3953,6 +4001,8 @@ export async function listEntries(options: {
   if (bridge) {
     const bridgeResult = await bridge.bridgeListEntries(options);
     if (bridgeResult) return bridgeResult;
+    const damaged = damagedDefaultStoreError(bridge, options.dbPath);
+    if (damaged) return { success: false, entries: [], total: 0, error: damaged };
   }
 
   // Fallback: raw sql.js
@@ -4183,6 +4233,8 @@ export async function getEntry(options: {
   if (bridge) {
     const bridgeResult = await bridge.bridgeGetEntry(options);
     if (bridgeResult) return bridgeResult;
+    const damaged = damagedDefaultStoreError(bridge, options.dbPath);
+    if (damaged) return { success: false, found: false, error: damaged };
   }
 
   // Fallback: raw sql.js
@@ -4323,6 +4375,13 @@ export async function deleteEntry(options: {
         removeHNSWEntriesByKey(options.key, options.namespace ?? 'default');
       }
       return bridgeResult;
+    }
+    const damaged = damagedDefaultStoreError(bridge, options.dbPath);
+    if (damaged) {
+      return {
+        success: false, deleted: false, key: options.key,
+        namespace: options.namespace ?? 'default', remainingEntries: 0, error: damaged,
+      };
     }
   }
 

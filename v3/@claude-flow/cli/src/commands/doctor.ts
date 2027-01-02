@@ -683,6 +683,19 @@ async function checkNativeAgentDbStructuralIntegrity(dbPath: string): Promise<He
       fix: `back up ${dbPath} and restore a usable native AgentDB database`,
     };
   }
+  // #5725: a damaged header is visible without the native driver, so say so
+  // even where better-sqlite3 cannot load and the quick_check below is skipped.
+  try {
+    const header = readHeaderBytes(dbPath, 16);
+    if (header.length > 0 && header.toString('latin1') !== 'SQLite format 3\0') {
+      return {
+        name: NAME,
+        status: 'fail',
+        message: `${dbPath} — not a SQLite database (damaged header); MCP memory tools refuse to run against it [native AgentDB]`,
+        fix: `back up ${dbPath} and its WAL sidecars, then restore a known-good native AgentDB database (or move it aside to start empty)`,
+      };
+    }
+  } catch { /* unreadable: the open below reports it */ }
 
   let Database: any;
   try {

@@ -915,6 +915,8 @@ export const memoryTools: MCPTool[] = [
                 provenanceFilter,
                 dbPath,
               });
+              // #5725: a refused read (e.g. a damaged store) is an error, not 0 hits.
+              if (!r.success && r.error) throw new Error(r.error);
               // #5349: capture the embedder backend behind this variant so
               // the smart response can warn when memory runs on mock.
               if (r.embeddingBackend) searchEmbeddingBackend = r.embeddingBackend;
@@ -1000,7 +1002,7 @@ export const memoryTools: MCPTool[] = [
         });
 
         if (!result.success) {
-          return { query, results: [], total: 0, error: result.error };
+          return { success: false, query, results: [], total: 0, error: result.error };
         }
 
         const duration = performance.now() - startTime;
@@ -1090,6 +1092,7 @@ export const memoryTools: MCPTool[] = [
           deleted: result.deleted,
           hnswIndexInvalidated: result.deleted,
           backend: await describeBackend(),
+          ...(result.error ? { error: result.error } : {}),
         };
       } catch (error) {
         return {
