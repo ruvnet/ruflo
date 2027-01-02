@@ -53,15 +53,14 @@ const MOCK_EMBEDDING_WARNING =
   'Hash fallback is active. Similarity scores are deterministic but not semantically meaningful.';
 
 /**
- * #3196: allow an MCP caller to select the same explicit store the CLI accepts
- * via `--path`. No path means the existing MCP default is unchanged; this is
- * deliberately not an implicit `CLAUDE_FLOW_DB_PATH` override because the
- * native/encrypted CLI store and the AgentDB sibling are separate backends.
- */
-/**
- * Resolve an explicit `dbPath`. MCP callers may only name a SQLite database
- * file, so the memory tools cannot be aimed at and overwrite an unrelated file;
- * the local CLI (`--path`) keeps operator-chosen paths as-is.
+ * #3196/#5660: allow an MCP caller to select the same explicit store the CLI
+ * accepts via `--path`. When `dbPath` is omitted, `CLAUDE_FLOW_DB_PATH` is
+ * honored as a single-store override if set; otherwise the default AgentDB
+ * sibling under the memory root is used unchanged.
+ *
+ * MCP callers may only name a SQLite database file, so the memory tools
+ * cannot be aimed at and overwrite an unrelated file; the local CLI (`--path`)
+ * keeps operator-chosen paths as-is.
  */
 function resolveDbPathOption(inputDbPath: unknown, context?: unknown): string | undefined {
   if (typeof inputDbPath !== 'string' || inputDbPath.trim().length === 0) return undefined;
