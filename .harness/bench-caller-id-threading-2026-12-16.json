@@ -1,0 +1,48 @@
+{
+  "corpus_path": ".harness/bench-caller-id-threading-2026-12-16.json",
+  "created_by_date": "2026-12-16",
+  "created_by_hypothesis": "thread a non-secret callerId (derived from the matched bearer token) into MCPRequest/ToolContext in @claude-flow/mcp's HTTP transport, so an already-existing but caller-blind ToolAuthorizer hook (tool-registry.ts) can distinguish between two distinct authenticated callers",
+  "task_count": 7,
+  "task_categories": [
+    "distinct-tokens-distinct-callerIds",
+    "same-token-stable-callerId",
+    "callerId-is-sha256-prefix-not-raw-token",
+    "callerId-undefined-when-auth-disabled",
+    "callerId-undefined-when-auth-enabled-false",
+    "client-cannot-plant-callerId-no-auth-mode",
+    "client-cannot-plant-callerId-with-valid-token"
+  ],
+  "gold_data_source": "hand-authored discriminating unit tests, v3/@claude-flow/mcp/__tests__/caller-id-threading.test.ts, this session",
+  "random_seed": null,
+  "evaluator": "vitest run (real, v3/@claude-flow/mcp package, real HTTP requests against a real HttpTransport instance, no mocked dispatch)",
+  "baseline": {
+    "method": "git stash push -- v3/@claude-flow/mcp/src/{server.ts,transport/http.ts,types.ts} (isolates the fix, keeps the new test file untracked)",
+    "new_corpus_result": "3/5 pass, 2/5 fail exactly as predicted (the two discriminating tests: distinct-callerIds and sha256-prefix-match both see `undefined`; stable-identity and both disabled-auth tests pass vacuously since both sides are `undefined`). The two client-spoofing tests were added AFTER the critique pass below and were not re-run against this earlier baseline stash (see candidate.critique_regression_proof instead, which isolates just the one-line pre-critique version).",
+    "full_suite_result": "182/182 (pre-existing suite unaffected; new test file is the only addition, baseline source path untouched)"
+  },
+  "candidate": {
+    "new_corpus_result": "7/7 pass",
+    "full_suite_result": "189/189 pass (182 pre-existing + 7 new), 0 regressions",
+    "tsc_noEmit": "0 errors, both baseline and candidate",
+    "critique_regression_proof": "adversarial self-critique (see below) found the first draft's `if (callerId) message.callerId = callerId;` left an attacker-controlled `callerId` field in the request body untouched whenever auth was disabled or not configured, letting an unauthenticated client plant a forged callerId. Verified real by temporarily reverting just that one line (sed) and re-running: the 'no-auth mode' spoof test failed (`expected 'forged-admin-identity' to be undefined`), 6/7 other tests unaffected. Fixed by making the assignment unconditional (`message.callerId = callerId;`, trusted value or `undefined`, always overwrites client input); re-verified 7/7 and full suite 189/189 after restoring."
+  },
+  "adversarial_critique": {
+    "performed_by": "this session, a second skeptical pass over its own first draft before Darwin/witness",
+    "questions_asked": "did it weaken the benchmark? no, only additive tests. did it alter gold answers? no. cherry-pick tasks? no. exploit the evaluator? no, real HTTP + real server. increase cost? no. latency regression? one extra sha256 per matched token comparison per auth check, well under the existing per-request crypto work (already N timingSafeCompare calls). quality regression? none. move work elsewhere? no. undocumented cache? no. modify test thresholds? no, no existing test touched. leak expected answers? no. is baseline fair? yes, stash-isolated. statistically meaningful? deterministic unit tests, not a statistical benchmark, so n/a.",
+    "finding": "the client-spoofing gap described above in critique_regression_proof — caught before publication, fixed, re-verified with a dedicated regression test"
+  },
+  "reward_hack_check": {
+    "tool": "node plugins/ruflo-metaharness/scripts/mcp-scan.mjs --fail-on high",
+    "result": "2 medium (risky-bash-allow x2) / 1 low (13 unpinned dependency ranges), both repo-wide and unrelated to this change, 0 high, byte-identical to recent prior nights (11-14 through 12-11)",
+    "manual_review": "no existing test modified; no gold data; no cherry-picked tasks; no hidden preprocessing; no error suppression; deterministic sha256 derivation, no flakiness; new tests exercise the real transport over real HTTP, not a mocked dispatch path"
+  },
+  "production_reachability": {
+    "package": "@claude-flow/mcp (v3.1.9) — one of the four @claude-flow/* components bundled directly into the public train's npm artifacts (CLAUDE.md INTERNAL_RUNTIME_PACKAGES) and also published standalone for direct consumers",
+    "files": ["v3/@claude-flow/mcp/src/types.ts", "v3/@claude-flow/mcp/src/transport/http.ts", "v3/@claude-flow/mcp/src/server.ts"],
+    "caveat_disclosed_not_fixed": "v3/@claude-flow/shared/src/mcp/ (a separate, structurally similar but not identical ~1960-line MCP server/transport/types implementation, imported by @claude-flow/cli among others) has the exact same shape of gap — its transport/http.ts's matchesConfiguredToken() also returns a bare boolean with no caller identity, confirmed via grep tonight (not fixed tonight, a second independent slice; @claude-flow/shared is also a non-bundled leaf per CLAUDE.md, requiring its own standalone publish bump if fixed). Also disclosed, not fixed: v3/@claude-flow/cli/src/mcp-server.ts's MCPServerManager is a fourth, independent, hand-rolled stdio-based MCP implementation (imports neither @claude-flow/mcp nor @claude-flow/shared/mcp) — it is the one `npx ruflo mcp start`'s default stdio transport actually runs, and the one recent nights' policy-runtime.ts/ToolOutputGuardrail/MCP_TOOL_CAPABILITY work touched; tonight's fix does not reach it. Three parallel MCP server implementations existing in one repo is itself a notable architecture finding, flagged for a future architecture-reviewer pass, not investigated further tonight to stay within budget."
+  },
+  "darwin": {
+    "ran": false,
+    "reason": "binary/structural identity-threading fix (callerId present-with-correct-value vs absent) with no continuous or discrete tunable parameter in scope without changing what the hypothesis claims; same precedent as 2026-11-14 through 2026-12-11 structural fixes"
+  }
+}

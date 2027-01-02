@@ -435,6 +435,7 @@ export class HttpTransport extends EventEmitter implements ITransport {
     this.messagesReceived++;
 
     const requiresAuth = this.config.auth?.enabled !== false;
+    let callerId: string | undefined;
 
     if (requiresAuth && this.config.auth) {
       const authResult = this.validateAuth(req);
@@ -442,11 +443,20 @@ export class HttpTransport extends EventEmitter implements ITransport {
         this.rejectUnauthorized(req, res);
         return;
       }
+      callerId = authResult.callerId;
     } else if (requiresAuth && !this.config.auth) {
       this.logger.warn('No authentication configured - running in development mode');
     }
 
     const message = req.body;
+    // Always assign (never `if (callerId) ...`): `message` is the raw,
+    // attacker-controlled request body. An unconditional assignment
+    // overwrites any `callerId` the client tried to plant in its own JSON to
+    // impersonate another principal; in legacy/no-auth mode this sets it to
+    // `undefined`, which still wins over client input. Carried through to
+    // `requestHandler` so a `ToolAuthorizer` can see which configured
+    // credential made this call — see `MCPRequest.callerId`.
+    message.callerId = callerId;
 
     if (message.jsonrpc !== '2.0') {
       res.status(400).json({
@@ -596,33 +606,44 @@ export class HttpTransport extends EventEmitter implements ITransport {
     });
   }
 
-  private validateAuth(req: Pick<IncomingMessage, 'headers'>): { valid: boolean } {
-    return { valid: this.matchesConfiguredToken(bearerToken(req.headers.authorization)) };
+  private validateAuth(req: Pick<IncomingMessage, 'headers'>): { valid: boolean; callerId?: string } {
+    return this.matchesConfiguredToken(bearerToken(req.headers.authorization));
   }
 
   /** /ws upgrade: token from `Authorization: Bearer`, else from `?token=`. */
   private validateUpgradeAuth(req: IncomingMessage): boolean {
     const fromQuery = new URL(req.url ?? '', 'http://localhost').searchParams.get('token') ?? undefined;
-    return this.matchesConfiguredToken(bearerToken(req.headers.authorization) ?? fromQuery);
+    return this.matchesConfiguredToken(bearerToken(req.headers.authorization) ?? fromQuery).valid;
   }
 
-  private matchesConfiguredToken(given: string | undefined): boolean {
+  /**
+   * Non-secret identity of a matched token — `sha256(token).slice(0, 12)` —
+   * never the raw token itself. See `MCPRequest.callerId`'s docs for why
+   * this exists.
+   */
+  private callerIdForToken(token: string): string {
+    return createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 12);
+  }
+
+  private matchesConfiguredToken(given: string | undefined): { valid: boolean; callerId?: string } {
     if (!given) {
-      return false;
+      return { valid: false };
     }
 
     // Fail closed: auth enabled with no configured token accepts nothing.
     const tokens = this.config.auth?.tokens ?? [];
     let valid = false;
+    let callerId: string | undefined;
     for (const validToken of tokens) {
       // An unset entry (e.g. `tokens: [process.env.X]` with X unset) matches nothing.
       if (typeof validToken !== 'string' || validToken.length === 0) continue;
       // No early exit, so timing does not depend on which token matched.
       if (this.timingSafeCompare(given, validToken)) {
         valid = true;
+        callerId = this.callerIdForToken(validToken);
       }
     }
-    return valid;
+    return { valid, callerId };
   }
 }
 
