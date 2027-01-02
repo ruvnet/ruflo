@@ -2009,6 +2009,13 @@ export async function initializeMemoryDatabase(options: {
   } = options;
 
   const dbPath = resolveDbPath(customPath);
+  const envDbPath = resolveDbPath();
+  const skipsDefaultBridgeWarmup =
+    Boolean(customPath?.trim()) &&
+    Boolean(process.env.CLAUDE_FLOW_DB_PATH?.trim()) &&
+    (dbPath === ':memory:' || envDbPath === ':memory:'
+      ? dbPath !== envDbPath
+      : canonicalizePath(dbPath) !== canonicalizePath(envDbPath));
   const dbDir = path.dirname(dbPath);
 
   try {
@@ -2101,8 +2108,12 @@ export async function initializeMemoryDatabase(options: {
       fs.writeFileSync(schemaPath, MEMORY_SCHEMA_V3 + '\n' + getInitialMetadata(backend, resolveEmbeddingConfig(process.cwd()).dimension));
 
       // ADR-053: Activate ControllerRegistry so controllers (ReasoningBank,
-      // SkillLibrary, ExplainableRecall, etc.) are instantiated during init
-      const controllerResult = await activateControllerRegistry(verbose);
+      // SkillLibrary, ExplainableRecall, etc.) are instantiated during init.
+      // Skip when an explicit dbPath overrides CLAUDE_FLOW_DB_PATH so init
+      // does not open or create the unrelated env-configured store (#2629, #5660).
+      const controllerResult = skipsDefaultBridgeWarmup
+        ? { activated: [], failed: [], initTimeMs: 0 }
+        : await activateControllerRegistry(verbose);
 
       return {
         success: true,
@@ -2165,7 +2176,9 @@ export async function initializeMemoryDatabase(options: {
       writeFileRestricted(dbPath, sqliteHeader, { encrypt: true });
 
       // ADR-053: Activate ControllerRegistry even on fallback path
-      const controllerResult = await activateControllerRegistry(verbose);
+      const controllerResult = skipsDefaultBridgeWarmup
+        ? { activated: [], failed: [], initTimeMs: 0 }
+        : await activateControllerRegistry(verbose);
 
       return {
         success: true,

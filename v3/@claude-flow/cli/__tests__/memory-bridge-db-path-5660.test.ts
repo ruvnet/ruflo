@@ -134,6 +134,30 @@ describe('CLAUDE_FLOW_DB_PATH when dbPath is omitted (#5660)', () => {
     expect(initializedPaths).toEqual([':memory:']);
   });
 
+  it('does not warm up or create CLAUDE_FLOW_DB_PATH when init targets an explicit dbPath', async () => {
+    const storeDir = join(testDir, 'store');
+    mkdirSync(storeDir, { recursive: true });
+    const envDb = join(storeDir, 'env.db');
+    const explicitDb = join(storeDir, 'explicit.db');
+
+    process.env.CLAUDE_FLOW_DB_PATH = envDb;
+    process.env.CLAUDE_FLOW_ENABLE_NATIVE_BRIDGE_ON_WINDOWS = '1';
+
+    const initializedPaths: string[] = [];
+    __setMemoryBridgeRegistryFactoryForTests(captureRegistry(initializedPaths));
+
+    const result = await initializeMemoryDatabase({
+      backend: 'sqlite',
+      dbPath: explicitDb,
+      force: true,
+      migrate: false,
+    });
+    expect(result.success).toBe(true);
+    expect(existsSync(explicitDb)).toBe(true);
+    expect(existsSync(envDb)).toBe(false);
+    expect(initializedPaths).toEqual([]);
+  });
+
   it('routes checkMemoryInitialization and sql.js fallback CRUD to CLAUDE_FLOW_DB_PATH when dbPath is omitted', async () => {
     const defaultRoot = join(testDir, 'default-root');
     const storeDir = join(testDir, 'store');

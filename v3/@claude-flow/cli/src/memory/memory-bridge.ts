@@ -146,7 +146,8 @@ const bridgeFailureReasons = new Map<string, string>();
 
 /** Resolve aliases even when the database file or some parent dirs do not exist yet. */
 function canonicalDbPath(dbPath?: string): string {
-  const resolved = dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath ?? getAgentDbPath());
+  const target = dbPath ?? getAgentDbPath();
+  const resolved = target === ':memory:' ? ':memory:' : path.resolve(target);
   if (resolved === ':memory:') return resolved;
   let ancestor = resolved;
   const suffix: string[] = [];
