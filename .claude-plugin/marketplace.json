@@ -268,6 +268,11 @@
       "name": "ruflo-console",
       "source": "./plugins/ruflo-console",
       "description": "Early access: ruflo's cockpit as a Claude Code mod (function hooks) and the one /ruflo command for every ruflo mod \u2014 overview with health alerts, swarm topology, claims flow, federation map, plugin health, learning pipeline, MetaHarness radar, memory, cost gauge, agent timeline, approvals and events; a command palette for confirm-gated actions through the ruflo CLI; auto-opens where it docks; no network by default"
+    },
+    {
+      "name": "ruflo-sandbox-chronovm",
+      "source": "./plugins/ruflo-sandbox-chronovm",
+      "description": "Vendor-neutral SandboxExecutionBackend contract with an optional ChronoVM microVM adapter behind it (create, exec, checkpoint, fork, sleep, wake, destroy); optional, removable plugin per ADR-492"
     }
   ]
 }

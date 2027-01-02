@@ -118,6 +118,12 @@ plugins/ruflo-core/scripts/command-recording-switch.test.cjs
 plugins/ruflo-core/scripts/stdin-utf8.test.cjs
 tests/regression/oct12-coverage.test.cjs
 plugins/ruflo-adr/scripts/__tests__/adr-status-forms-4126.test.mjs
+ fix/5689-sandbox-execution-backend
+# ruflo-sandbox-chronovm (ADR-492): node:test files, not vitest suites. They run via
+# `bash plugins/ruflo-sandbox-chronovm/scripts/smoke.sh` (`node --test`).
+plugins/ruflo-sandbox-chronovm/tests/backend.test.mjs
+plugins/ruflo-sandbox-chronovm/tests/chronovm.test.mjs
+
 plugins/ruflo-adr/scripts/__tests__/reindex-store-first-5666.test.mjs
 plugins/ruflo-adr/scripts/__tests__/reindex-project-root-5705.test.mjs
 scripts/__tests__/probe-mod-guards.test.mjs
@@ -147,3 +153,4 @@ plugins/ruflo-console/tests/shared-records.test.ts
 # These two are gated by .github/workflows/ruvocal-model-api.yml. The older RuVocal specs stay in ci-test-baseline.txt.
 ruflo/src/ruvocal/src/lib/server/api/__tests__/publicModel.spec.ts
 ruflo/src/ruvocal/src/lib/server/api/__tests__/models-routes.spec.ts
+ main

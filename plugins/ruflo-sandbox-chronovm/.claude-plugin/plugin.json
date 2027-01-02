@@ -1,0 +1,26 @@
+{
+  "name": "ruflo-sandbox-chronovm",
+  "description": "Vendor-neutral SandboxExecutionBackend contract and an optional ChronoVM adapter behind it (per-agent Linux microVMs with checkpoint, fork, sleep, wake, and destroy). Optional, removable plugin per ADR-492; the chronovm SDK is loaded dynamically and is not a ruflo dependency.",
+  "version": "0.1.0",
+  "author": {
+    "name": "ruvnet",
+    "url": "https://github.com/ruvnet"
+  },
+  "homepage": "https://github.com/ruvnet/ruflo",
+  "license": "MIT",
+  "keywords": [
+    "ruflo",
+    "sandbox",
+    "sandbox-backend",
+    "execution-backend",
+    "chronovm",
+    "microvm",
+    "kvm",
+    "checkpoint",
+    "fork",
+    "sleep",
+    "wake",
+    "adr-492",
+    "optional"
+  ]
+}
