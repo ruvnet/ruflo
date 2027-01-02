@@ -2155,7 +2155,9 @@ const sessionEndCommand: Command = {
       const result = await callMCPTool<{
         sessionId: string;
         duration: number;
+        stateSaved?: boolean;
         statePath?: string;
+        stateError?: string;
         summary: {
           tasksExecuted: number;
           tasksSucceeded: number;
@@ -2169,9 +2171,13 @@ const sessionEndCommand: Command = {
         timestamp: Date.now(),
       });
 
+      // #5729: a requested state save that did not land is a failure.
+      const saveRequested = (ctx.flags.saveState ?? true) !== false;
+      const stateFailed = saveRequested && result.stateSaved !== true;
+
       if (ctx.flags.format === 'json') {
         output.printJson(result);
-        return { success: true, data: result };
+        return stateFailed ? { success: false, exitCode: 1, data: result } : { success: true, data: result };
       }
 
       output.writeln();
@@ -2195,9 +2201,13 @@ const sessionEndCommand: Command = {
         ]
       });
 
-      if (result.statePath) {
+      if (result.stateSaved && result.statePath) {
         output.writeln();
         output.writeln(output.dim(`State saved to: ${result.statePath}`));
+      } else if (stateFailed) {
+        output.writeln();
+        output.printError(`Session state was not saved: ${result.stateError ?? 'unknown error'}`);
+        return { success: false, exitCode: 1, data: result };
       }
 
       return { success: true, data: result };

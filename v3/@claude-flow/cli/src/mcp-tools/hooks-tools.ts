@@ -16,6 +16,7 @@ import { realpathNearest, isInsideRealRoot } from './realpath-containment.js';
 import { commandRecordingDisabled, redactCommandForStorage } from '../services/command-recording.js';
 import { checkCommandLoop, recordCommandOutcome } from './tool-loop-guardrail.js';
 import { scanSettingsForRisk, formatRiskFindingsAsWarnings } from '../init/settings-risk-scanner.js';
+import { saveEndedSessionState, type SaveSessionStateResult } from './session-end-state.js';
 import {
   buildLearnedRoutingPatterns,
   type LearnedRoutingOutcome,
@@ -2980,11 +2981,24 @@ export const hooksSessionEnd: MCPTool = {
 
     const verifiedOutcomes = await ingestVerifiedQuietly();
 
+    // #5729: only report a state path once the file is actually on disk.
+    const stateResult: SaveSessionStateResult | undefined = saveState
+      ? saveEndedSessionState({
+          session: session as unknown as Record<string, unknown> & { id: string },
+          endedAt,
+          duration,
+          summary,
+          activity: { ...activity },
+        })
+      : undefined;
+
     return {
       sessionId,
       duration,
       verifiedOutcomes,
-      statePath: saveState ? `.claude/sessions/${sessionId}.json` : undefined,
+      stateSaved: stateResult?.stateSaved ?? false,
+      statePath: stateResult?.stateSaved ? stateResult.statePath : undefined,
+      stateError: stateResult && !stateResult.stateSaved ? stateResult.stateError : undefined,
       daemon: { stopped: daemonStopped },
       sessionPersistence: sessionPersistence || { controller: 'none', persisted: false },
       summary: {

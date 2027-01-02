@@ -99,7 +99,8 @@ describe('hooks session-end real session state (#3063)', () => {
     expect(result).toMatchObject({
       sessionId: 'session-real-3063',
       duration: 600_000,
-      statePath: '.claude/sessions/session-real-3063.json',
+      stateSaved: true,
+      statePath: join(workdir, '.claude-flow', 'sessions', 'session-real-3063.json'),
       summary: {
         tasksExecuted: 1,
         filesModified: 4,
