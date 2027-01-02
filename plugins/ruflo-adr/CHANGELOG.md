@@ -2,6 +2,9 @@
 
 Newest first. One `## <version> — <date>` heading per version, then `feat:`, `fix:`, `breaking:` and `chore:` bullets (ADR-478). Built from git history; older versions: `git log -- plugins/ruflo-adr`.
 
+## 0.5.11 — 2027-01-02
+- adr-reindex refuses to run below the project root or with no ADR file, instead of removing every ADR it did not scan (#5705)
+
 ## 0.5.10 — 2027-01-01
 - adr-reindex stores every current record first and then removes only rows with no ADR file or relation line, so an interrupted or failing run no longer leaves the index empty (#5666).
 

@@ -44,6 +44,9 @@ function fixture({ adrs, seed = {}, env = {} }) {
   const project = join(root, 'project');
   mkdirSync(bin);
   mkdirSync(join(project, 'docs', 'adr'), { recursive: true });
+  // Mark the project root, so a stray .swarm or .git above the temp dir cannot
+  // make reindex treat an ancestor as the project (#5705).
+  mkdirSync(join(project, '.git'));
   writeFileSync(join(bin, 'npx'), FAKE_CLI);
   chmodSync(join(bin, 'npx'), 0o755);
   for (const [name, body] of Object.entries(adrs)) writeFileSync(join(project, 'docs', 'adr', name), body);
