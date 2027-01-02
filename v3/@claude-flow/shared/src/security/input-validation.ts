@@ -110,6 +110,16 @@ export function sanitizeString(input: string): string {
     .trim();
 }
 
+/** True when a normalized path equals allowedBase or lies beneath it (#5708). */
+function isWithinBase(normalized: string, allowedBase: string): boolean {
+  let base = allowedBase.replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (base.length > 1 && base.endsWith('/')) base = base.slice(0, -1);
+  let p = normalized;
+  if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
+  if (p === base) return true;
+  return p.startsWith(base.endsWith('/') ? base : base + '/');
+}
+
 /**
  * Validate file path (prevent path traversal)
  * @param path File path
@@ -133,8 +143,11 @@ export function validatePath(
     };
   }
 
-  // Check for absolute paths outside allowed base
-  if (allowedBase && !normalized.startsWith(allowedBase)) {
+  // Check for absolute paths outside allowed base. The base is normalized the
+  // same way as the path, and containment is checked on a path-component
+  // boundary, so /srv/app-secret is not inside /srv/app and C:\srv\app\x is
+  // inside C:\srv\app (#5708).
+  if (allowedBase && !isWithinBase(normalized, allowedBase)) {
     const isAbsolute = normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized);
     if (isAbsolute) {
       return { valid: false, error: 'Path is outside allowed directory' };
