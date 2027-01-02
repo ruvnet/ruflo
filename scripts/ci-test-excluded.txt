@@ -100,3 +100,7 @@ plugins/ruflo-core/scripts/background-hooks.test.cjs
 plugins/ruflo-core/scripts/command-recording-switch.test.cjs
 tests/regression/oct12-coverage.test.cjs
 plugins/ruflo-adr/scripts/__tests__/adr-status-forms-4126.test.mjs
+# ruflo-sandbox-chronovm (ADR-492): node:test files, not vitest suites. They run via
+# `bash plugins/ruflo-sandbox-chronovm/scripts/smoke.sh` (`node --test`).
+plugins/ruflo-sandbox-chronovm/tests/backend.test.mjs
+plugins/ruflo-sandbox-chronovm/tests/chronovm.test.mjs
