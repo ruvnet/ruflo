@@ -150,11 +150,12 @@ describe('cooperating process learning stats transactions (#4217)', () => {
       await Promise.allSettled(children.map(child => child.ended));
     }
   }, 30000);
-  it('refuses an old held lock and retries pending increments exactly once', () => {
+  // #5724: an ownerless lock is recovered only once it is older than the grace
+  // period, so a fresh one is still refused.
+  it('refuses a held lock and retries pending increments exactly once', () => {
     const initial = '{"signalsProcessed":10}';
     const root = project('held', initial);
     mkdirSync(statsPath(root) + '.lock');
-    utimesSync(statsPath(root) + '.lock', new Date(0), new Date(0));
     const result = run('retry', root);
     expect(result.status).toBe(0);
     expect(readFileSync(join(root, 'failed'), 'utf8')).toBe(initial);

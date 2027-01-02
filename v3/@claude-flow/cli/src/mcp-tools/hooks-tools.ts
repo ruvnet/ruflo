@@ -1089,6 +1089,19 @@ export const hooksPreEdit: MCPTool = {
   },
 };
 
+/**
+ * #5724: recordTrajectory() returns false when the learned pattern could not
+ * be written (ELOCKED, ENOSPC, ...). Returns that error, or null when saved.
+ */
+function patternPersistError(
+  intel: { getPersistenceStatus(): { dirty: boolean; lastFlushError: string | null } },
+  persisted: boolean,
+): string | null {
+  if (persisted) return null;
+  const status = intel.getPersistenceStatus();
+  return status.dirty && status.lastFlushError ? status.lastFlushError : null;
+}
+
 export const hooksPostEdit: MCPTool = {
   name: 'hooks_post-edit',
   description: 'Record editing outcome for learning Use when native Bash hooks (via Claude Code\'s settings.json) are wrong because you need Ruflo-side state — pattern persistence, neural training signals, model-routing learning, cost tracking, audit chain. For one-off shell commands, plain Bash hooks are fine.',
@@ -1128,10 +1141,13 @@ export const hooksPostEdit: MCPTool = {
     // Synthesises a one-step trajectory from the edit outcome.
     let learningPath: 'trajectory-pipeline' | 'recorded-only' = 'recorded-only';
     let trajectoriesDelta = 0;
+    // #5724: the learned pattern can stay in memory only (e.g. a lock left by a
+    // killed process). Then the edit was not recorded, and the answer says so.
+    let persistError: string | null = null;
     try {
       const intel = await import('../memory/intelligence.js');
       const before = intel.getIntelligenceStats().trajectoriesRecorded;
-      await intel.recordTrajectory(
+      const persisted = await intel.recordTrajectory(
         [{
           type: 'action',
           content: `Edit ${filePath}${agent ? ` by ${agent}` : ''}: ${success ? 'success' : 'failure'}`,
@@ -1142,10 +1158,14 @@ export const hooksPostEdit: MCPTool = {
       );
       trajectoriesDelta = intel.getIntelligenceStats().trajectoriesRecorded - before;
       if (trajectoriesDelta > 0) learningPath = 'trajectory-pipeline';
+      persistError = patternPersistError(intel, persisted);
     } catch { /* intelligence module not yet initialised — keep recorded-only */ }
 
     return {
-      recorded: true,
+      recorded: persistError === null,
+      ...(persistError !== null
+        ? { persisted: false, error: `Learned pattern was not saved: ${persistError}` }
+        : {}),
       filePath,
       success,
       timestamp: new Date().toISOString(),
@@ -1304,10 +1324,11 @@ export const hooksPostCommand: MCPTool = {
     // command outcomes alongside the AgentDB entry that already gets written.
     let learningPath: 'trajectory-pipeline' | 'recorded-only' = 'recorded-only';
     let trajectoriesDelta = 0;
+    let patternPersistErr: string | null = null;
     try {
       const intel = await import('../memory/intelligence.js');
       const before = intel.getIntelligenceStats().trajectoriesRecorded;
-      await intel.recordTrajectory(
+      const persisted = await intel.recordTrajectory(
         [{
           type: 'action',
           content: `Command \`${storedCommand.slice(0, 200)}\` exited ${exitCode} (${success ? 'success' : 'failure'})`,
@@ -1318,10 +1339,13 @@ export const hooksPostCommand: MCPTool = {
       );
       trajectoriesDelta = intel.getIntelligenceStats().trajectoriesRecorded - before;
       if (trajectoriesDelta > 0) learningPath = 'trajectory-pipeline';
+      patternPersistErr = patternPersistError(intel, persisted);
     } catch { /* intelligence module not yet initialised — keep recorded-only */ }
 
     return {
       recorded: _storedIn !== 'none',
+      // #5724: the command entry is stored, but the learned pattern may not be.
+      ...(patternPersistErr !== null ? { patternsPersisted: false, persistError: patternPersistErr } : {}),
       command,
       exitCode,
       success,
@@ -5895,7 +5919,7 @@ export const hooksTaskCompleted: MCPTool = {
       try {
         const intel = await import('../memory/intelligence.js');
         const before = intel.getIntelligenceStats();
-        await intel.recordTrajectory(
+        const persisted = await intel.recordTrajectory(
           [{
             type: 'result',
             content,
@@ -5907,6 +5931,9 @@ export const hooksTaskCompleted: MCPTool = {
         const after = intel.getIntelligenceStats();
         patternsLearned = Math.max(0, after.patternsLearned - before.patternsLearned);
         trajectoriesRecorded = Math.max(0, after.trajectoriesRecorded - before.trajectoriesRecorded);
+        // #5724: learned in memory only is not a trained pattern.
+        const persistError = patternPersistError(intel, persisted);
+        if (persistError !== null) throw new Error(`learned pattern was not saved: ${persistError}`);
         learningPath = 'trajectory-pipeline';
       } catch (err) {
         learningError = (err as Error).message;
