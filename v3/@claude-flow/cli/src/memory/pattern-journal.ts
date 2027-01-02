@@ -53,11 +53,25 @@ export function canAppendToJournal(patternsPath: string, entryBytes: number): bo
   return journalBytes + entryBytes <= limit;
 }
 
-/** Append one entry as a single line and fsync it. Throws on failure. */
+/**
+ * Append one entry as a single line and fsync it. Throws on failure.
+ *
+ * The line starts with a line break (#5710): a crash during an earlier append
+ * leaves a last line without one, and writing straight behind it would merge
+ * this entry into that torn line, which replayJournal() then skips. The extra
+ * break only adds an empty line, which replay ignores. writeSync() may write
+ * fewer bytes than asked, so loop until the whole line is written; a call
+ * that cannot make progress throws instead of reporting the save as done.
+ */
 export function appendJournal(patternsPath: string, line: string): void {
+  const bytes = Buffer.from(`\n${line.trimEnd()}\n`);
   const fd = openSync(journalPathFor(patternsPath), 'a', 0o600);
   try {
-    writeSync(fd, line.endsWith('\n') ? line : `${line}\n`);
+    for (let done = 0; done < bytes.length; ) {
+      const written = writeSync(fd, bytes, done, bytes.length - done);
+      if (!(written > 0)) throw new Error(`pattern journal write made no progress (${done}/${bytes.length} bytes)`);
+      done += written;
+    }
     fsyncSync(fd);
   } finally {
     closeSync(fd);
