@@ -729,8 +729,9 @@ const spawnCommand: Command = {
 
       // Check for errors from MCP tool
       if (!result.success) {
-        output.printError(result.error || 'Failed to spawn workers');
-        return { success: false, exitCode: 1 };
+        if (ctx.flags.format === 'json') output.printJson(result);
+        else output.printError(result.error || 'Failed to spawn workers');
+        return { success: false, exitCode: 1, data: result };
       }
 
       if (ctx.flags.format === 'json' && !launchClaude) {
@@ -1236,7 +1237,8 @@ const joinCommand: Command = {
     }
     try {
       const result = await callMCPTool<{ success: boolean; agentId: string; totalWorkers: number; error?: string }>('hive-mind_join', { agentId, role: ctx.flags.role, hiveToken: getHiveTokenForCli() });
-      if (!result.success) { output.printError(result.error || 'Failed'); return { success: false, exitCode: 1 }; }
+      if (!result.success) return refused(ctx, result, 'Join error');
+      if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       output.printSuccess(`Agent ${agentId} joined hive (${result.totalWorkers} workers)`);
       return { success: true, data: result };
     } catch (error) { output.printError(`Join error: ${error instanceof MCPClientError ? error.message : String(error)}`); return { success: false, exitCode: 1 }; }
@@ -1253,7 +1255,8 @@ const leaveCommand: Command = {
     if (!agentId) { output.printError('Agent ID required.'); return { success: false, exitCode: 1 }; }
     try {
       const result = await callMCPTool<{ success: boolean; agentId: string; remainingWorkers: number; error?: string }>('hive-mind_leave', { agentId, hiveToken: getHiveTokenForCli() });
-      if (!result.success) { output.printError(result.error || 'Failed'); return { success: false, exitCode: 1 }; }
+      if (!result.success) return refused(ctx, result, 'Leave error');
+      if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       output.printSuccess(`Agent ${agentId} left hive (${result.remainingWorkers} remaining)`);
       return { success: true, data: result };
     } catch (error) { output.printError(`Leave error: ${error instanceof MCPClientError ? error.message : String(error)}`); return { success: false, exitCode: 1 }; }
@@ -1308,7 +1311,8 @@ const broadcastCommand: Command = {
     if (!message) { output.printError('Message required. Use --message or -m flag.'); return { success: false, exitCode: 1 }; }
     try {
       const result = await callMCPTool<{ success: boolean; messageId: string; recipients: number; error?: string }>('hive-mind_broadcast', { message, priority: ctx.flags.priority, fromId: ctx.flags.from });
-      if (!result.success) { output.printError(result.error || 'Failed'); return { success: false, exitCode: 1 }; }
+      if (!result.success) return refused(ctx, result, 'Broadcast error');
+      if (ctx.flags.format === 'json') { output.printJson(result); return { success: true, data: result }; }
       output.printSuccess(`Message broadcast to ${result.recipients} workers (ID: ${result.messageId})`);
       return { success: true, data: result };
     } catch (error) { output.printError(`Broadcast error: ${error instanceof MCPClientError ? error.message : String(error)}`); return { success: false, exitCode: 1 }; }
