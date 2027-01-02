@@ -15,6 +15,8 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
 vi.mock('../src/memory/memory-bridge.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/memory/memory-bridge.js')>();
@@ -159,7 +161,14 @@ describe('withStatsFileLock owner recovery (#5724)', () => {
   it.runIf(linuxIdentity)('lets exactly one of several waiters recover a dead lock', async () => {
     const file = fileIn('race');
     plantLock(file, owner(deadPid()));
-    const moduleUrl = new URL('../src/memory/stats-file-lock.ts', import.meta.url).href;
+    // Transpile the lock module for the children: CI's Node 20 has no
+    // --experimental-strip-types. It imports only node: builtins.
+    const source = readFileSync(new URL('../src/memory/stats-file-lock.ts', import.meta.url), 'utf8');
+    const compiled = join(SCRATCH, 'stats-file-lock.mjs');
+    writeFileSync(compiled, ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    }).outputText);
+    const moduleUrl = pathToFileURL(compiled).href;
     const script = `
       const { withStatsFileLock } = await import(${JSON.stringify(moduleUrl)});
       const { appendFileSync } = await import('node:fs');
@@ -169,13 +178,16 @@ describe('withStatsFileLock owner recovery (#5724)', () => {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         appendFileSync(${JSON.stringify(`${file}.log`)}, 'out ' + process.pid + '\\n');
       });`;
-    const runs = Array.from({ length: 4 }, () => new Promise<number>((resolve) => {
-      const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', script], {
-        stdio: ['ignore', 'ignore', 'inherit'],
+    const runs = Array.from({ length: 4 }, () => new Promise<{ code: number; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['ignore', 'ignore', 'pipe'],
       });
-      child.on('exit', (code) => resolve(code ?? -1));
+      let stderr = '';
+      child.stderr!.on('data', (chunk) => { stderr += chunk; });
+      child.on('close', (code) => resolve({ code: code ?? -1, stderr }));
     }));
-    expect(await Promise.all(runs)).toEqual([0, 0, 0, 0]);
+    const results = await Promise.all(runs);
+    expect(results.map((r) => r.code), results.map((r) => r.stderr).join('\n')).toEqual([0, 0, 0, 0]);
     // Critical sections never overlap: every "in" is followed by its own "out".
     const lines = readFileSync(`${file}.log`, 'utf8').trim().split('\n');
     expect(lines).toHaveLength(8);
