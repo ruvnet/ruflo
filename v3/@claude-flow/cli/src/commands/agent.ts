@@ -18,7 +18,7 @@ import { noteFirstAgentRun } from '../funnel/activation.js';
  * Update swarm-activity.json metrics after agent count changes.
  * The statusline reads this file to display the swarm agent count.
  */
-function updateSwarmActivityMetrics(agentCountDelta: number): void {
+export function updateSwarmActivityMetrics(change: number | { total: number }): void {
   try {
     const metricsDir = path.join(getProjectRoot(), '.claude-flow', 'metrics');
     const activityPath = path.join(metricsDir, 'swarm-activity.json');
@@ -36,7 +36,7 @@ function updateSwarmActivityMetrics(agentCountDelta: number): void {
 
     const swarm = (data.swarm as Record<string, unknown>) ?? {};
     const currentCount = Math.max(0, (swarm.agent_count as number) || 0);
-    const newCount = Math.max(0, currentCount + agentCountDelta);
+    const newCount = typeof change === 'number' ? Math.max(0, currentCount + change) : change.total;
 
     swarm.agent_count = newCount;
     swarm.active = newCount > 0;

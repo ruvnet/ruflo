@@ -104,7 +104,7 @@ function getAgentPath(): string {
   return join(getAgentDir(), AGENT_FILE);
 }
 
-function loadAgentStore(): AgentStore {
+export function loadAgentStore(): AgentStore {
   return readRecordStore(getAgentPath(), 'agents', () => ({ agents: {}, version: '3.0.0' }));
 }
 
