@@ -24,7 +24,8 @@ import { DEFAULT_SEARCH_THRESHOLD } from './search-defaults.js';
 import { encodeEmbeddingQ8, MAX_LIST_EMBEDDINGS } from './embedding-q8.js';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
+import { existingFileIsEncrypted } from '../fs-secure.js';
 import { createRequire } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { validateFeedbackPatterns } from './feedback-patterns.js';
@@ -623,6 +624,39 @@ export function _resetRegistryCacheForTest(): void {
 /** Inject registry construction without requiring the optional native package in tests. */
 export function __setMemoryBridgeRegistryFactoryForTests(factory: (() => any) | null): void {
   testRegistryFactory = factory;
+}
+
+const SQLITE_FILE_HEADER = 'SQLite format 3\0';
+
+/**
+ * #5725: the default AgentDB store the MCP tools use when no dbPath is given,
+ * and why it cannot be used when the file exists but is not a SQLite database.
+ *
+ * Only the file itself is judged: a missing or empty file (a fresh project)
+ * and an encrypted one are not damage, and a healthy file that is merely held
+ * open by another process (#5659) has a valid header, so it still falls back.
+ * Returns null when the native bridge is disabled, because the sql.js store
+ * is then the intended one.
+ */
+export function damagedDefaultAgentDbReason(): { path: string; reason: string } | null {
+  if (shouldDisableNativeBridge()) return null;
+  const target = canonicalDbPath(undefined);
+  if (target === ':memory:') return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(target, 'r');
+    const header = Buffer.alloc(SQLITE_FILE_HEADER.length);
+    const bytes = readSync(fd, header, 0, header.length, 0);
+    if (bytes === 0 || header.toString('latin1') === SQLITE_FILE_HEADER) return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    return { path: target, reason: `${target} could not be read: ${err instanceof Error ? err.message : String(err)}` };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  if (existingFileIsEncrypted(target) === true) return null;
+  const cause = getBridgeFailureReason(undefined);
+  return { path: target, reason: `${target} is not a SQLite database${cause ? ` (${cause})` : ''}` };
 }
 
 /** #3196: the sibling store AgentDB owns next to a given sql.js database. */
@@ -2623,7 +2657,10 @@ export async function bridgeAddEmbedding(
 
   try {
     const now = Date.now();
-    const embeddingJson = JSON.stringify(embedding);
+    // #5726: an empty vector mirrors a row stored without one (--no-embedding)
+    // and clears any vector left by an earlier value of the same key.
+    const hasVector = embedding.length > 0;
+    const embeddingJson = hasVector ? JSON.stringify(embedding) : null;
     // A CLI store writes memory.db and lands here as the AgentDB mirror the
     // MCP tools read. Carry the row's tags and expiry when the caller gives
     // them, or the mirror serves the entry untagged after its TTL.
@@ -2651,7 +2688,8 @@ export async function bridgeAddEmbedding(
         status               = 'active'${rowColumns.map(([column]) => `,\n        ${column} = excluded.${column}`).join('')}
     `).run(
       id, entry.key, entry.namespace, entry.content,
-      embeddingJson, embedding.length, embedderModelLabel(registry.getAgentDB()?.embedder, embedding.length),
+      embeddingJson, hasVector ? embedding.length : null,
+      hasVector ? embedderModelLabel(registry.getAgentDB()?.embedder, embedding.length) : null,
       now, now, ...rowColumns.map(([, value]) => value),
     );
     return true;
