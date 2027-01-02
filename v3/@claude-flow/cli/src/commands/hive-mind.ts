@@ -1368,7 +1368,8 @@ const shutdownCommand: Command = {
     {
       name: 'save-state',
       short: 's',
-      description: 'Save state before shutdown',
+      // hive-mind_shutdown has no save step: it always clears workers, pending consensus and shared memory.
+      description: 'Ignored: shutdown always clears workers, pending consensus and shared memory',
       type: 'boolean',
       default: true
     }
@@ -1400,7 +1401,7 @@ const shutdownCommand: Command = {
         success: boolean;
         initialized?: boolean;
         workersTerminated: number;
-        stateSaved?: boolean;
+        consensusCleared?: number;
         shutdownAt: string;
         error?: string;
       }>('hive-mind_shutdown', {
@@ -1431,7 +1432,8 @@ const shutdownCommand: Command = {
       output.writeln();
       output.printList([
         `Agents terminated: ${result.workersTerminated}`,
-        `State saved: ${result.stateSaved ? 'Yes' : 'No'}`,
+        `Consensus items cleared: ${result.consensusCleared ?? 0}`,
+        'Shared memory: cleared',
         `Shutdown time: ${result.shutdownAt}`
       ]);
 
