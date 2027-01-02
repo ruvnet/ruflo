@@ -446,21 +446,40 @@ export class TransformersEmbeddingService extends BaseEmbeddingService {
     this.emitEvent({ type: 'batch_start', count: texts.length });
     const startTime = performance.now();
 
-    const embeddings: Float32Array[] = [];
+    // Split into cached/uncached up front (mirrors OpenAIEmbeddingService.embedBatch
+    // and AgenticFlowEmbeddingService.embedBatch in this same file) so the ONNX
+    // pipeline is invoked once for the whole uncached slice instead of once per
+    // text. The feature-extraction pipeline accepts `string | string[]` and
+    // returns a single pooled Tensor of dims [N, hiddenSize] for an N-text input
+    // (see @huggingface/transformers' feature-extraction.js _call()); `tolist()`
+    // reshapes its flat data by `dims`, giving one hiddenSize-length row per text
+    // in input order.
+    const embeddings: Float32Array[] = new Array(texts.length);
+    const uncached: Array<{ index: number; text: string }> = [];
     let cacheHits = 0;
 
-    for (const text of texts) {
+    texts.forEach((text, index) => {
       const cached = this.cache.get(text);
       if (cached) {
-        embeddings.push(cached);
+        embeddings[index] = cached;
         cacheHits++;
         this.emitEvent({ type: 'cache_hit', text });
       } else {
-        const output = await this.pipeline(text, { pooling: 'mean', normalize: true });
-        const embedding = new Float32Array(output.data);
-        this.cache.set(text, embedding);
-        embeddings.push(embedding);
+        uncached.push({ index, text });
       }
+    });
+
+    if (uncached.length > 0) {
+      const output = await this.pipeline(
+        uncached.map(u => u.text),
+        { pooling: 'mean', normalize: true },
+      );
+      const rows = output.tolist() as number[][];
+      uncached.forEach((item, i) => {
+        const embedding = new Float32Array(rows[i]);
+        this.cache.set(item.text, embedding);
+        embeddings[item.index] = embedding;
+      });
     }
 
     const totalLatencyMs = performance.now() - startTime;
