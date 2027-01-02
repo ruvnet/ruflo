@@ -621,20 +621,32 @@ export class MoERouter {
     const counts: Record<ExpertType, number> = {} as Record<ExpertType, number>;
     const utilization: Record<ExpertType, number> = {} as Record<ExpertType, number>;
 
-    const total = this.totalRoutings || 1;
-    const idealUtilization = 1 / NUM_EXPERTS;
+    // Dream Cycle 2027-01-02: `utilization`, the Gini coefficient, and the
+    // coefficient of variation all need the true total routing *events*
+    // (sum(routingCounts)), not `this.totalRoutings` (the call count of
+    // route(), distinct from sum(routingCounts) whenever topK > 1 — see the
+    // field comment above `totalRoutings` in the stats type). Each route()
+    // call increments `topK` entries of routingCounts but totalRoutings by
+    // only 1, so substituting totalRoutings here silently divides every one
+    // of these three derived metrics by topK: utilization summed to topK
+    // instead of 1, and at the default topK=2/NUM_EXPERTS=8 a perfectly
+    // balanced router reported coefficientOfVariation=1.0 and
+    // giniCoefficient≈1.125 — both read as "maximally imbalanced" when the
+    // true answer is 0. `this.totalRoutings` itself (returned below) is
+    // unaffected and still the correct real call count.
+    const sumCounts = this.routingCounts.reduce((a, b) => a + b, 0) || 1;
 
     for (let i = 0; i < NUM_EXPERTS; i++) {
       const name = EXPERT_NAMES[i];
       counts[name] = this.routingCounts[i];
-      utilization[name] = this.routingCounts[i] / total;
+      utilization[name] = this.routingCounts[i] / sumCounts;
     }
 
     // Compute Gini coefficient
     const gini = this.computeGiniCoefficient();
 
     // Compute coefficient of variation
-    const mean = total / NUM_EXPERTS;
+    const mean = sumCounts / NUM_EXPERTS;
     let variance = 0;
     for (let i = 0; i < NUM_EXPERTS; i++) {
       variance += Math.pow(this.routingCounts[i] - mean, 2);
@@ -851,10 +863,12 @@ export class MoERouter {
   private computeGiniCoefficient(): number {
     if (this.totalRoutings === 0) return 0;
 
-    // Sort counts
+    // Sort counts. `sum(x_i)` here must be sum(routingCounts), not
+    // this.totalRoutings -- see the Dream Cycle 2027-01-02 note in
+    // getLoadBalance() above for why those differ whenever topK > 1.
     const sorted = Array.from(this.routingCounts).sort((a, b) => a - b);
     const n = sorted.length;
-    const mean = this.totalRoutings / n;
+    const sumCounts = sorted.reduce((a, b) => a + b, 0) || 1;
 
     // Compute Gini using the formula: G = (2 * sum(i * x_i) - (n+1) * sum(x_i)) / (n * sum(x_i))
     let weightedSum = 0;
@@ -863,10 +877,10 @@ export class MoERouter {
     }
 
     const gini =
-      (2 * weightedSum - (n + 1) * this.totalRoutings) /
-      (n * this.totalRoutings + 1e-8);
+      (2 * weightedSum - (n + 1) * sumCounts) /
+      (n * sumCounts + 1e-8);
 
-    return Math.max(0, gini);
+    return Math.max(0, Math.min(1, gini));
   }
 }
 
