@@ -1,0 +1,16 @@
+{
+  "name": "@ruvnet/ai-auth",
+  "version": "0.1.0",
+  "description": "Explicit ChatGPT plan, Claude linked billing and local inference for Ruflo",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ruvnet/ruflo.git",
+    "directory": "v3/@claude-flow/cli/bin/ai-auth"
+  },
+  "engines": { "node": ">=20.3" },
+  "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
+  "files": ["*.js", "index.d.ts", "docs"],
+  "scripts": { "test": "node --test test/*.test.js" }
+}

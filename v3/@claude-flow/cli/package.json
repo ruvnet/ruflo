@@ -50,6 +50,10 @@
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
     },
+    "./ai-auth": {
+      "types": "./bin/ai-auth/index.d.ts",
+      "import": "./bin/ai-auth/index.js"
+    },
     "./dist/*": "./dist/*",
     "./package.json": "./package.json",
     "./ruvector": {
@@ -94,6 +98,7 @@
     "build": "tsc",
     "check:metaharness-pins": "node ../../../scripts/check-metaharness-pins.mjs",
     "test": "vitest run",
+    "test:ai-auth": "node --test bin/ai-auth/test/*.test.js",
     "test:real-binary": "vitest run --config vitest.real-binary.config.ts",
     "test:plugin-store": "npx tsx src/plugins/tests/standalone-test.ts",
     "test:pattern-store": "npx tsx src/transfer/store/tests/standalone-test.ts",

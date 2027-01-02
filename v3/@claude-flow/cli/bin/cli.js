@@ -167,7 +167,11 @@ const isMCPMode = !process.stdin.isTTY
 // silently (no stack on stderr) so a missing dist/ can't disturb a session.
 const isHarness = cliArgs[0] === 'harness' && !cliArgs.includes('--help') && !cliArgs.includes('-h');
 
-if (isHarness) {
+if (cliArgs[0] === 'ai-auth') {
+  // Keep credentials out of the general CLI plugin and project startup path.
+  const { runAIAuth } = await import('./ai-auth/cli.js');
+  process.exitCode = await runAIAuth(cliArgs.slice(1));
+} else if (isHarness) {
   const hook = cliArgs.includes('--hook');
   try {
     const { runHarnessCli } = await import('../dist/src/commands/harness.js');
