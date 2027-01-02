@@ -248,9 +248,28 @@ export class GossipConsensus extends EventEmitter {
     return proposal;
   }
 
+  /**
+   * A vote is only accepted from an identity this node actually knows about
+   * (itself, or a peer added via addNode()/the transport join handshake).
+   * This does not cryptographically verify who really sent the enclosing
+   * message — that deeper sender-authentication gap is disclosed, not fixed,
+   * by this change — it only closes the narrower gap where vote.voterId was
+   * never checked against any identity at all, letting a caller fabricate
+   * an unbounded number of distinct unregistered voterIds to inflate a
+   * proposal's quorum count past convergenceThreshold.
+   */
+  private isKnownVoter(voterId: string): boolean {
+    return voterId === this.node.id || this.nodes.has(voterId);
+  }
+
   async vote(proposalId: string, vote: ConsensusVote): Promise<void> {
     const proposal = this.proposals.get(proposalId);
     if (!proposal) {
+      return;
+    }
+
+    if (!this.isKnownVoter(vote.voterId)) {
+      this.emit('vote.rejected', { proposalId, voterId: vote.voterId, reason: 'unknown-voter' });
       return;
     }
 
@@ -493,10 +512,17 @@ export class GossipConsensus extends EventEmitter {
     };
 
     const proposal = this.proposals.get(proposalId);
-    if (proposal && !proposal.votes.has(vote.voterId)) {
-      proposal.votes.set(vote.voterId, vote);
-      await this.checkConvergence(proposalId);
+    if (!proposal || proposal.votes.has(vote.voterId)) {
+      return;
     }
+
+    if (!this.isKnownVoter(vote.voterId)) {
+      this.emit('vote.rejected', { proposalId, voterId: vote.voterId, reason: 'unknown-voter' });
+      return;
+    }
+
+    proposal.votes.set(vote.voterId, vote);
+    await this.checkConvergence(proposalId);
   }
 
   private async handleStateMessage(
