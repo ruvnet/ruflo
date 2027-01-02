@@ -50,6 +50,8 @@ import {
 } from './lib/index-records.mjs';
 import { spawnCliSync } from './lib/ruflo-cli.mjs';
 import { listNamespace } from './lib/list-namespace.mjs';
+import { projectRoot } from './lib/project-root.mjs';
+import { resolve } from 'node:path';
 
 // #2781: unify on the default CLI so the reindex writer and the default
 // `ruflo memory search` reader hit the same store. See import.mjs for the
@@ -62,7 +64,10 @@ if (process.env.CLI_CORE === '1') {
   );
 }
 
-const ROOT = process.env.ADR_ROOT || process.cwd();
+const ROOT = resolve(process.env.ADR_ROOT || process.cwd());
+// The project whose memory the CLI writes to (#5705). It can be an ancestor
+// of ROOT, and then its index also holds ADRs this scan never sees.
+const DB_ROOT = projectRoot(ROOT);
 const dryRun = process.env.REINDEX_DRY_RUN === '1';
 const fmt = process.env.REINDEX_FORMAT || 'markdown';
 const READ_TIMEOUT_MS = Math.min(120_000, Math.max(100,
@@ -115,7 +120,29 @@ const result = {
   staleRemovalSkipped: null,
   errors: [],
   postCondition: null,
+  refused: null,
 };
+
+// #5705: removing rows is only safe when the scan covers every ADR the index
+// can hold. Below the project root, every ADR outside the scan would look
+// deleted; with no ADR file at all, the whole index would go. Refuse before
+// storing or removing anything, and exit 1.
+if (ROOT !== DB_ROOT) {
+  result.refused = `the scan root ${ROOT} is inside the project ${DB_ROOT}, whose memory also holds ADRs outside the scan. Run reindex from ${DB_ROOT}, or set ADR_ROOT=${DB_ROOT}`;
+} else if (adrs.length === 0 && process.env.REINDEX_ALLOW_EMPTY !== '1') {
+  result.refused = `no ADR files found under ${ROOT}, so every indexed ADR would be removed. Set REINDEX_ALLOW_EMPTY=1 to empty the index on purpose`;
+}
+if (result.refused) {
+  result.errors.push(`refused: ${result.refused}`);
+  if (fmt === 'json') {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log('## ADR Reindex refused (nothing stored or removed)');
+    console.log('');
+    console.log(`- ${result.refused}.`);
+  }
+  process.exit(1);
+}
 
 function staleKeys() {
   const reads = NAMESPACES.map(readNamespace);

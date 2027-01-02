@@ -27,6 +27,7 @@ Optional env:
 - `REINDEX_FORMAT=json` — JSON instead of markdown
 - `REINDEX_DRY_RUN=1` — list the stale rows it would remove; store and remove nothing
 - `ADR_ROOT=/path` — scan root **and** the root the underlying `memory store`/`list`/`delete` subprocesses run from (must match whatever root `adr-index` was last run with, or you'll reconcile the wrong repo's namespace)
+- Run it from the project root (the folder with `.git` or `.swarm`). From a subfolder, or with no ADR file found, it refuses, changes nothing and exits 1, because every ADR outside the scan would look deleted (#5705). `REINDEX_ALLOW_EMPTY=1` empties the index on purpose when every ADR was removed.
 - `ADR_REINDEX_TIMEOUT_MS` — per-`memory list` timeout (default 60000, max 120000)
 
 ## What it does
