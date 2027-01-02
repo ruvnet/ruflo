@@ -608,8 +608,15 @@ export class MoERouter {
     const counts: Record<ExpertType, number> = {} as Record<ExpertType, number>;
     const utilization: Record<ExpertType, number> = {} as Record<ExpertType, number>;
 
-    const total = this.totalRoutings || 1;
-    const idealUtilization = 1 / NUM_EXPERTS;
+    // Normalize by total expert selections (sum(routingCounts)), not
+    // totalRoutings: each route() call selects topK experts, so at topK > 1
+    // sum(routingCounts) is topK * totalRoutings. Dividing by totalRoutings
+    // made utilization sum to topK and pushed the Gini coefficient above 1.
+    let totalSelections = 0;
+    for (let i = 0; i < NUM_EXPERTS; i++) {
+      totalSelections += this.routingCounts[i];
+    }
+    const total = totalSelections || 1;
 
     for (let i = 0; i < NUM_EXPERTS; i++) {
       const name = EXPERT_NAMES[i];
@@ -621,13 +628,13 @@ export class MoERouter {
     const gini = this.computeGiniCoefficient();
 
     // Compute coefficient of variation
-    const mean = total / NUM_EXPERTS;
+    const mean = totalSelections / NUM_EXPERTS;
     let variance = 0;
     for (let i = 0; i < NUM_EXPERTS; i++) {
       variance += Math.pow(this.routingCounts[i] - mean, 2);
     }
     variance /= NUM_EXPERTS;
-    const cv = Math.sqrt(variance) / (mean + 1e-8);
+    const cv = mean > 0 ? Math.sqrt(variance) / mean : 0;
 
     return {
       utilization,
@@ -823,12 +830,18 @@ export class MoERouter {
    * Compute Gini coefficient for load distribution
    */
   private computeGiniCoefficient(): number {
-    if (this.totalRoutings === 0) return 0;
+    // Gini is computed over the routing counts themselves, so its sum term
+    // must be sum(routingCounts) rather than totalRoutings (the two differ
+    // by a factor of topK whenever topK > 1).
+    let totalCount = 0;
+    for (let i = 0; i < NUM_EXPERTS; i++) {
+      totalCount += this.routingCounts[i];
+    }
+    if (totalCount === 0) return 0;
 
     // Sort counts
     const sorted = Array.from(this.routingCounts).sort((a, b) => a - b);
     const n = sorted.length;
-    const mean = this.totalRoutings / n;
 
     // Compute Gini using the formula: G = (2 * sum(i * x_i) - (n+1) * sum(x_i)) / (n * sum(x_i))
     let weightedSum = 0;
@@ -837,10 +850,10 @@ export class MoERouter {
     }
 
     const gini =
-      (2 * weightedSum - (n + 1) * this.totalRoutings) /
-      (n * this.totalRoutings + 1e-8);
+      (2 * weightedSum - (n + 1) * totalCount) /
+      (n * totalCount + 1e-8);
 
-    return Math.max(0, gini);
+    return Math.min(1, Math.max(0, gini));
   }
 }
 
