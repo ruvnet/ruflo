@@ -255,9 +255,27 @@ export class ByzantineConsensus extends EventEmitter {
     return Math.max(0, Math.min(1, w));
   }
 
+  // Dream Cycle 2026-12-29 (swarm): mirrors gossip.ts's isKnownVoter() guard
+  // (#5396). requiredVotes/quorumSize() are sized from this.nodes, but
+  // vote() previously folded in any caller-supplied vote.voterId unchecked —
+  // a caller could fabricate an unbounded number of distinct unregistered
+  // voterIds to push approvingWeight past requiredVotes regardless of what
+  // real nodes decided, defeating the BFT quorum guarantee. Does not verify
+  // the transport-level sender of an inbound message (a separate, deeper
+  // gap, disclosed not fixed here); only closes the narrower gap where
+  // voterId was never checked against any known identity at all.
+  private isKnownVoter(voterId: string): boolean {
+    return voterId === this.node.id || this.nodes.has(voterId);
+  }
+
   async vote(proposalId: string, vote: ConsensusVote): Promise<void> {
     const proposal = this.proposals.get(proposalId);
     if (!proposal || proposal.status !== 'pending') {
+      return;
+    }
+
+    if (!this.isKnownVoter(vote.voterId)) {
+      this.emit('vote.rejected', { proposalId, voterId: vote.voterId, reason: 'unknown-voter' });
       return;
     }
 

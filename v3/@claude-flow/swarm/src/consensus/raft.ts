@@ -333,6 +333,19 @@ export class RaftConsensus extends EventEmitter {
     return proposal;
   }
 
+  // Dream Cycle 2026-12-29 (swarm): mirrors gossip.ts's isKnownVoter() guard
+  // (#5396). checkConsensus()'s quorum is sized from this.peers.size + 1, but
+  // vote() previously folded in any caller-supplied vote.voterId unchecked —
+  // a caller could fabricate an unbounded number of distinct unregistered
+  // voterIds to push approvingWeight past quorum regardless of what real
+  // peers decided. Does not verify the transport-level sender of an inbound
+  // message (a separate, deeper gap, disclosed not fixed here); only closes
+  // the narrower gap where voterId was never checked against any known
+  // identity at all.
+  private isKnownVoter(voterId: string): boolean {
+    return voterId === this.node.id || this.peers.has(voterId);
+  }
+
   async vote(proposalId: string, vote: ConsensusVote): Promise<void> {
     const proposal = this.proposals.get(proposalId);
     if (!proposal) {
@@ -340,6 +353,11 @@ export class RaftConsensus extends EventEmitter {
     }
 
     if (proposal.status !== 'pending') {
+      return;
+    }
+
+    if (!this.isKnownVoter(vote.voterId)) {
+      this.emit('vote.rejected', { proposalId, voterId: vote.voterId, reason: 'unknown-voter' });
       return;
     }
 
