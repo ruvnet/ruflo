@@ -28,6 +28,8 @@ interface DeploymentRecord {
   status: 'deployed' | 'rolled-back' | 'failed';
   timestamp: string;
   description?: string;
+  /** On a rollback: the id of the record it went back to. */
+  rolledBackTo?: string;
 }
 
 interface DeploymentState {
@@ -93,6 +95,38 @@ function readProjectVersion(cwd: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * What one environment can roll back to, newest first. `records` is its history, oldest first.
+ *
+ * A rollback adds a copy of an earlier record. What ran before that copy is what ran
+ * before the original, not the original itself or the versions that were skipped.
+ */
+function previousDeployments(records: DeploymentRecord[]): DeploymentRecord[] {
+  const before = new Map<DeploymentRecord, DeploymentRecord | undefined>();
+  const byId = new Map<string, DeploymentRecord>();
+  const byVersion = new Map<string, DeploymentRecord>();
+  let current: DeploymentRecord | undefined;
+
+  for (const record of records) {
+    // Rollbacks saved before `rolledBackTo` existed can only be told by their description.
+    const description = String(record.description ?? '');
+    const isOldRollback = !record.rolledBackTo
+      && description.startsWith('Rollback from ') && description.endsWith(` to ${record.version}`);
+    const original = isOldRollback ? byVersion.get(record.version) : byId.get(record.rolledBackTo ?? '');
+
+    before.set(record, original ? before.get(original) : current);
+    byId.set(record.id, record);
+    if (record.status === 'deployed') {
+      byVersion.set(record.version, record);
+      current = record;
+    }
+  }
+
+  const previous: DeploymentRecord[] = [];
+  for (let r = current && before.get(current); r; r = before.get(r)) previous.push(r);
+  return previous;
 }
 
 // ============================================
@@ -329,11 +363,13 @@ const rollbackCommand: Command = {
         .filter(r => r.environment === envName && r.status === 'deployed')
         .reverse();
 
-      if (envHistory.length <= steps && !targetVersion) {
+      const previous = previousDeployments(state.history.filter(r => r.environment === envName));
+
+      if (previous.length < steps && !targetVersion) {
         output.printWarning(
-          envHistory.length < 2
+          previous.length === 0
             ? 'No previous deployment to rollback to'
-            : `Only ${envHistory.length - 1} previous deployment(s) to rollback to, cannot go back ${steps}`,
+            : `Only ${previous.length} previous deployment(s) to rollback to, cannot go back ${steps}`,
         );
         return { success: false, exitCode: 1 };
       }
@@ -347,8 +383,8 @@ const rollbackCommand: Command = {
           return { success: false, exitCode: 1 };
         }
       } else {
-        // Rollback `steps` deployments before the most recent one (default 1)
-        rollbackTo = envHistory[steps];
+        // Rollback `steps` deployments before the current one (default 1)
+        rollbackTo = previous[steps - 1];
       }
 
       // Mark current active deployment for this env as rolled-back
@@ -368,6 +404,7 @@ const rollbackCommand: Command = {
         status: 'deployed',
         timestamp: new Date().toISOString(),
         description: `Rollback from ${current?.version || 'unknown'} to ${rollbackTo!.version}`,
+        rolledBackTo: rollbackTo!.id,
       };
 
       state.history.push(record);
