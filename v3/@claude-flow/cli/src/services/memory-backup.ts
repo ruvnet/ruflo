@@ -194,7 +194,21 @@ export async function backupMemoryDb(opts: BackupOptions = {}): Promise<BackupRe
     let db: any;
     try {
       db = new Database(dbPath, { readonly: true });
+      // #5700: SQLite restarts an online backup from the first page whenever
+      // another connection writes between two steps, so a store in constant
+      // use never finished. In WAL mode one read transaction pins a snapshot
+      // for the whole copy while other connections keep writing. Rollback-
+      // journal mode is left alone: there a read transaction would block
+      // every writer until the copy is done.
+      let snapshot = false;
+      if (typeof db.pragma === 'function'
+        && String(db.pragma('journal_mode', { simple: true })).toLowerCase() === 'wal') {
+        db.exec('BEGIN');
+        db.prepare('SELECT count(*) FROM sqlite_master').get(); // BEGIN is deferred: the first read takes the snapshot
+        snapshot = true;
+      }
       await db.backup(destPath);
+      if (snapshot) db.exec('COMMIT');
       db.close();
       let sizeBytes = 0;
       try { sizeBytes = fs.statSync(destPath).size; } catch { /* */ }
