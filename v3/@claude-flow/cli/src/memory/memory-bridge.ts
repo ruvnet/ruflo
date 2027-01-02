@@ -3005,6 +3005,21 @@ function substringSearchReasoningPatterns(
 }
 
 /**
+ * The pattern text of a `pattern`-namespace value. bridgeStorePattern's
+ * fallback stores `{pattern, type, confidence, metadata}` as JSON; any other
+ * value is returned unchanged.
+ */
+function patternTextOf(raw: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && typeof (parsed as { pattern?: unknown }).pattern === 'string') {
+      return (parsed as { pattern: string }).pattern;
+    }
+  } catch { /* not JSON */ }
+  return raw;
+}
+
+/**
  * Search patterns via ReasoningBank controller.
  *
  * Returns null when no registry is available. With `controller:
@@ -3123,10 +3138,28 @@ export async function bridgeSearchPatterns(options: {
       dbPath: options.dbPath,
     });
 
-    return result ? {
-      results: result.results.map(r => ({ id: r.id, content: r.content, score: r.score })),
-      controller: 'bridge-fallback',
-    } : null;
+    if (!result) return null;
+    // #5727/#5728: a search hit's `content` is a preview cut to 60 characters
+    // and its `id` is a cut internal row id that no read accepts. Return the
+    // entry key (what agentdb_pattern-get and memory_retrieve look up) and the
+    // full pattern text, read by key.
+    let readError: string | undefined;
+    const results: Array<{ id: string; content: string; score: number }> = [];
+    for (const r of result.results) {
+      let full: string | undefined;
+      try {
+        const got = await bridgeGetEntry({ key: r.key, namespace: 'pattern', dbPath: options.dbPath });
+        if (got && got.success === false) readError ??= got.error || `bridgeGetEntry(${r.key}) returned success:false`;
+        if (got?.found && typeof got.entry?.content === 'string') full = got.entry.content;
+      } catch (err) {
+        readError ??= err instanceof Error ? err.message : String(err);
+      }
+      if (full === undefined) readError ??= `could not read the stored value of ${r.key}`;
+      results.push({ id: r.key || r.id, content: patternTextOf(full ?? r.content), score: r.score });
+    }
+    return readError
+      ? { results, controller: 'bridge-fallback', error: readError }
+      : { results, controller: 'bridge-fallback' };
   } catch (err) {
     // #3327 Finding A — see bridgeStorePattern's catch. `embedQuery is not a
     // function` died here silently, which is why search reported
@@ -4762,6 +4795,82 @@ export async function bridgeGetSkill(params: { id: number }): Promise<any> {
     const skill = sk.getSkill(params.id);
     return { found: skill != null, skill: skill ?? null };
   });
+}
+
+/** The fields of one agentdb_pattern-list item (getPattern also returns the embedding; a list item does not). */
+function patternListItemOf(p: any): Record<string, unknown> {
+  return {
+    id: p.id,
+    taskType: p.taskType,
+    approach: p.approach,
+    successRate: p.successRate,
+    uses: p.uses,
+    avgReward: p.avgReward,
+    tags: p.tags,
+    metadata: p.metadata,
+    createdAt: p.createdAt,
+  };
+}
+
+/**
+ * Exact read of one ReasoningBank pattern by id (#5728). A numeric id is read
+ * with agentdb's getPattern(); any other id with the LocalReasoningBank's
+ * get(), whose ids are strings. Returns null without a registry, and
+ * `found: false` with `code: 'unsupported'` when the active controller has
+ * no read for that id shape, so the caller can try the legacy `pattern`
+ * namespace and still tell "not stored" from "not readable".
+ */
+export async function bridgeGetPattern(params: { id: string }): Promise<any> {
+  if (!operationContext.getStore()?.active) return withBridgeOperation(() => bridgeGetPattern(params));
+  const registry = await getRegistry();
+  if (!registry) return null;
+  let rb: any;
+  try {
+    rb = registry.get('reasoningBank');
+  } catch (e: any) {
+    return { success: false, controller: 'reasoningBank', code: 'unsupported', error: `reasoningBank not available: ${e?.message ?? e}` };
+  }
+  const numeric = /^\d+$/.test(params.id) ? Number(params.id) : null;
+  try {
+    if (numeric !== null && Number.isSafeInteger(numeric) && typeof rb?.getPattern === 'function') {
+      const p = rb.getPattern(numeric);
+      return { success: true, controller: 'reasoningBank', found: p != null, pattern: p ? patternListItemOf(p) : null };
+    }
+    if (numeric === null && typeof rb?.get === 'function' && typeof rb?.findSimilar === 'function') {
+      const p = rb.get(params.id);
+      return {
+        success: true,
+        controller: 'reasoningBank',
+        found: p != null,
+        pattern: p ? patternListItemOf({
+          id: p.id,
+          taskType: p.type,
+          approach: p.content,
+          successRate: p.confidence,
+          uses: p.usageCount,
+          avgReward: null,
+          tags: [],
+          metadata: p.metadata ?? {},
+          createdAt: p.createdAt,
+        }) : null,
+      };
+    }
+  } catch (e: any) {
+    return {
+      success: false,
+      controller: 'reasoningBank',
+      ...(typeof e?.code === 'string' ? { code: e.code } : {}),
+      error: String(e?.message ?? e),
+    };
+  }
+  return {
+    success: false,
+    controller: 'reasoningBank',
+    code: 'unsupported',
+    error: rb
+      ? `the active reasoningBank controller has no read for a ${numeric === null ? 'string' : 'numeric'} pattern id`
+      : 'reasoningBank controller is not available',
+  };
 }
 
 /**

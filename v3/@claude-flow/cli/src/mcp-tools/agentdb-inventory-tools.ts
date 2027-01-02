@@ -1,6 +1,6 @@
 /**
  * agentdb_pattern-list / agentdb_skill-list / agentdb_skill-get /
- * agentdb_hierarchical-stats (#4707).
+ * agentdb_hierarchical-stats (#4707), agentdb_pattern-get (#5728).
  *
  * Read-only bindings over inventory APIs AgentDB already ships
  * (ReasoningBank.listPatterns, SkillLibrary.listSkills/getSkill, agentdb >= 3.3.0)
@@ -135,6 +135,81 @@ export const agentdbSkillGet: MCPTool = {
   },
 };
 
+const PATTERN_ID_MAX_LENGTH = 200;
+
+/** A legacy `pattern`-namespace entry in the shape of one agentdb_pattern-list item. */
+function legacyPatternItem(entry: { key: string; content: string; tags?: string[]; createdAt?: string }): Record<string, unknown> {
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    const value: unknown = JSON.parse(entry.content);
+    if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+  } catch { /* not a JSON pattern record: the raw text is the pattern */ }
+  return {
+    id: entry.key,
+    taskType: typeof parsed?.type === 'string' ? parsed.type : 'general',
+    approach: parsed ? parsed.pattern : entry.content,
+    successRate: typeof parsed?.confidence === 'number' ? parsed.confidence : null,
+    uses: null,
+    avgReward: null,
+    tags: entry.tags ?? [],
+    metadata: parsed?.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : {},
+    createdAt: entry.createdAt ?? null,
+    ...(parsed ? {} : { unparsed: true }),
+  };
+}
+
+export const agentdbPatternGet: MCPTool = {
+  name: 'agentdb_pattern-get',
+  description: 'Read one stored pattern by the id agentdb_pattern-store returned (patternId) or agentdb_pattern-search returned (id or patternId). Use when you hold a pattern id and need that exact record, for example to check a save or read a hit\'s type, tags and use count; agentdb_pattern-search is wrong for this because it ranks by similarity, and paging agentdb_pattern-list is slow. Numeric ids are read from the ReasoningBank, other ids from the ReasoningBank and then the legacy `pattern` memory namespace. Returns the fields of one agentdb_pattern-list item; found=false with pattern=null means no store holds that id. A failed read is success=false, never found=false. Read-only. code=unsupported means the store a numeric id belongs to cannot be read here (no ReasoningBank, or agentdb without getPattern).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      patternId: { type: 'string', minLength: 1, maxLength: PATTERN_ID_MAX_LENGTH, description: 'Pattern id as returned by agentdb_pattern-store or agentdb_pattern-search. A number is accepted too.' },
+    },
+    required: ['patternId'],
+  },
+  handler: async (params: Record<string, unknown>) => {
+    try {
+      const raw = params.patternId;
+      const id = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? String(raw)
+        : typeof raw === 'string' ? raw.trim() : '';
+      if (!id || id.length > PATTERN_ID_MAX_LENGTH) {
+        return fail(`patternId must be a non-empty string of at most ${PATTERN_ID_MAX_LENGTH} characters`);
+      }
+      const numeric = /^\d+$/.test(id);
+      const bridge = await getBridge();
+      const native = await bridge.bridgeGetPattern({ id });
+      if (native?.success === true && native.found) return native;
+      // A read that failed is an error, not a miss.
+      if (native?.success === false && native.code !== 'unsupported') return native;
+
+      // Patterns written while ReasoningBank was unavailable live as JSON in
+      // the `pattern` memory namespace, keyed by the id the store returned.
+      const { getEntry } = await import('../memory/memory-initializer.js');
+      const got = await getEntry({ key: id, namespace: 'pattern' });
+      // "Database not found" means nothing was ever stored there: a clean miss.
+      if (got?.success === false && got.error !== 'Database not found') {
+        return { success: false, controller: 'pattern-namespace', error: got.error || `reading ${id} from the pattern namespace failed` };
+      }
+      if (got?.found && got.entry) {
+        return { success: true, controller: 'pattern-namespace', found: true, pattern: legacyPatternItem(got.entry) };
+      }
+      // A numeric id belongs to the ReasoningBank; when that could not be read, say so.
+      if (numeric && native?.success !== true) {
+        return native ?? { ...unavailable, code: 'unsupported' };
+      }
+      return {
+        success: true,
+        found: false,
+        pattern: null,
+        searched: native?.success === true ? ['reasoningBank', 'pattern-namespace'] : ['pattern-namespace'],
+      };
+    } catch (error) {
+      return { success: false, error: errorMessage(error) };
+    }
+  },
+};
+
 export const agentdbHierarchicalStats: MCPTool = {
   name: 'agentdb_hierarchical-stats',
   description: 'Count-only view of the hierarchical memory store behind agentdb_hierarchical-store: tiers = in-memory entry counts per tier plus superseded (getTierStats), persistedRows = rows in the tiered_memory table (countPersisted, null on a volatile store). The two measure different things and need not agree. Use when you need to know how much hierarchical memory exists or whether writes are persisted; agentdb_hierarchical-recall is wrong for that because it ranks by relevance and returns no totals. Also reports controller, durable and persistence. It does not list entries. Read-only. code=unsupported means the active store has no such counts.',
@@ -155,4 +230,5 @@ export const agentdbInventoryTools: MCPTool[] = [
   agentdbSkillList,
   agentdbSkillGet,
   agentdbHierarchicalStats,
+  agentdbPatternGet, // #5728
 ];

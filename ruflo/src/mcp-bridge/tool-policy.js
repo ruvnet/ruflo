@@ -87,6 +87,7 @@ export const BACKEND_TOOL_CAPABILITIES = Object.freeze({
     "agentdb_hierarchical-recall": "state",
     "agentdb_hierarchical-stats": "state",
     "agentdb_hierarchical-store": "state",
+    "agentdb_pattern-get": "state",
     "agentdb_pattern-list": "state",
     "agentdb_pattern-search": "state",
     "agentdb_pattern-store": "state",
